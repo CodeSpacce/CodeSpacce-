@@ -1,0 +1,7 @@
+import { Code2, FileCode2, FileType2, Globe2, Palette, TerminalSquare } from 'lucide-react'
+import { useState } from 'react'
+
+const languages = [
+  { name: 'C', icon: Code2 }, { name: 'C++', icon: Code2 }, { name: 'Python', icon: TerminalSquare }, { name: 'HTML', icon: Globe2 }, { name: 'CSS', icon: Palette }, { name: 'JavaScript', icon: FileCode2 }, { name: 'Java', icon: FileType2 },
+]
+export function LanguageSidebar() { const [selected, setSelected] = useState('Python'); return <aside className="flex w-[76px] shrink-0 flex-col border-r border-graphite-600 bg-graphite-900 py-4 sm:w-[190px]"><div className="px-3 pb-4 sm:px-4"><p className="eyebrow hidden sm:block">Languages</p><Code2 className="mx-auto text-slate-500 sm:hidden" size={18} /></div><div className="space-y-1 px-2 sm:px-2.5">{languages.map(({ name, icon: Icon }) => <button key={name} onClick={() => setSelected(name)} className={`flex w-full items-center gap-3 rounded-md px-2 py-2.5 text-left text-xs transition-colors ${selected === name ? 'bg-graphite-700 text-slate-100' : 'text-slate-500 hover:bg-graphite-800 hover:text-slate-300'}`}><Icon size={16} className={selected === name ? 'text-slate-200' : 'text-slate-600'} /><span className="hidden sm:inline">{name}</span><span className="sr-only sm:hidden">{name}</span></button>)}</div><div className="mt-auto px-3 text-center text-[10px] text-slate-600 sm:px-4 sm:text-left">{selected}<span className="hidden sm:inline"> selected</span></div></aside> }
