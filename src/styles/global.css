@@ -1,0 +1,372 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --cs-navy: #000c35;
+  --cs-cyan: #02eeff;
+  --cs-peri: #4b64bf;
+  --cs-mist: #e8edff;
+  --cs-muted: #4b5e7a;
+  --cs-border: #dce2f3;
+  --cs-border-hover: #b7c2e0;
+  --cs-surface: rgba(255, 255, 255, 0.92);
+  --cs-placeholder: #8693b1;
+
+  --font-sans: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #f3f6ff;
+    color: var(--cs-navy);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  button {
+    font-family: inherit;
+    cursor: pointer;
+  }
+}
+
+/* Pro Sign-In Animation visual shell (adapted for CodeSpace) */
+@layer components {
+.cs-auth-shell {
+  --tx: 0px;
+  --ty: 0px;
+  position: relative;
+  width: 100%;
+  min-height: 100vh;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: var(--cs-navy);
+  background:
+    radial-gradient(ellipse 55% 65% at 94% 4%, rgba(2, 238, 255, 0.28), transparent 62%),
+    radial-gradient(ellipse 55% 65% at 4% 98%, rgba(75, 100, 191, 0.22), transparent 62%),
+    #f3f6ff;
+}
+
+.cs-backdrop {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.cs-glow {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 900px;
+  height: 900px;
+  margin: -450px 0 0 -450px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    #ffffff,
+    #ffffff 34%,
+    rgba(255, 255, 255, 0.7) 48%,
+    rgba(255, 255, 255, 0) 70%
+  );
+  pointer-events: none;
+}
+
+.cs-rings {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2000px;
+  height: 2000px;
+  margin: -1000px 0 0 -1000px;
+  overflow: visible;
+  transform: translate(var(--tx), var(--ty));
+  pointer-events: none;
+}
+
+.cs-rings circle {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.cs-ring-base {
+  stroke: rgba(0, 12, 53, 0.075);
+  stroke-width: 1;
+}
+
+.cs-ring-arc {
+  stroke: url(#cs-arc-gradient);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  transform-box: view-box;
+  transform-origin: 1000px 1000px;
+  animation: cs-orbit var(--duration) linear infinite;
+}
+
+.cs-ring-arc.reverse {
+  animation-direction: reverse;
+}
+
+.cs-auth-shell.is-hovering .cs-ring-arc {
+  animation-duration: 5s;
+}
+
+.cs-ring-wave {
+  stroke: rgba(2, 200, 230, 0.55);
+  stroke-width: 1.2;
+  transform-box: view-box;
+  transform-origin: 1000px 1000px;
+  opacity: 0;
+  animation: cs-wave 6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+}
+
+.cs-ring-wave-b {
+  animation-delay: 3s;
+}
+
+.cs-mark {
+  width: 60px;
+  height: 60px;
+  overflow: visible;
+  filter: drop-shadow(0 12px 18px rgba(0, 12, 53, 0.22));
+}
+
+.cs-mark .cs-mark-glyph,
+.cs-mark .cs-mark-bg {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+}
+
+.cs-mark .cs-mark-glyph {
+  animation: cs-in-a 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.cs-mark .cs-mark-bg {
+  animation: cs-in-b 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.cs-mark:hover .cs-mark-glyph {
+  animation: cs-in-a 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.cs-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  border: 1px solid var(--cs-border);
+  border-radius: 14px;
+  background: var(--cs-surface);
+  color: var(--cs-navy);
+  transition: border-color 0.25s, box-shadow 0.25s, background-color 0.2s;
+}
+
+.cs-field:hover {
+  border-color: var(--cs-border-hover);
+}
+
+.cs-field:focus-within {
+  border-color: var(--cs-cyan);
+  box-shadow: 0 0 0 4px rgba(2, 238, 255, 0.18);
+  background: #ffffff;
+}
+
+.cs-field.is-invalid {
+  border-color: #e11d48;
+}
+
+.cs-field.is-invalid:focus-within {
+  border-color: #e11d48;
+  box-shadow: 0 0 0 4px rgba(225, 29, 72, 0.14);
+}
+
+.cs-field-icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: #7f8cab;
+  transition: color 0.2s;
+}
+
+.cs-field:focus-within .cs-field-icon {
+  color: var(--cs-navy);
+}
+
+.cs-primary {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  height: 54px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--cs-cyan);
+  color: var(--cs-navy);
+  font-size: 16px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  box-shadow:
+    inset 0 1px rgba(255, 255, 255, 0.65),
+    inset 0 -2px rgba(0, 12, 53, 0.12),
+    0 14px 28px -14px rgba(0, 190, 215, 0.9);
+  transition: transform 0.2s ease, filter 0.2s ease;
+}
+
+.cs-primary:hover {
+  filter: brightness(1.03);
+}
+
+.cs-primary:active {
+  transform: translateY(1px);
+}
+
+.cs-primary:focus-visible {
+  outline: 2px solid var(--cs-navy);
+  outline-offset: 2px;
+}
+
+.cs-primary .cs-arrow {
+  width: 18px;
+  height: 18px;
+  transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.cs-primary:hover .cs-arrow {
+  transform: translateX(4px);
+}
+
+.cs-primary::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -50%;
+  width: 35%;
+  transform: skew(-20deg);
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.75), transparent);
+  animation: cs-sweep 4.5s 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.cs-pill-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid var(--cs-border);
+  color: var(--cs-navy);
+  font-size: 14px;
+  font-weight: 500;
+  transition: border-color 0.2s, background-color 0.2s;
+}
+
+.cs-pill-link:hover {
+  border-color: var(--cs-border-hover);
+  background: #ffffff;
+}
+
+.cs-rise {
+  animation: cs-rise 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.cs-delay-1 {
+  animation-delay: 0.08s;
+}
+
+.cs-delay-2 {
+  animation-delay: 0.14s;
+}
+
+.cs-delay-3 {
+  animation-delay: 0.2s;
+}
+
+.cs-delay-4 {
+  animation-delay: 0.26s;
+}
+
+.cs-delay-5 {
+  animation-delay: 0.32s;
+}
+}
+
+@keyframes cs-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes cs-orbit {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cs-wave {
+  0% {
+    transform: scale(1);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(3.3);
+    opacity: 0;
+  }
+}
+
+@keyframes cs-in-a {
+  from {
+    transform: rotate(-140deg) scale(0.6);
+    opacity: 0;
+  }
+}
+
+@keyframes cs-in-b {
+  from {
+    transform: rotate(140deg) scale(0.6);
+    opacity: 0;
+  }
+}
+
+@keyframes cs-sweep {
+  0%,
+  60% {
+    left: -50%;
+  }
+  to {
+    left: 130%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-auth-shell *,
+  .cs-auth-shell *::before,
+  .cs-auth-shell *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
