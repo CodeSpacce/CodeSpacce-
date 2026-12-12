@@ -2,6 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 from app.main import app
 
+pytestmark = pytest.mark.docker
+
 client = TestClient(app)
 
 
@@ -142,3 +144,51 @@ def test_program_exit_code_10(language, source_code):
     result = response.json()
     assert result["status"] == "runtime_error"
     assert result["compile_output"] == ""
+@pytest.mark.parametrize(
+    "language,source_code",
+    [
+        ("python", "first = input()\nsecond = input()\nprint('नमस्ते', first)\nprint(second)"),
+        ("c", '#include <stdio.h>\nint main() { char a[100], b[100]; fgets(a, 100, stdin); fgets(b, 100, stdin); printf("नमस्ते %s%s", a, b); return 0; }'),
+        ("cpp", '#include <iostream>\n#include <string>\nusing namespace std;\nint main() { string a, b; getline(cin, a); getline(cin, b); cout << "नमस्ते " << a << "\\n" << b << "\\n"; }'),
+        ("java", 'import java.util.Scanner;\npublic class Main { public static void main(String[] args) { Scanner sc = new Scanner(System.in); String a = sc.nextLine(); String b = sc.nextLine(); System.out.println("नमस्ते " + a); System.out.println(b); } }'),
+    ],
+)
+def test_multiline_unicode_io(language, source_code):
+    response = client.post(
+        "/execute",
+        json={
+            "language": language,
+            "source_code": source_code,
+            "stdin": "Neel\nAgrawal\n",
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "accepted"
+    assert result["stdout"] == "नमस्ते Neel\nAgrawal\n"
+    assert result["stderr"] == ""
+@pytest.mark.parametrize(
+    "language,source_code",
+    [
+        ("python", "pass"),
+        ("c", "int main() { return 0; }"),
+        ("cpp", "int main() { return 0; }"),
+        ("java", "public class Main { public static void main(String[] args) {} }"),
+    ],
+)
+def test_empty_stdout(language, source_code):
+    response = client.post(
+        "/execute",
+        json={
+            "language": language,
+            "source_code": source_code,
+            "stdin": "",
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "accepted"
+    assert result["stdout"] == ""
+    assert result["stderr"] == ""

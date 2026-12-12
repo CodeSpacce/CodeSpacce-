@@ -7,7 +7,7 @@ router = APIRouter()
 
 @router.post("/execute", response_model=ExecutionResponse)
 def execute_code(request: ExecutionRequest):
-    language = request.language.lower()
+    language = request.language.strip().lower()
 
     if language == "python":
         return execute_python(request.source_code, request.stdin or "")
