@@ -3,33 +3,69 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --cs-navy: #000c35;
-  --cs-cyan: #02eeff;
-  --cs-peri: #4b64bf;
-  --cs-mist: #e8edff;
-  --cs-muted: #4b5e7a;
-  --cs-border: #dce2f3;
-  --cs-border-hover: #b7c2e0;
-  --cs-surface: rgba(255, 255, 255, 0.92);
-  --cs-placeholder: #8693b1;
+  /* 01/BASE: Oat (#F7F4F0 | R247 G244 B240) */
+  --cs-oat: rgb(247, 244, 240);
+  /* 02/BASE: Emerald (#1A7B6B | R26 G123 B107) */
+  --cs-emerald: rgb(26, 123, 107);
+  --cs-emerald-hover: #156659;
+  /* 03/ACCENT: Coral (#E67E5A | R230 G126 B90) */
+  --cs-coral: rgb(230, 126, 90);
+  --cs-coral-text: #b84925;
+
+  /* Light mode surfaces & ink */
+  --cs-navy: #12332d;
+  --cs-muted: #4e6b65;
+  --cs-border: #e2dcd3;
+  --cs-border-hover: #bfc9c3;
+  --cs-surface: rgba(255, 253, 250, 0.92);
+  --cs-surface-solid: #fdfbf8;
+  --cs-placeholder: #7e918d;
+  --cs-pill-bg: rgba(253, 251, 248, 0.85);
+  --cs-logo-ink: #12332d;
+  --cs-logo-emerald: #1a7b6b;
 
   --font-sans: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  color-scheme: light;
+}
+
+.dark {
+  --cs-emerald-hover: #218f7d;
+  --cs-coral-text: #f19675;
+
+  /* Dark mode surfaces & Oat ink */
+  --cs-navy: #f7f4f0;
+  --cs-muted: #9eb5af;
+  --cs-border: rgba(247, 244, 240, 0.14);
+  --cs-border-hover: rgba(26, 123, 107, 0.65);
+  --cs-surface: rgba(16, 30, 27, 0.88);
+  --cs-surface-solid: #132420;
+  --cs-placeholder: #7d9690;
+  --cs-pill-bg: rgba(18, 34, 31, 0.85);
+  --cs-logo-ink: #f7f4f0;
+  --cs-logo-emerald: #269c88;
+  color-scheme: dark;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #f3f6ff;
+    background-color: var(--cs-oat);
     color: var(--cs-navy);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark html,
+  html.dark {
+    background-color: #0b1412;
   }
 
   body {
     margin: 0;
     min-height: 100vh;
     overflow-x: hidden;
+    background-color: inherit;
   }
 
   button {
@@ -38,273 +74,298 @@
   }
 }
 
-/* Pro Sign-In Animation visual shell (adapted for CodeSpace) */
 @layer components {
-.cs-auth-shell {
-  --tx: 0px;
-  --ty: 0px;
-  position: relative;
-  width: 100%;
-  min-height: 100vh;
-  overflow-x: hidden;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  color: var(--cs-navy);
-  background:
-    radial-gradient(ellipse 55% 65% at 94% 4%, rgba(2, 238, 255, 0.28), transparent 62%),
-    radial-gradient(ellipse 55% 65% at 4% 98%, rgba(75, 100, 191, 0.22), transparent 62%),
-    #f3f6ff;
-}
+  .cs-auth-shell {
+    --tx: 0px;
+    --ty: 0px;
+    position: relative;
+    width: 100%;
+    min-height: 100vh;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    color: var(--cs-navy);
+    background:
+      radial-gradient(ellipse 55% 65% at 94% 4%, rgba(230, 126, 90, 0.22), transparent 62%),
+      radial-gradient(ellipse 55% 65% at 4% 98%, rgba(26, 123, 107, 0.20), transparent 62%),
+      #f7f4f0;
+    transition: background 0.3s ease, color 0.2s ease;
+  }
 
-.cs-backdrop {
-  position: fixed;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 0;
-}
+  .dark .cs-auth-shell {
+    background:
+      radial-gradient(ellipse 55% 65% at 94% 4%, rgba(230, 126, 90, 0.16), transparent 62%),
+      radial-gradient(ellipse 55% 65% at 4% 98%, rgba(26, 123, 107, 0.26), transparent 62%),
+      #0b1412;
+  }
 
-.cs-glow {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 900px;
-  height: 900px;
-  margin: -450px 0 0 -450px;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    #ffffff,
-    #ffffff 34%,
-    rgba(255, 255, 255, 0.7) 48%,
-    rgba(255, 255, 255, 0) 70%
-  );
-  pointer-events: none;
-}
+  .cs-backdrop {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
 
-.cs-rings {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 2000px;
-  height: 2000px;
-  margin: -1000px 0 0 -1000px;
-  overflow: visible;
-  transform: translate(var(--tx), var(--ty));
-  pointer-events: none;
-}
+  .cs-glow {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 900px;
+    height: 900px;
+    margin: -450px 0 0 -450px;
+    border-radius: 50%;
+    background: radial-gradient(
+      circle,
+      #fdfbf8,
+      #fdfbf8 34%,
+      rgba(247, 244, 240, 0.72) 50%,
+      rgba(247, 244, 240, 0) 72%
+    );
+    pointer-events: none;
+  }
 
-.cs-rings circle {
-  fill: none;
-  vector-effect: non-scaling-stroke;
-}
+  .dark .cs-glow {
+    background: radial-gradient(
+      circle,
+      rgba(22, 43, 38, 0.72),
+      rgba(16, 31, 28, 0.45) 36%,
+      rgba(11, 20, 18, 0.12) 56%,
+      rgba(11, 20, 18, 0) 74%
+    );
+  }
 
-.cs-ring-base {
-  stroke: rgba(0, 12, 53, 0.075);
-  stroke-width: 1;
-}
+  .cs-rings {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 2000px;
+    height: 2000px;
+    margin: -1000px 0 0 -1000px;
+    overflow: visible;
+    transform: translate(var(--tx), var(--ty));
+    pointer-events: none;
+  }
 
-.cs-ring-arc {
-  stroke: url(#cs-arc-gradient);
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  transform-box: view-box;
-  transform-origin: 1000px 1000px;
-  animation: cs-orbit var(--duration) linear infinite;
-}
+  .cs-rings circle {
+    fill: none;
+    vector-effect: non-scaling-stroke;
+  }
 
-.cs-ring-arc.reverse {
-  animation-direction: reverse;
-}
+  .cs-ring-base {
+    stroke: rgba(26, 123, 107, 0.10);
+    stroke-width: 1;
+  }
 
-.cs-auth-shell.is-hovering .cs-ring-arc {
-  animation-duration: 5s;
-}
+  .dark .cs-ring-base {
+    stroke: rgba(247, 244, 240, 0.08);
+  }
 
-.cs-ring-wave {
-  stroke: rgba(2, 200, 230, 0.55);
-  stroke-width: 1.2;
-  transform-box: view-box;
-  transform-origin: 1000px 1000px;
-  opacity: 0;
-  animation: cs-wave 6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
-}
+  .cs-ring-arc {
+    stroke: url(#cs-arc-gradient);
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    transform-box: view-box;
+    transform-origin: 1000px 1000px;
+    animation: cs-orbit var(--duration) linear infinite;
+  }
 
-.cs-ring-wave-b {
-  animation-delay: 3s;
-}
+  .cs-ring-arc.reverse {
+    animation-direction: reverse;
+  }
 
-.cs-mark {
-  width: 60px;
-  height: 60px;
-  overflow: visible;
-  filter: drop-shadow(0 12px 18px rgba(0, 12, 53, 0.22));
-}
+  .cs-auth-shell.is-hovering .cs-ring-arc {
+    animation-duration: 5s;
+  }
 
-.cs-mark .cs-mark-glyph,
-.cs-mark .cs-mark-bg {
-  transform-box: view-box;
-  transform-origin: 12px 12px;
-}
+  .cs-ring-wave {
+    stroke: rgba(230, 126, 90, 0.42);
+    stroke-width: 1.2;
+    transform-box: view-box;
+    transform-origin: 1000px 1000px;
+    opacity: 0;
+    animation: cs-wave 6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+  }
 
-.cs-mark .cs-mark-glyph {
-  animation: cs-in-a 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
+  .cs-ring-wave-b {
+    animation-delay: 3s;
+  }
 
-.cs-mark .cs-mark-bg {
-  animation: cs-in-b 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
+  .cs-mark {
+    width: 64px;
+    height: 64px;
+    overflow: visible;
+    filter: drop-shadow(0 8px 14px rgba(18, 51, 45, 0.14));
+  }
 
-.cs-mark:hover .cs-mark-glyph {
-  animation: cs-in-a 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
+  .dark .cs-mark {
+    filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.45));
+  }
 
-.cs-field {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 16px;
-  border: 1px solid var(--cs-border);
-  border-radius: 14px;
-  background: var(--cs-surface);
-  color: var(--cs-navy);
-  transition: border-color 0.25s, box-shadow 0.25s, background-color 0.2s;
-}
+  .cs-mark .cs-mark-glyph {
+    transform-box: view-box;
+    transform-origin: 32px 32px;
+    animation: cs-in-a 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
 
-.cs-field:hover {
-  border-color: var(--cs-border-hover);
-}
+  .cs-mark:hover .cs-mark-glyph {
+    animation: cs-in-a 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
 
-.cs-field:focus-within {
-  border-color: var(--cs-cyan);
-  box-shadow: 0 0 0 4px rgba(2, 238, 255, 0.18);
-  background: #ffffff;
-}
+  .cs-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 16px;
+    border: 1px solid var(--cs-border);
+    border-radius: 14px;
+    background: var(--cs-surface);
+    color: var(--cs-navy);
+    transition: border-color 0.25s, box-shadow 0.25s, background-color 0.2s;
+  }
 
-.cs-field.is-invalid {
-  border-color: #e11d48;
-}
+  .cs-field:hover {
+    border-color: var(--cs-border-hover);
+  }
 
-.cs-field.is-invalid:focus-within {
-  border-color: #e11d48;
-  box-shadow: 0 0 0 4px rgba(225, 29, 72, 0.14);
-}
+  .cs-field:focus-within {
+    border-color: var(--cs-emerald);
+    box-shadow: 0 0 0 4px rgba(26, 123, 107, 0.16);
+    background: var(--cs-surface-solid);
+  }
 
-.cs-field-icon {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  color: #7f8cab;
-  transition: color 0.2s;
-}
+  .dark .cs-field:focus-within {
+    border-color: #269c88;
+    box-shadow: 0 0 0 4px rgba(38, 156, 136, 0.22);
+  }
 
-.cs-field:focus-within .cs-field-icon {
-  color: var(--cs-navy);
-}
+  .cs-field.is-invalid {
+    border-color: var(--cs-coral);
+  }
 
-.cs-primary {
-  position: relative;
-  overflow: hidden;
-  width: 100%;
-  height: 54px;
-  border: 0;
-  border-radius: 14px;
-  background: var(--cs-cyan);
-  color: var(--cs-navy);
-  font-size: 16px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  box-shadow:
-    inset 0 1px rgba(255, 255, 255, 0.65),
-    inset 0 -2px rgba(0, 12, 53, 0.12),
-    0 14px 28px -14px rgba(0, 190, 215, 0.9);
-  transition: transform 0.2s ease, filter 0.2s ease;
-}
+  .cs-field.is-invalid:focus-within {
+    border-color: var(--cs-coral);
+    box-shadow: 0 0 0 4px rgba(230, 126, 90, 0.18);
+  }
 
-.cs-primary:hover {
-  filter: brightness(1.03);
-}
+  .cs-field-icon {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    color: var(--cs-muted);
+    transition: color 0.2s;
+  }
 
-.cs-primary:active {
-  transform: translateY(1px);
-}
+  .cs-field:focus-within .cs-field-icon {
+    color: var(--cs-logo-emerald);
+  }
 
-.cs-primary:focus-visible {
-  outline: 2px solid var(--cs-navy);
-  outline-offset: 2px;
-}
+  .cs-primary {
+    position: relative;
+    overflow: hidden;
+    width: 100%;
+    height: 54px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--cs-emerald);
+    color: var(--cs-oat);
+    font-size: 16px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    box-shadow:
+      inset 0 1px rgba(247, 244, 240, 0.26),
+      inset 0 -2px rgba(10, 42, 36, 0.22),
+      0 14px 28px -14px rgba(26, 123, 107, 0.72);
+    transition: transform 0.2s ease, background-color 0.2s ease;
+  }
 
-.cs-primary .cs-arrow {
-  width: 18px;
-  height: 18px;
-  transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
+  .cs-primary:hover {
+    background: var(--cs-emerald-hover);
+  }
 
-.cs-primary:hover .cs-arrow {
-  transform: translateX(4px);
-}
+  .cs-primary:active {
+    transform: translateY(1px);
+  }
 
-.cs-primary::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -50%;
-  width: 35%;
-  transform: skew(-20deg);
-  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.75), transparent);
-  animation: cs-sweep 4.5s 1.6s ease-in-out infinite;
-  pointer-events: none;
-}
+  .cs-primary:focus-visible {
+    outline: 2px solid var(--cs-coral);
+    outline-offset: 2px;
+  }
 
-.cs-pill-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 40px;
-  padding: 0 16px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.75);
-  border: 1px solid var(--cs-border);
-  color: var(--cs-navy);
-  font-size: 14px;
-  font-weight: 500;
-  transition: border-color 0.2s, background-color 0.2s;
-}
+  .cs-primary .cs-arrow {
+    width: 18px;
+    height: 18px;
+    color: var(--cs-oat);
+    transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
 
-.cs-pill-link:hover {
-  border-color: var(--cs-border-hover);
-  background: #ffffff;
-}
+  .cs-primary:hover .cs-arrow {
+    transform: translateX(4px);
+  }
 
-.cs-rise {
-  animation: cs-rise 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
+  .cs-primary::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -50%;
+    width: 35%;
+    transform: skew(-20deg);
+    background: linear-gradient(100deg, transparent, rgba(247, 244, 240, 0.28), transparent);
+    animation: cs-sweep 4.5s 1.6s ease-in-out infinite;
+    pointer-events: none;
+  }
 
-.cs-delay-1 {
-  animation-delay: 0.08s;
-}
+  .cs-pill-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 16px;
+    border-radius: 999px;
+    background: var(--cs-pill-bg);
+    border: 1px solid var(--cs-border);
+    color: var(--cs-navy);
+    font-size: 14px;
+    font-weight: 500;
+    backdrop-filter: blur(8px);
+    transition: border-color 0.2s, background-color 0.2s, color 0.2s;
+  }
 
-.cs-delay-2 {
-  animation-delay: 0.14s;
-}
+  .cs-pill-link:hover {
+    border-color: var(--cs-logo-emerald);
+    background: var(--cs-surface-solid);
+    color: var(--cs-logo-emerald);
+  }
 
-.cs-delay-3 {
-  animation-delay: 0.2s;
-}
+  .cs-rise {
+    animation: cs-rise 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
 
-.cs-delay-4 {
-  animation-delay: 0.26s;
-}
+  .cs-delay-1 {
+    animation-delay: 0.08s;
+  }
 
-.cs-delay-5 {
-  animation-delay: 0.32s;
-}
+  .cs-delay-2 {
+    animation-delay: 0.14s;
+  }
+
+  .cs-delay-3 {
+    animation-delay: 0.2s;
+  }
+
+  .cs-delay-4 {
+    animation-delay: 0.26s;
+  }
+
+  .cs-delay-5 {
+    animation-delay: 0.32s;
+  }
 }
 
 @keyframes cs-rise {
@@ -330,7 +391,7 @@
     opacity: 0;
   }
   10% {
-    opacity: 0.9;
+    opacity: 0.85;
   }
   to {
     transform: scale(3.3);
@@ -341,13 +402,6 @@
 @keyframes cs-in-a {
   from {
     transform: rotate(-140deg) scale(0.6);
-    opacity: 0;
-  }
-}
-
-@keyframes cs-in-b {
-  from {
-    transform: rotate(140deg) scale(0.6);
     opacity: 0;
   }
 }

@@ -32,7 +32,7 @@ function LoginForm() {
     }
 
     if (!password) {
-      nextErrors.password = 'CodeSpace password is required.';
+      nextErrors.password = 'CodeSpacce password is required.';
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -55,7 +55,7 @@ function LoginForm() {
       </h1>
 
       <p className="cs-rise cs-delay-2 mb-7 text-[16px] text-[var(--cs-muted)] sm:text-[17px]">
-        Sign in with your CodeSpace credentials.
+        Sign in with your CodeSpacce credentials.
       </p>
 
       <form onSubmit={handleSubmit} noValidate className="w-full">
@@ -76,13 +76,13 @@ function LoginForm() {
         />
 
         <AuthField
-          label="CodeSpace password"
+          label="CodeSpacce password"
           icon={Lock}
           isPassword
           name="password"
           autoComplete="current-password"
-          placeholder="CodeSpace password"
-          helperText="Enter your CodeSpace password (not your Gmail password)."
+          placeholder="CodeSpacce password"
+          helperText="Enter your CodeSpacce password (not your Gmail password)."
           value={password}
           onChange={(e) => {
             setPassword(e.target.value);
@@ -99,7 +99,7 @@ function LoginForm() {
               e.preventDefault();
               setStatusMessage('Password recovery is a placeholder in Phase 2.');
             }}
-            className="text-[13px] text-[var(--cs-muted)] underline decoration-[#4b5e7a59] underline-offset-[3px] transition-colors hover:text-[var(--cs-navy)]"
+            className="text-[13px] text-[var(--cs-muted)] underline decoration-[var(--cs-coral)]/60 underline-offset-[3px] transition-colors hover:text-[var(--cs-logo-emerald)]"
           >
             Forgot password?
           </a>
@@ -118,7 +118,7 @@ function LoginForm() {
         {statusMessage ? (
           <p
             role="status"
-            className="mt-3 rounded-xl border border-[var(--cs-border)] bg-white/80 px-3.5 py-2.5 text-xs text-[var(--cs-muted)]"
+            className="mt-3 rounded-xl border border-[var(--cs-border)] bg-[var(--cs-surface)] px-3.5 py-2.5 text-xs text-[var(--cs-muted)]"
           >
             {statusMessage}
           </p>
@@ -129,7 +129,7 @@ function LoginForm() {
         Don&apos;t have an account?{' '}
         <Link
           to="/register"
-          className="font-medium text-[var(--cs-navy)] underline decoration-[#000c3540] underline-offset-[3px] transition-colors hover:decoration-[var(--cs-navy)]"
+          className="font-medium text-[var(--cs-logo-emerald)] underline decoration-[var(--cs-coral)]/70 underline-offset-[3px] transition-colors hover:text-[var(--cs-navy)]"
         >
           Create an account.
         </Link>
@@ -143,7 +143,7 @@ export default function Login() {
     <AuthShell
       headerAction={
         <>
-          <span className="hidden sm:inline">New to CodeSpace?</span>
+          <span className="hidden sm:inline">New to CodeSpacce?</span>
           <Link to="/register" className="cs-pill-link">
             <span>Create account</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />

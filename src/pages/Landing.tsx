@@ -10,10 +10,11 @@ function LandingContent() {
       <CodeSpaceMark />
 
       <h1 className="cs-rise cs-delay-1 mt-5 mb-2 text-[34px] font-bold leading-[1.05] tracking-[-0.03em] text-[var(--cs-navy)] sm:text-[42px]">
-        CodeSpace
+        Code<span className="text-[var(--cs-logo-emerald)]">Spacce</span>
       </h1>
 
-      <p className="cs-rise cs-delay-2 mb-8 max-w-[320px] text-[16px] leading-relaxed text-[var(--cs-muted)] sm:text-[17px]">
+      <p className="cs-rise cs-delay-2 mb-8 max-w-[330px] text-[16px] leading-relaxed text-[var(--cs-muted)] sm:text-[17px]">
+        Write. <span className="font-medium text-[var(--cs-coral-text)]">Sync.</span> Build.
         Minimal, focused workspaces for modern engineering teams.
       </p>
 

@@ -8,6 +8,8 @@ import {
   useState,
 } from 'react';
 import { Link } from 'react-router-dom';
+import { CodeSpacceLockup, CodeSpacceMark } from './CodeSpacceLogo';
+import ThemeToggle from './ThemeToggle';
 
 const RING_RADII = [300, 372, 452, 542, 644, 758, 884, 1000] as const;
 
@@ -23,36 +25,7 @@ export function usePrimaryHover() {
   return useContext(AuthHoverContext);
 }
 
-export function CodeSpaceMark({ className = 'cs-mark cs-rise' }: { className?: string }) {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      aria-label="CodeSpace"
-      role="img"
-    >
-      <rect
-        className="cs-mark-bg"
-        width="24"
-        height="24"
-        rx="6.5"
-        fill="#0B0B0F"
-      />
-      <g
-        className="cs-mark-glyph"
-        fill="none"
-        stroke="#FAFAFA"
-        strokeWidth="1.85"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M9.5 8.5L6 12l3.5 3.5" />
-        <path d="M14.5 8.5L18 12l-3.5 3.5" />
-        <path d="M13 7.5L11 16.5" />
-      </g>
-    </svg>
-  );
-}
+export { CodeSpacceMark as CodeSpaceMark, CodeSpacceMark };
 
 export default function AuthShell({
   children,
@@ -113,9 +86,9 @@ export default function AuthShell({
               x2="1700"
               y2="1700"
             >
-              <stop stopColor="#02EEFF" />
-              <stop offset="0.55" stopColor="#7FA0FF" />
-              <stop offset="1" stopColor="#4B64BF" />
+              <stop stopColor="#1A7B6B" />
+              <stop offset="0.55" stopColor="#6E8264" />
+              <stop offset="1" stopColor="#E67E5A" />
             </linearGradient>
           </defs>
 
@@ -147,35 +120,19 @@ export default function AuthShell({
         </svg>
       </div>
 
-      <header className="relative z-10 flex w-full items-center justify-between px-5 pt-6 sm:px-11 sm:pt-[30px]">
+      <header className="relative z-10 flex w-full items-center justify-between gap-3 px-4 pt-5 sm:px-11 sm:pt-[28px]">
         <Link
           to="/"
-          className="inline-flex items-center gap-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--cs-navy)]"
+          aria-label="CodeSpacce home"
+          className="inline-flex shrink-0 rounded-xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--cs-coral)]"
         >
-          <svg className="h-7 w-7 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-            <rect width="24" height="24" rx="6.5" fill="#0B0B0F" />
-            <g
-              fill="none"
-              stroke="#FAFAFA"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M9.5 8.5L6 12l3.5 3.5" />
-              <path d="M14.5 8.5L18 12l-3.5 3.5" />
-              <path d="M13 7.5L11 16.5" />
-            </g>
-          </svg>
-          <span className="text-[17px] font-bold tracking-tight text-[var(--cs-navy)]">
-            CodeSpace
-          </span>
+          <CodeSpacceLockup />
         </Link>
 
-        {headerAction ? (
-          <div className="flex items-center gap-2.5 text-xs text-[var(--cs-muted)] sm:gap-3 sm:text-[15px]">
-            {headerAction}
-          </div>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--cs-muted)] sm:gap-3 sm:text-[15px]">
+          <ThemeToggle />
+          {headerAction}
+        </div>
       </header>
 
       <main className={`relative z-10 mx-auto my-auto w-full px-5 py-8 text-center ${maxWidthClass}`}>
@@ -185,19 +142,19 @@ export default function AuthShell({
       </main>
 
       <footer className="relative z-10 flex flex-col items-center justify-between gap-2 px-5 pb-6 text-[13px] text-[var(--cs-muted)] sm:flex-row sm:px-11 sm:pb-[26px]">
-        <span>CodeSpace Developer Platform</span>
+        <span>CodeSpacce — Write. Sync. Build.</span>
         <nav aria-label="Footer" className="flex items-center gap-6">
           <a
             href="#terms"
             onClick={(e) => e.preventDefault()}
-            className="transition-colors hover:text-[var(--cs-navy)]"
+            className="transition-colors hover:text-[var(--cs-emerald)]"
           >
             Terms
           </a>
           <a
             href="#privacy"
             onClick={(e) => e.preventDefault()}
-            className="transition-colors hover:text-[var(--cs-navy)]"
+            className="transition-colors hover:text-[var(--cs-emerald)]"
           >
             Privacy
           </a>

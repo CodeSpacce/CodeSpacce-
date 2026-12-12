@@ -55,7 +55,7 @@ export default function AuthField({
             onClick={() => setShowPassword((prev) => !prev)}
             aria-label={showPassword ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
             aria-pressed={showPassword}
-            className="ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#7f8cab] transition-colors hover:text-[var(--cs-navy)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--cs-navy)]"
+            className="ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--cs-muted)] transition-colors hover:text-[var(--cs-emerald)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--cs-coral)]"
           >
             {showPassword ? (
               <EyeOff className="h-[19px] w-[19px]" aria-hidden="true" />
@@ -73,7 +73,7 @@ export default function AuthField({
       ) : null}
 
       {error ? (
-        <p id={errorId} role="alert" className="mt-1.5 px-1 text-xs font-medium text-rose-700">
+        <p id={errorId} role="alert" className="mt-1.5 px-1 text-xs font-medium text-[var(--cs-coral-text)]">
           {error}
         </p>
       ) : null}

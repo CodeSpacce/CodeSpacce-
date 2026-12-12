@@ -57,13 +57,13 @@ function RegisterForm() {
     }
 
     if (!password) {
-      nextErrors.password = 'CodeSpace password is required.';
+      nextErrors.password = 'CodeSpacce password is required.';
     } else if (password.length < MIN_PASSWORD_LENGTH) {
       nextErrors.password = `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
     }
 
     if (!confirmPassword) {
-      nextErrors.confirmPassword = 'Please confirm your CodeSpace password.';
+      nextErrors.confirmPassword = 'Please confirm your CodeSpacce password.';
     } else if (confirmPassword !== password) {
       nextErrors.confirmPassword = 'Passwords do not match.';
     }
@@ -90,7 +90,7 @@ function RegisterForm() {
       </h1>
 
       <p className="cs-rise cs-delay-2 mb-6 text-[14px] leading-relaxed text-[var(--cs-muted)] sm:text-[15px]">
-        Enter your Gmail address and choose a dedicated CodeSpace password.
+        Enter your Gmail address and choose a dedicated CodeSpacce password.
       </p>
 
       <form onSubmit={handleSubmit} noValidate className="w-full">
@@ -146,13 +146,13 @@ function RegisterForm() {
         />
 
         <AuthField
-          label="CodeSpace Password"
+          label="CodeSpacce Password"
           icon={Lock}
           isPassword
           name="password"
           autoComplete="new-password"
-          placeholder="CodeSpace Password (8+ chars)"
-          helperText="Use a dedicated CodeSpace password (not your Gmail password)."
+          placeholder="CodeSpacce Password (8+ chars)"
+          helperText="Use a dedicated CodeSpacce password (not your Gmail password)."
           heightClass="h-[50px]"
           value={password}
           onChange={(e) => {
@@ -169,7 +169,7 @@ function RegisterForm() {
           isPassword
           name="confirmPassword"
           autoComplete="new-password"
-          placeholder="Confirm CodeSpace Password"
+          placeholder="Confirm CodeSpacce Password"
           heightClass="h-[50px]"
           value={confirmPassword}
           onChange={(e) => {
@@ -195,7 +195,7 @@ function RegisterForm() {
         Already have an account?{' '}
         <Link
           to="/login"
-          className="font-medium text-[var(--cs-navy)] underline decoration-[#000c3540] underline-offset-[3px] transition-colors hover:decoration-[var(--cs-navy)]"
+          className="font-medium text-[var(--cs-logo-emerald)] underline decoration-[var(--cs-coral)]/70 underline-offset-[3px] transition-colors hover:text-[var(--cs-navy)]"
         >
           Sign in
         </Link>

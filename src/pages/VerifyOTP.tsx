@@ -83,7 +83,7 @@ export default function VerifyOTP() {
                   type="button"
                   onClick={handleResend}
                   disabled={cooldown > 0}
-                  className="inline-flex items-center gap-1.5 font-medium text-[var(--cs-navy)] underline decoration-[#000c3540] underline-offset-[3px] transition-opacity hover:decoration-[var(--cs-navy)] disabled:cursor-not-allowed disabled:no-underline disabled:opacity-55"
+                  className="inline-flex items-center gap-1.5 font-medium text-[var(--cs-logo-emerald)] underline decoration-[var(--cs-coral)]/70 underline-offset-[3px] transition-opacity hover:text-[var(--cs-navy)] disabled:cursor-not-allowed disabled:text-[var(--cs-muted)] disabled:no-underline disabled:opacity-60"
                 >
                   <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{cooldown > 0 ? `Resend OTP in ${cooldown}s` : 'Resend OTP'}</span>
@@ -93,7 +93,7 @@ export default function VerifyOTP() {
               {resendFeedback ? (
                 <p
                   role="status"
-                  className="w-full rounded-xl border border-[var(--cs-border)] bg-white/80 px-3 py-2 text-xs text-[var(--cs-muted)]"
+                  className="w-full rounded-xl border border-[var(--cs-border)] bg-[var(--cs-surface)] px-3 py-2 text-xs text-[var(--cs-muted)]"
                 >
                   {resendFeedback}
                 </p>
@@ -105,13 +105,13 @@ export default function VerifyOTP() {
         <div className="cs-rise cs-delay-3 mt-5 flex flex-wrap items-center justify-center gap-5 text-[13.5px] text-[var(--cs-muted)]">
           <Link
             to="/register"
-            className="font-medium text-[var(--cs-navy)] underline decoration-[#000c3540] underline-offset-[3px] transition-colors hover:decoration-[var(--cs-navy)]"
+            className="font-medium text-[var(--cs-logo-emerald)] underline decoration-[var(--cs-coral)]/65 underline-offset-[3px] transition-colors hover:text-[var(--cs-navy)]"
           >
             Back to registration
           </Link>
           <Link
             to="/login"
-            className="font-medium text-[var(--cs-navy)] underline decoration-[#000c3540] underline-offset-[3px] transition-colors hover:decoration-[var(--cs-navy)]"
+            className="font-medium text-[var(--cs-logo-emerald)] underline decoration-[var(--cs-coral)]/65 underline-offset-[3px] transition-colors hover:text-[var(--cs-navy)]"
           >
             Back to login
           </Link>

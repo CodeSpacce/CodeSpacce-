@@ -1,42 +1,42 @@
-/* Quarto OTP Input styles (adapted to CodeSpace light theme) */
+/* Quarto OTP Input styles (CodeSpacce Oat #F7F4F0, Emerald #1A7B6B, Coral #E67E5A) */
 .qo {
-  --qo-card: rgba(255, 255, 255, 0.94);
-  --qo-card-2: rgba(246, 248, 255, 0.96);
-  --qo-sunk: #eef2fc;
-  --qo-focus-bg: #ffffff;
-  --qo-check-bg: #eef2ff;
-  --qo-text: var(--cs-navy, #000c35);
-  --qo-muted: var(--cs-muted, #4b5e7a);
-  --qo-strong: #000c35;
-  --qo-line: #dce2f3;
-  --qo-grab: rgba(0, 12, 53, 0.12);
+  --qo-card: rgba(255, 253, 250, 0.95);
+  --qo-card-2: rgba(247, 244, 240, 0.98);
+  --qo-sunk: #efeae2;
+  --qo-focus-bg: #fdfbf8;
+  --qo-check-bg: #e8f2ef;
+  --qo-text: var(--cs-navy, #12332d);
+  --qo-muted: var(--cs-muted, #4e6b65);
+  --qo-strong: #12332d;
+  --qo-line: #ddd6cb;
+  --qo-grab: rgba(26, 123, 107, 0.22);
 
-  /* CodeSpace cyan-periwinkle accent system */
-  --qo-iris: #4b64bf;
-  --qo-iris-lift: #00b8d4;
-  --qo-iris-glow: rgba(2, 238, 255, 0.28);
-  --qo-iris-ring: rgba(2, 238, 255, 0.22);
-  --qo-iris-edge: rgba(75, 100, 191, 0.72);
-  --qo-iris-haze: rgba(75, 100, 191, 0.22);
+  /* Active / circuit trace: Emerald (#1A7B6B) + Coral (#E67E5A) */
+  --qo-iris: #1a7b6b;
+  --qo-iris-lift: #e67e5a;
+  --qo-iris-glow: rgba(230, 126, 90, 0.30);
+  --qo-iris-ring: rgba(26, 123, 107, 0.18);
+  --qo-iris-edge: rgba(26, 123, 107, 0.72);
+  --qo-iris-haze: rgba(230, 126, 90, 0.22);
 
-  /* Verified seal state */
-  --qo-ok: #0fae74;
-  --qo-ok-lift: #067a50;
-  --qo-ok-text: #067a50;
-  --qo-ok-glow: rgba(15, 174, 116, 0.24);
-  --qo-ok-haze: rgba(15, 174, 116, 0.28);
-  --qo-ok-slot: #e7f8f0;
-  --qo-tile: #e4f7ee;
+  /* Verified seal state: Emerald (#1A7B6B) */
+  --qo-ok: #1a7b6b;
+  --qo-ok-lift: #145c50;
+  --qo-ok-text: #1a7b6b;
+  --qo-ok-glow: rgba(26, 123, 107, 0.28);
+  --qo-ok-haze: rgba(230, 126, 90, 0.28);
+  --qo-ok-slot: #e6f2ef;
+  --qo-tile: #e6f2ef;
 
-  /* Error state */
-  --qo-bad-text: #be123c;
-  --qo-bad-bg: rgba(225, 29, 72, 0.08);
-  --qo-bad-edge: rgba(225, 29, 72, 0.72);
+  /* Error state: Coral (#E67E5A) */
+  --qo-bad-text: #b84925;
+  --qo-bad-bg: rgba(230, 126, 90, 0.13);
+  --qo-bad-edge: rgba(230, 126, 90, 0.85);
 
   --qo-shadow:
-    inset 0 1px 0 #ffffff,
-    0 28px 60px -30px rgba(0, 12, 53, 0.2),
-    0 0 0 1px #dce2f3;
+    inset 0 1px 0 #fdfbf8,
+    0 28px 60px -30px rgba(18, 51, 45, 0.18),
+    0 0 0 1px #e2dcd3;
 
   --qo-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --qo-slot-w: clamp(50px, 14.5vw, 64px);
@@ -52,6 +52,43 @@
   box-shadow: var(--qo-shadow);
   color: var(--qo-text);
   backdrop-filter: blur(12px);
+}
+
+.dark .qo {
+  --qo-card: rgba(18, 34, 30, 0.94);
+  --qo-card-2: rgba(12, 23, 20, 0.98);
+  --qo-sunk: #162a25;
+  --qo-focus-bg: #1a322c;
+  --qo-check-bg: #15332b;
+  --qo-text: #f7f4f0;
+  --qo-muted: #9eb5af;
+  --qo-strong: #f7f4f0;
+  --qo-line: rgba(247, 244, 240, 0.14);
+  --qo-grab: rgba(247, 244, 240, 0.16);
+
+  --qo-iris: #269c88;
+  --qo-iris-lift: #e67e5a;
+  --qo-iris-glow: rgba(230, 126, 90, 0.34);
+  --qo-iris-ring: rgba(38, 156, 136, 0.24);
+  --qo-iris-edge: rgba(38, 156, 136, 0.78);
+  --qo-iris-haze: rgba(230, 126, 90, 0.24);
+
+  --qo-ok: #269c88;
+  --qo-ok-lift: #a7e3d6;
+  --qo-ok-text: #5cd0bc;
+  --qo-ok-glow: rgba(38, 156, 136, 0.32);
+  --qo-ok-haze: rgba(230, 126, 90, 0.28);
+  --qo-ok-slot: #112d26;
+  --qo-tile: #12332b;
+
+  --qo-bad-text: #f39a7b;
+  --qo-bad-bg: rgba(230, 126, 90, 0.16);
+  --qo-bad-edge: rgba(230, 126, 90, 0.85);
+
+  --qo-shadow:
+    inset 0 1px 0 rgba(247, 244, 240, 0.06),
+    0 32px 68px -32px rgba(0, 0, 0, 0.75),
+    0 0 0 1px rgba(247, 244, 240, 0.10);
 }
 
 .qo *,
@@ -162,13 +199,13 @@
 }
 
 .qo-slot:hover {
-  box-shadow: inset 0 0 0 1px #b7c2e0;
+  box-shadow: inset 0 0 0 1px var(--cs-border-hover, #bfc9c3);
 }
 
 .qo-slot:focus-within {
   background: var(--qo-focus-bg);
   box-shadow:
-    inset 0 0 0 1.8px #02eeff,
+    inset 0 0 0 1.8px var(--qo-iris),
     0 0 0 4px var(--qo-iris-ring);
 }
 
@@ -235,7 +272,7 @@
   height: 40%;
   margin-left: -1px;
   border-radius: 2px;
-  background: var(--qo-iris);
+  background: var(--qo-iris-lift);
   animation: qo-blink 1.1s steps(1, end) infinite;
 }
 
@@ -273,7 +310,7 @@
 
 .qo-arc {
   fill: none;
-  stroke: var(--qo-iris);
+  stroke: var(--qo-iris-lift);
   stroke-width: 2;
   stroke-dasharray: 0.32 0.68;
   stroke-dashoffset: 1;
@@ -316,7 +353,7 @@
 }
 
 .qo[data-wired] .qo-bar {
-  background: var(--qo-ok-lift);
+  background: var(--qo-ok);
   box-shadow:
     0 0 8px var(--qo-ok-glow),
     0 0 20px var(--qo-ok-haze);
@@ -400,7 +437,7 @@
   pointer-events: none;
   opacity: 0;
   transform: translateX(-120%);
-  background: linear-gradient(74deg, transparent 38%, rgba(255, 255, 255, 0.55) 50%, transparent 62%);
+  background: linear-gradient(74deg, transparent 38%, rgba(247, 244, 240, 0.72) 50%, transparent 62%);
 }
 
 .qo[data-state="ok"] .qo-sheen {
@@ -446,7 +483,7 @@
 }
 
 .qo-ring--wide {
-  box-shadow: 0 0 0 1px var(--qo-ok);
+  box-shadow: 0 0 0 1px var(--qo-iris-lift);
 }
 
 .qo[data-state="ok"] .qo-ring {
@@ -516,7 +553,7 @@
 }
 
 .qo-mote--pale {
-  background: var(--qo-ok-lift);
+  background: var(--qo-iris-lift);
 }
 
 .qo-actions {
