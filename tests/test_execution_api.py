@@ -1,0 +1,144 @@
+import pytest
+from fastapi.testclient import TestClient
+from app.main import app
+
+client = TestClient(app)
+
+
+@pytest.mark.parametrize(
+    "language,source_code,expected_output",
+    [
+        (
+            "python",
+            "name = input()\nprint('Hello', name)",
+            "Hello Neel",
+        ),
+        (
+            "c",
+            '#include <stdio.h>\nint main() { char name[50]; scanf("%49s", name); printf("Hello %s", name); return 0; }',
+            "Hello Neel",
+        ),
+        (
+            "cpp",
+            '#include <iostream>\n#include <string>\nusing namespace std;\nint main() { string name; cin >> name; cout << "Hello " << name; return 0; }',
+            "Hello Neel",
+        ),
+        (
+            "java",
+            'import java.util.Scanner;\npublic class Main { public static void main(String[] args) { Scanner sc = new Scanner(System.in); String name = sc.nextLine(); System.out.println("Hello " + name); } }',
+            "Hello Neel",
+        ),
+    ],
+)
+def test_real_language_execution(language, source_code, expected_output):
+    response = client.post(
+        "/execute",
+        json={
+            "language": language,
+            "source_code": source_code,
+            "stdin": "Neel\n",
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+
+    assert result["status"] == "accepted"
+    assert result["stdout"].strip() == expected_output
+    assert result["stderr"] == ""
+@pytest.mark.parametrize(
+    "language,source_code",
+    [
+        ("c", "int main( { return 0; }"),
+        ("cpp", "int main( { return 0; }"),
+        ("java", "public class Main { invalid syntax }"),
+    ],
+)
+def test_compilation_error(language, source_code):
+    response = client.post(
+        "/execute",
+        json={
+            "language": language,
+            "source_code": source_code,
+            "stdin": "",
+        },
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()
+
+    assert result["status"] == "compilation_error"
+    assert result["compile_output"] != ""
+@pytest.mark.parametrize(
+    "language,source_code",
+    [
+        ("python", "raise ValueError('Test runtime error')"),
+        ("c", "#include <stdlib.h>\nint main() { abort(); }"),
+        ("cpp", "#include <cstdlib>\nint main() { abort(); }"),
+        ("java", "public class Main { public static void main(String[] args) { throw new RuntimeException(\"Test runtime error\"); } }"),
+    ],
+)
+def test_runtime_error(language, source_code):
+    response = client.post(
+        "/execute",
+        json={
+            "language": language,
+            "source_code": source_code,
+            "stdin": "",
+        },
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()
+
+    assert result["status"] == "runtime_error"
+    assert result["stderr"] != ""
+@pytest.mark.parametrize(
+    "language,source_code",
+    [
+        ("python", "while True:\n    pass"),
+        ("c", "int main() { while(1) {} return 0; }"),
+        ("cpp", "int main() { while(1) {} return 0; }"),
+        ("java", "public class Main { public static void main(String[] args) { while(true) {} } }"),
+    ],
+)
+def test_execution_timeout(language, source_code):
+    response = client.post(
+        "/execute",
+        json={
+            "language": language,
+            "source_code": source_code,
+            "stdin": "",
+        },
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()
+
+    assert result["status"] == "time_limit_exceeded"
+    assert result["stderr"] == "Execution time limit exceeded"     
+@pytest.mark.parametrize(
+    "language,source_code",
+    [
+        ("c", "int main() { return 10; }"),
+        ("cpp", "int main() { return 10; }"),
+        ("java", "public class Main { public static void main(String[] args) { System.exit(10); } }"),
+    ],
+)
+def test_program_exit_code_10(language, source_code):
+    response = client.post(
+        "/execute",
+        json={
+            "language": language,
+            "source_code": source_code,
+            "stdin": "",
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "runtime_error"
+    assert result["compile_output"] == ""
