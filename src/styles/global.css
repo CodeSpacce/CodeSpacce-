@@ -20,7 +20,7 @@
   --cs-surface: rgba(255, 253, 250, 0.92);
   --cs-surface-solid: #fdfbf8;
   --cs-placeholder: #7e918d;
-  --cs-pill-bg: rgba(253, 251, 248, 0.85);
+  --cs-pill-bg: rgba(253, 251, 248, 0.94);
   --cs-logo-ink: #12332d;
   --cs-logo-emerald: #1a7b6b;
 
@@ -41,7 +41,7 @@
   --cs-surface: rgba(16, 30, 27, 0.88);
   --cs-surface-solid: #132420;
   --cs-placeholder: #7d9690;
-  --cs-pill-bg: rgba(18, 34, 31, 0.85);
+  --cs-pill-bg: rgba(18, 34, 31, 0.94);
   --cs-logo-ink: #f7f4f0;
   --cs-logo-emerald: #269c88;
   color-scheme: dark;
@@ -76,8 +76,6 @@
 
 @layer components {
   .cs-auth-shell {
-    --tx: 0px;
-    --ty: 0px;
     position: relative;
     width: 100%;
     min-height: 100vh;
@@ -90,7 +88,6 @@
       radial-gradient(ellipse 55% 65% at 94% 4%, rgba(230, 126, 90, 0.22), transparent 62%),
       radial-gradient(ellipse 55% 65% at 4% 98%, rgba(26, 123, 107, 0.20), transparent 62%),
       #f7f4f0;
-    transition: background 0.3s ease, color 0.2s ease;
   }
 
   .dark .cs-auth-shell {
@@ -105,6 +102,8 @@
     inset: 0;
     overflow: hidden;
     pointer-events: none;
+    contain: strict;
+    transform: translateZ(0);
     z-index: 0;
   }
 
@@ -144,7 +143,7 @@
     height: 2000px;
     margin: -1000px 0 0 -1000px;
     overflow: visible;
-    transform: translate(var(--tx), var(--ty));
+    will-change: transform;
     pointer-events: none;
   }
 
@@ -173,10 +172,6 @@
 
   .cs-ring-arc.reverse {
     animation-direction: reverse;
-  }
-
-  .cs-auth-shell.is-hovering .cs-ring-arc {
-    animation-duration: 5s;
   }
 
   .cs-ring-wave {
@@ -333,7 +328,6 @@
     color: var(--cs-navy);
     font-size: 14px;
     font-weight: 500;
-    backdrop-filter: blur(8px);
     transition: border-color 0.2s, background-color 0.2s, color 0.2s;
   }
 
@@ -344,7 +338,7 @@
   }
 
   .cs-rise {
-    animation: cs-rise 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    animation: cs-rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
   }
 
   .cs-delay-1 {

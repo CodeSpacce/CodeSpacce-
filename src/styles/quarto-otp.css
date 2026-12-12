@@ -1,7 +1,7 @@
 /* Quarto OTP Input styles (CodeSpacce Oat #F7F4F0, Emerald #1A7B6B, Coral #E67E5A) */
 .qo {
-  --qo-card: rgba(255, 253, 250, 0.95);
-  --qo-card-2: rgba(247, 244, 240, 0.98);
+  --qo-card: rgba(255, 253, 250, 0.98);
+  --qo-card-2: rgba(247, 244, 240, 0.99);
   --qo-sunk: #efeae2;
   --qo-focus-bg: #fdfbf8;
   --qo-check-bg: #e8f2ef;
@@ -51,12 +51,11 @@
   background: linear-gradient(170deg, var(--qo-card), var(--qo-card-2));
   box-shadow: var(--qo-shadow);
   color: var(--qo-text);
-  backdrop-filter: blur(12px);
 }
 
 .dark .qo {
-  --qo-card: rgba(18, 34, 30, 0.94);
-  --qo-card-2: rgba(12, 23, 20, 0.98);
+  --qo-card: rgba(18, 34, 30, 0.98);
+  --qo-card-2: rgba(12, 23, 20, 0.99);
   --qo-sunk: #162a25;
   --qo-focus-bg: #1a322c;
   --qo-check-bg: #15332b;

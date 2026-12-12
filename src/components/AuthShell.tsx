@@ -2,10 +2,10 @@ import {
   createContext,
   type CSSProperties,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useRef,
-  useState,
 } from 'react';
 import { Link } from 'react-router-dom';
 import { CodeSpacceLockup, CodeSpacceMark } from './CodeSpacceLogo';
@@ -32,12 +32,12 @@ export default function AuthShell({
   headerAction,
   maxWidthClass = 'max-w-[400px]',
 }: AuthShellProps) {
-  const shellRef = useRef<HTMLDivElement>(null);
-  const [isHoveringPrimary, setIsHoveringPrimary] = useState(false);
+  const ringsRef = useRef<SVGSVGElement>(null);
+  const noopHover = useCallback(() => {}, []);
 
   useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const rings = ringsRef.current;
+    if (!rings || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       return;
     }
 
@@ -47,36 +47,43 @@ export default function AuthShell({
     let targetX = 0;
     let targetY = 0;
 
+    const tick = () => {
+      const dx = targetX - currentX;
+      const dy = targetY - currentY;
+      currentX += dx * 0.08;
+      currentY += dy * 0.08;
+      rings.style.transform = `translate3d(${(currentX * -14).toFixed(2)}px, ${(currentY * -10).toFixed(2)}px, 0)`;
+
+      if (Math.abs(dx) > 0.002 || Math.abs(dy) > 0.002) {
+        frameId = window.requestAnimationFrame(tick);
+      } else {
+        frameId = 0;
+      }
+    };
+
     const handlePointerMove = (event: PointerEvent) => {
       targetX = (event.clientX / window.innerWidth) * 2 - 1;
       targetY = (event.clientY / window.innerHeight) * 2 - 1;
-    };
-
-    const tick = () => {
-      currentX += (targetX - currentX) * 0.05;
-      currentY += (targetY - currentY) * 0.05;
-      shell.style.setProperty('--tx', `${currentX * -14}px`);
-      shell.style.setProperty('--ty', `${currentY * -10}px`);
-      frameId = window.requestAnimationFrame(tick);
+      if (!frameId) {
+        frameId = window.requestAnimationFrame(tick);
+      }
     };
 
     window.addEventListener('pointermove', handlePointerMove, { passive: true });
-    frameId = window.requestAnimationFrame(tick);
 
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
-      window.cancelAnimationFrame(frameId);
+      if (frameId) {
+        window.cancelAnimationFrame(frameId);
+      }
     };
   }, []);
 
   return (
-    <div
-      ref={shellRef}
-      className={`cs-auth-shell ${isHoveringPrimary ? 'is-hovering' : ''}`}
-    >
+    <div className="cs-auth-shell">
       <div className="cs-backdrop" aria-hidden="true">
         <div className="cs-glow" />
-        <svg className="cs-rings" viewBox="0 0 2000 2000">
+        <svg ref={ringsRef} className="cs-rings" viewBox="0 0 2000 2000">
           <defs>
             <linearGradient
               id="cs-arc-gradient"
@@ -136,7 +143,7 @@ export default function AuthShell({
       </header>
 
       <main className={`relative z-10 mx-auto my-auto w-full px-5 py-8 text-center ${maxWidthClass}`}>
-        <AuthHoverContext.Provider value={setIsHoveringPrimary}>
+        <AuthHoverContext.Provider value={noopHover}>
           {children}
         </AuthHoverContext.Provider>
       </main>
