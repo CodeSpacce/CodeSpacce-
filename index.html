@@ -9,6 +9,21 @@
           if (localStorage.getItem('codespacce-theme') === 'dark') {
             document.documentElement.classList.add('dark');
           }
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              if (regs.length > 0) {
+                Promise.all(
+                  regs.map(function (r) {
+                    return r.unregister();
+                  })
+                ).then(function () {
+                  if (navigator.serviceWorker.controller) {
+                    location.reload();
+                  }
+                });
+              }
+            });
+          }
         } catch (e) {}
       })();
     </script>
@@ -17,14 +32,15 @@
       body {
         margin: 0;
         background-color: #f7f4f0;
-        color: #12332d;
+        color: #1f2423;
       }
       html.dark,
       html.dark body {
-        background-color: #0b1412;
+        background-color: #000000;
         color: #f7f4f0;
       }
     </style>
+    <link rel="stylesheet" href="/src/styles/global.css" />
     <link
       rel="icon"
       type="image/svg+xml"

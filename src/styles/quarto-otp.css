@@ -1,15 +1,15 @@
-/* Quarto OTP Input styles (CodeSpacce Oat #F7F4F0, Emerald #1A7B6B, Coral #E67E5A) */
+/* Quarto OTP Input styles (Glassmorphism Light & Black Dark Mode) */
 .qo {
-  --qo-card: rgba(255, 253, 250, 0.98);
-  --qo-card-2: rgba(247, 244, 240, 0.99);
-  --qo-sunk: #efeae2;
-  --qo-focus-bg: #fdfbf8;
-  --qo-check-bg: #e8f2ef;
-  --qo-text: var(--cs-navy, #12332d);
-  --qo-muted: var(--cs-muted, #4e6b65);
-  --qo-strong: #12332d;
-  --qo-line: #ddd6cb;
-  --qo-grab: rgba(26, 123, 107, 0.22);
+  --qo-card: rgba(255, 255, 255, 0.62);
+  --qo-card-2: rgba(247, 244, 240, 0.68);
+  --qo-sunk: rgba(255, 255, 255, 0.62);
+  --qo-focus-bg: rgba(255, 255, 255, 0.86);
+  --qo-check-bg: rgba(26, 123, 107, 0.10);
+  --qo-text: #1f2423;
+  --qo-muted: #3f4745;
+  --qo-strong: #1f2423;
+  --qo-line: rgba(31, 36, 35, 0.14);
+  --qo-grab: rgba(31, 36, 35, 0.18);
 
   /* Active / circuit trace: Emerald (#1A7B6B) + Coral (#E67E5A) */
   --qo-iris: #1a7b6b;
@@ -30,13 +30,13 @@
 
   /* Error state: Coral (#E67E5A) */
   --qo-bad-text: #b84925;
-  --qo-bad-bg: rgba(230, 126, 90, 0.13);
+  --qo-bad-bg: rgba(230, 126, 90, 0.14);
   --qo-bad-edge: rgba(230, 126, 90, 0.85);
 
   --qo-shadow:
-    inset 0 1px 0 #fdfbf8,
-    0 28px 60px -30px rgba(18, 51, 45, 0.18),
-    0 0 0 1px #e2dcd3;
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 28px 60px -30px rgba(31, 36, 35, 0.18),
+    0 0 0 1px rgba(255, 255, 255, 0.72);
 
   --qo-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --qo-slot-w: clamp(50px, 14.5vw, 64px);
@@ -49,26 +49,28 @@
   overflow: hidden;
   text-align: center;
   background: linear-gradient(170deg, var(--qo-card), var(--qo-card-2));
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
   box-shadow: var(--qo-shadow);
   color: var(--qo-text);
 }
 
 .dark .qo {
-  --qo-card: rgba(18, 34, 30, 0.98);
-  --qo-card-2: rgba(12, 23, 20, 0.99);
-  --qo-sunk: #162a25;
-  --qo-focus-bg: #1a322c;
-  --qo-check-bg: #15332b;
+  --qo-card: rgba(255, 255, 255, 0.06);
+  --qo-card-2: rgba(255, 255, 255, 0.03);
+  --qo-sunk: rgba(255, 255, 255, 0.06);
+  --qo-focus-bg: rgba(255, 255, 255, 0.11);
+  --qo-check-bg: rgba(26, 123, 107, 0.18);
   --qo-text: #f7f4f0;
-  --qo-muted: #9eb5af;
+  --qo-muted: #c2c7c5;
   --qo-strong: #f7f4f0;
-  --qo-line: rgba(247, 244, 240, 0.14);
-  --qo-grab: rgba(247, 244, 240, 0.16);
+  --qo-line: rgba(255, 255, 255, 0.16);
+  --qo-grab: rgba(255, 255, 255, 0.22);
 
   --qo-iris: #269c88;
   --qo-iris-lift: #e67e5a;
   --qo-iris-glow: rgba(230, 126, 90, 0.34);
-  --qo-iris-ring: rgba(38, 156, 136, 0.24);
+  --qo-iris-ring: rgba(38, 156, 136, 0.26);
   --qo-iris-edge: rgba(38, 156, 136, 0.78);
   --qo-iris-haze: rgba(230, 126, 90, 0.24);
 
@@ -77,17 +79,17 @@
   --qo-ok-text: #5cd0bc;
   --qo-ok-glow: rgba(38, 156, 136, 0.32);
   --qo-ok-haze: rgba(230, 126, 90, 0.28);
-  --qo-ok-slot: #112d26;
-  --qo-tile: #12332b;
+  --qo-ok-slot: #102a23;
+  --qo-tile: #102a23;
 
   --qo-bad-text: #f39a7b;
   --qo-bad-bg: rgba(230, 126, 90, 0.16);
   --qo-bad-edge: rgba(230, 126, 90, 0.85);
 
   --qo-shadow:
-    inset 0 1px 0 rgba(247, 244, 240, 0.06),
-    0 32px 68px -32px rgba(0, 0, 0, 0.75),
-    0 0 0 1px rgba(247, 244, 240, 0.10);
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 32px 68px -32px rgba(0, 0, 0, 0.9),
+    0 0 0 1px rgba(255, 255, 255, 0.14);
 }
 
 .qo *,
@@ -190,7 +192,11 @@
   aspect-ratio: 1;
   border-radius: 16px;
   background: var(--qo-sunk);
-  box-shadow: inset 0 0 0 1px var(--qo-line);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 var(--cs-glass-highlight, rgba(255, 255, 255, 0.7)),
+    inset 0 0 0 1px var(--qo-line);
   cursor: text;
   transition:
     box-shadow 0.26s var(--qo-ease),
@@ -198,7 +204,9 @@
 }
 
 .qo-slot:hover {
-  box-shadow: inset 0 0 0 1px var(--cs-border-hover, #bfc9c3);
+  box-shadow:
+    inset 0 1px 0 var(--cs-glass-highlight, rgba(255, 255, 255, 0.7)),
+    inset 0 0 0 1px var(--cs-border-hover, rgba(26, 123, 107, 0.45));
 }
 
 .qo-slot:focus-within {

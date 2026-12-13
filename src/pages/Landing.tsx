@@ -1,8 +1,8 @@
 import { ArrowRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import AuthShell, { CodeSpaceMark, usePrimaryHover } from '../components/AuthShell';
+import { CodeSpaceMark, usePrimaryHover } from '../components/AuthShell';
 
-function LandingContent() {
+export default function Landing() {
   const setPrimaryHover = usePrimaryHover();
 
   return (
@@ -30,13 +30,5 @@ function LandingContent() {
         </Link>
       </div>
     </div>
-  );
-}
-
-export default function Landing() {
-  return (
-    <AuthShell>
-      <LandingContent />
-    </AuthShell>
   );
 }

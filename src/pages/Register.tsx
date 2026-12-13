@@ -2,7 +2,7 @@ import { ArrowRight, GitBranch, Lock, Mail, User } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import AuthField from '../components/AuthField';
-import AuthShell, { CodeSpaceMark, usePrimaryHover } from '../components/AuthShell';
+import { CodeSpaceMark, usePrimaryHover } from '../components/AuthShell';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 8;
@@ -15,7 +15,7 @@ interface RegisterErrors {
   confirmPassword?: string;
 }
 
-function RegisterForm() {
+export default function Register() {
   const navigate = useNavigate();
   const setPrimaryHover = usePrimaryHover();
 
@@ -201,24 +201,5 @@ function RegisterForm() {
         </Link>
       </p>
     </div>
-  );
-}
-
-export default function Register() {
-  return (
-    <AuthShell
-      maxWidthClass="max-w-[430px]"
-      headerAction={
-        <>
-          <span className="hidden sm:inline">Already have an account?</span>
-          <Link to="/login" className="cs-pill-link">
-            <span>Sign in</span>
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Link>
-        </>
-      }
-    >
-      <RegisterForm />
-    </AuthShell>
   );
 }

@@ -2,7 +2,7 @@ import { ArrowRight, Lock, Mail } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { Link } from 'react-router-dom';
 import AuthField from '../components/AuthField';
-import AuthShell, { CodeSpaceMark, usePrimaryHover } from '../components/AuthShell';
+import { CodeSpaceMark, usePrimaryHover } from '../components/AuthShell';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -11,7 +11,7 @@ interface LoginErrors {
   password?: string;
 }
 
-function LoginForm() {
+export default function Login() {
   const setPrimaryHover = usePrimaryHover();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -135,23 +135,5 @@ function LoginForm() {
         </Link>
       </p>
     </div>
-  );
-}
-
-export default function Login() {
-  return (
-    <AuthShell
-      headerAction={
-        <>
-          <span className="hidden sm:inline">New to CodeSpacce?</span>
-          <Link to="/register" className="cs-pill-link">
-            <span>Create account</span>
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Link>
-        </>
-      }
-    >
-      <LoginForm />
-    </AuthShell>
   );
 }

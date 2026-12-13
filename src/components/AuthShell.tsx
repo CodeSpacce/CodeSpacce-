@@ -17,6 +17,7 @@ interface AuthShellProps {
   children: ReactNode;
   headerAction?: ReactNode;
   maxWidthClass?: string;
+  showThemeToggle?: boolean;
 }
 
 const AuthHoverContext = createContext<(hovering: boolean) => void>(() => {});
@@ -31,8 +32,9 @@ export default function AuthShell({
   children,
   headerAction,
   maxWidthClass = 'max-w-[400px]',
+  showThemeToggle = false,
 }: AuthShellProps) {
-  const ringsRef = useRef<SVGSVGElement>(null);
+  const ringsRef = useRef<HTMLDivElement>(null);
   const noopHover = useCallback(() => {}, []);
 
   useEffect(() => {
@@ -83,48 +85,65 @@ export default function AuthShell({
     <div className="cs-auth-shell">
       <div className="cs-backdrop" aria-hidden="true">
         <div className="cs-glow" />
-        <svg ref={ringsRef} className="cs-rings" viewBox="0 0 2000 2000">
-          <defs>
-            <linearGradient
-              id="cs-arc-gradient"
-              gradientUnits="userSpaceOnUse"
-              x1="300"
-              y1="300"
-              x2="1700"
-              y2="1700"
-            >
-              <stop stopColor="#1A7B6B" />
-              <stop offset="0.55" stopColor="#6E8264" />
-              <stop offset="1" stopColor="#E67E5A" />
-            </linearGradient>
-          </defs>
 
-          <circle className="cs-ring-wave" cx="1000" cy="1000" r="300" />
-          <circle className="cs-ring-wave cs-ring-wave-b" cx="1000" cy="1000" r="300" />
+        <div ref={ringsRef} className="cs-rings">
+          <div className="cs-ring-wave-el" />
+          <div className="cs-ring-wave-el cs-ring-wave-b" />
 
           {RING_RADII.map((radius, index) => {
+            const diameter = radius * 2;
             const segment = 9 + (index % 3) * 5;
+            const circumference = 2 * Math.PI * radius;
+            const arcLength = (segment / 100) * circumference;
             const arcStyle = {
+              width: `${diameter}px`,
+              height: `${diameter}px`,
               '--duration': `${38 + index * 12}s`,
               animationDelay: `${-index * 7.3}s`,
             } as CSSProperties;
 
             return (
-              <g key={radius}>
-                <circle className="cs-ring-base" cx="1000" cy="1000" r={radius} />
-                <circle
-                  className={`cs-ring-arc ${index % 2 ? 'reverse' : ''}`}
-                  cx="1000"
-                  cy="1000"
-                  r={radius}
-                  pathLength={100}
-                  strokeDasharray={`${segment} ${100 - segment}`}
-                  style={arcStyle}
+              <div key={radius}>
+                <div
+                  className="cs-ring-static"
+                  style={{ width: `${diameter}px`, height: `${diameter}px` }}
                 />
-              </g>
+                <svg
+                  className={`cs-ring-arc-wrap ${index % 2 ? 'reverse' : ''}`}
+                  width={diameter}
+                  height={diameter}
+                  viewBox={`0 0 ${diameter} ${diameter}`}
+                  style={arcStyle}
+                >
+                  <defs>
+                    <linearGradient
+                      id={`cs-arc-grad-${radius}`}
+                      gradientUnits="userSpaceOnUse"
+                      x1="0"
+                      y1="0"
+                      x2={diameter}
+                      y2={diameter}
+                    >
+                      <stop stopColor="#1A7B6B" />
+                      <stop offset="0.55" stopColor="#6E8264" />
+                      <stop offset="1" stopColor="#E67E5A" />
+                    </linearGradient>
+                  </defs>
+                  <circle
+                    cx={radius}
+                    cy={radius}
+                    r={radius - 1}
+                    fill="none"
+                    stroke={`url(#cs-arc-grad-${radius})`}
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    strokeDasharray={`${arcLength.toFixed(1)} ${circumference.toFixed(1)}`}
+                  />
+                </svg>
+              </div>
             );
           })}
-        </svg>
+        </div>
       </div>
 
       <header className="relative z-10 flex w-full items-center justify-between gap-3 px-4 pt-5 sm:px-11 sm:pt-[28px]">
@@ -137,8 +156,8 @@ export default function AuthShell({
         </Link>
 
         <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--cs-muted)] sm:gap-3 sm:text-[15px]">
-          <ThemeToggle />
           {headerAction}
+          {showThemeToggle ? <ThemeToggle /> : null}
         </div>
       </header>
 
