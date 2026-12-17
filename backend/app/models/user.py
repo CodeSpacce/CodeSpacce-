@@ -6,6 +6,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
+    from app.models.auth_session import AuthSession
     from app.models.project import Project
 
 
@@ -22,6 +23,10 @@ class User(TimestampMixin, Base):
 
     projects: Mapped[list["Project"]] = relationship(
         back_populates="owner",
+        cascade="all, delete-orphan",
+    )
+    auth_sessions: Mapped[list["AuthSession"]] = relationship(
+        back_populates="user",
         cascade="all, delete-orphan",
     )
 

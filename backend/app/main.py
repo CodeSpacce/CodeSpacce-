@@ -1,9 +1,15 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.database import check_database_connection, close_database_connections
+from app.database import (
+    check_database_connection,
+    close_database_connections,
+    get_settings,
+)
+from app.routes import auth_router
 
 
 @asynccontextmanager
@@ -13,7 +19,18 @@ async def lifespan(_app: FastAPI):
     close_database_connections()
 
 
-app = FastAPI(lifespan=lifespan)
+settings = get_settings()
+app = FastAPI(title="CodingPlatform Backend", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+app.include_router(auth_router)
 
 
 @app.get("/")
