@@ -1,36 +1,17 @@
 import { Moon, Sun } from 'lucide-react';
-import { useEffect, useState } from 'react';
-
-type ThemeMode = 'light' | 'dark';
-
-const STORAGE_KEY = 'codespacce-theme';
-
-function getInitialTheme(): ThemeMode {
-  if (typeof window === 'undefined') return 'light';
-  const stored = window.localStorage.getItem(STORAGE_KEY);
-  if (stored === 'dark' || stored === 'light') return stored;
-  return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
-}
+import { useTheme } from '../hooks/useTheme';
 
 export default function ThemeToggle() {
-  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
-
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('dark', theme === 'dark');
-    window.localStorage.setItem(STORAGE_KEY, theme);
-  }, [theme]);
-
-  const isDark = theme === 'dark';
+  const { isDark, toggleTheme } = useTheme();
 
   return (
     <button
       type="button"
-      onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+      onClick={toggleTheme}
       aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
       aria-pressed={isDark}
       title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-      className="cs-pill-link !px-3"
+      className="cs-pill-link cs-pill-icon focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
     >
       {isDark ? (
         <Sun className="h-4 w-4 text-[#E67E5A]" aria-hidden="true" />

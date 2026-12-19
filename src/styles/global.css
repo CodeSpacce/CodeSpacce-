@@ -350,21 +350,50 @@
   .cs-pill-link {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 40px;
-    padding: 0 16px;
+    gap: 6px;
+    height: 34px;
+    padding: 0 11px;
     border-radius: 999px;
     background: var(--cs-pill-bg);
     backdrop-filter: blur(14px) saturate(150%);
     -webkit-backdrop-filter: blur(14px) saturate(150%);
     border: 1px solid var(--cs-border);
     color: var(--cs-navy);
-    font-size: 14px;
+    font-size: 12.5px;
     font-weight: 500;
+    white-space: nowrap;
     box-shadow:
       inset 0 1px 0 var(--cs-glass-highlight),
       0 8px 20px -10px rgba(31, 36, 35, 0.14);
-    transition: border-color 0.2s;
+    transition: border-color 0.2s, color 0.2s;
+  }
+
+  @media (min-width: 640px) {
+    .cs-pill-link {
+      gap: 8px;
+      height: 40px;
+      padding: 0 16px;
+      font-size: 14px;
+    }
+  }
+
+  .cs-pill-link-sm {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+
+  .cs-pill-icon {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  @media (min-width: 640px) {
+    .cs-pill-icon {
+      width: auto;
+      padding: 0 13px;
+    }
   }
 
   .dark .cs-pill-link {

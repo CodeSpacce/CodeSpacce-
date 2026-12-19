@@ -612,12 +612,13 @@
 
 @media (max-width: 480px) {
   .qo {
-    padding: 16px 16px 20px;
-    border-radius: 22px;
+    --qo-fold-clear: calc(var(--qo-slot-w) * 0.6 + 20px);
+    padding: 14px 14px 18px;
+    border-radius: 20px;
   }
 
   .qo-grabber {
-    margin-bottom: 16px;
+    margin-bottom: 12px;
   }
 }
 

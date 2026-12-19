@@ -11,8 +11,12 @@ import {
   useRef,
   useState,
 } from 'react';
+import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion';
+import type { OtpVerificationResult } from '../types/auth';
 import { usePrimaryHover } from './AuthShell';
 import '../styles/quarto-otp.css';
+
+export type { OtpVerificationResult };
 
 const OTP_LENGTH = 4;
 const FOLD_GAP_X = 0.75;
@@ -30,9 +34,8 @@ interface DigitAnimationDelta {
   delay: number;
 }
 
-export interface OtpVerificationResult {
-  valid: boolean;
-  error?: string;
+function roundTwo(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 interface QuartoOtpInputProps {
@@ -42,24 +45,6 @@ interface QuartoOtpInputProps {
   onVerify: (code: string) => Promise<OtpVerificationResult> | OtpVerificationResult;
   onVerifiedComplete?: (code: string) => void;
   resendSection?: ReactNode;
-}
-
-function roundTwo(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-function usePrefersReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(false);
-
-  useEffect(() => {
-    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const update = () => setReduced(query.matches);
-    update();
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  }, []);
-
-  return reduced;
 }
 
 export default function QuartoOtpInput({
@@ -520,10 +505,24 @@ export default function QuartoOtpInput({
       announce('Checking your verification code.');
       const runId = ++runIdRef.current;
 
-      const [result] = await Promise.all([
-        Promise.resolve(onVerify(code)),
-        sleep(reducedMotion ? 160 : checkMs),
-      ]);
+      let result: OtpVerificationResult;
+      try {
+        const [verified] = await Promise.all([
+          Promise.resolve(onVerify(code)),
+          sleep(reducedMotion ? 160 : checkMs),
+        ]);
+        result = verified;
+      } catch (error) {
+        if (runId !== runIdRef.current) return;
+        updateStatus('error');
+        const msg =
+          error instanceof Error && error.message
+            ? error.message
+            : 'Unable to verify the code right now. Please try again.';
+        setErrorMessage(msg);
+        announce(msg);
+        return;
+      }
 
       if (runId !== runIdRef.current) return;
 
@@ -815,7 +814,7 @@ export default function QuartoOtpInput({
                   type="text"
                   inputMode="numeric"
                   pattern="[0-9]*"
-                  maxLength={OTP_LENGTH}
+                  aria-label={`Digit ${index + 1} of ${OTP_LENGTH}`}
                   autoComplete={index === 0 ? 'one-time-code' : 'off'}
                   enterKeyHint="done"
                   value={digit}

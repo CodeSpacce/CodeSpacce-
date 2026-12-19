@@ -6,10 +6,12 @@ import {
   useContext,
   useEffect,
   useRef,
+  useState,
 } from 'react';
 import { Link } from 'react-router-dom';
 import { CodeSpacceLockup, CodeSpacceMark } from './CodeSpacceLogo';
 import ThemeToggle from './ThemeToggle';
+import { Button, Modal } from './ui';
 
 const RING_RADII = [300, 372, 452, 542, 644, 758, 884, 1000] as const;
 
@@ -36,6 +38,7 @@ export default function AuthShell({
 }: AuthShellProps) {
   const ringsRef = useRef<HTMLDivElement>(null);
   const noopHover = useCallback(() => {}, []);
+  const [legalModal, setLegalModal] = useState<'terms' | 'privacy' | null>(null);
 
   useEffect(() => {
     const rings = ringsRef.current;
@@ -83,6 +86,13 @@ export default function AuthShell({
 
   return (
     <div className="cs-auth-shell">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-xl focus:border focus:border-[var(--cs-border)] focus:bg-[var(--cs-surface-solid)] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-[var(--cs-navy)] focus:outline-2 focus:outline-[var(--cs-coral)]"
+      >
+        Skip to main content
+      </a>
+
       <div className="cs-backdrop" aria-hidden="true">
         <div className="cs-glow" />
 
@@ -146,7 +156,7 @@ export default function AuthShell({
         </div>
       </div>
 
-      <header className="relative z-10 flex w-full items-center justify-between gap-3 px-4 pt-5 sm:px-11 sm:pt-[28px]">
+      <header className="relative z-10 mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-4 pt-3.5 sm:px-10 sm:pt-7">
         <Link
           to="/"
           aria-label="CodeSpacce home"
@@ -155,37 +165,60 @@ export default function AuthShell({
           <CodeSpacceLockup />
         </Link>
 
-        <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--cs-muted)] sm:gap-3 sm:text-[15px]">
+        <div className="flex shrink-0 items-center gap-1.5 text-xs text-[var(--cs-muted)] sm:gap-3 sm:text-[15px]">
           {headerAction}
           {showThemeToggle ? <ThemeToggle /> : null}
         </div>
       </header>
 
-      <main className={`relative z-10 mx-auto my-auto w-full px-5 py-8 text-center ${maxWidthClass}`}>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className={`relative z-10 mx-auto my-auto w-full px-4 py-4 text-center outline-none sm:px-6 sm:py-8 ${maxWidthClass}`}
+      >
         <AuthHoverContext.Provider value={noopHover}>
           {children}
         </AuthHoverContext.Provider>
       </main>
 
-      <footer className="relative z-10 flex flex-col items-center justify-between gap-2 px-5 pb-6 text-[13px] text-[var(--cs-muted)] sm:flex-row sm:px-11 sm:pb-[26px]">
+      <footer className="relative z-10 mx-auto flex w-full max-w-6xl flex-col items-center justify-between gap-1.5 px-4 pb-4 text-[12px] text-[var(--cs-muted)] sm:flex-row sm:px-10 sm:pb-[26px] sm:text-[13px]">
         <span>CodeSpacce — Write. Sync. Build.</span>
         <nav aria-label="Footer" className="flex items-center gap-6">
-          <a
-            href="#terms"
-            onClick={(e) => e.preventDefault()}
-            className="transition-colors hover:text-[var(--cs-emerald)]"
+          <button
+            type="button"
+            onClick={() => setLegalModal('terms')}
+            className="rounded transition-colors hover:text-[var(--cs-emerald)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
           >
             Terms
-          </a>
-          <a
-            href="#privacy"
-            onClick={(e) => e.preventDefault()}
-            className="transition-colors hover:text-[var(--cs-emerald)]"
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalModal('privacy')}
+            className="rounded transition-colors hover:text-[var(--cs-emerald)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
           >
             Privacy
-          </a>
+          </button>
         </nav>
       </footer>
+
+      <Modal
+        open={legalModal !== null}
+        onClose={() => setLegalModal(null)}
+        title={legalModal === 'terms' ? 'Terms of Service' : 'Privacy Policy'}
+        description="CodeSpacce legal overview"
+        size="sm"
+        footer={
+          <Button variant="primary" size="sm" onClick={() => setLegalModal(null)}>
+            Close
+          </Button>
+        }
+      >
+        <p className="text-sm text-[var(--cs-muted)]">
+          {legalModal === 'terms'
+            ? 'CodeSpacce Terms of Service will be published prior to public workspace launch.'
+            : 'CodeSpacce collects only your theme preference locally in your browser during this frontend phase. No personal data is transmitted.'}
+        </p>
+      </Modal>
     </div>
   );
 }

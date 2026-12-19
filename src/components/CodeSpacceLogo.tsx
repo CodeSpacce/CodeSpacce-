@@ -68,9 +68,9 @@ export function CodeSpacceMark({ className = 'cs-mark cs-rise' }: CodeSpacceMark
  */
 export function CodeSpacceLockup() {
   return (
-    <span className="inline-flex items-center gap-2.5 sm:gap-3">
+    <span className="inline-flex items-center gap-2 sm:gap-3">
       <svg
-        className="h-8 w-10 shrink-0 sm:h-9 sm:w-11"
+        className="h-7 w-9 shrink-0 sm:h-9 sm:w-11"
         viewBox="0 0 46 36"
         aria-hidden="true"
       >
@@ -114,14 +114,14 @@ export function CodeSpacceLockup() {
         />
       </svg>
 
-      <span className="h-7 w-[2px] rounded-full bg-[#E67E5A] sm:h-8" aria-hidden="true" />
+      <span className="h-6 w-[2px] rounded-full bg-[#E67E5A] sm:h-8" aria-hidden="true" />
 
       <span className="flex flex-col text-left leading-none">
-        <span className="text-[15px] font-bold tracking-[-0.02em] sm:text-[18px]">
+        <span className="text-[14px] font-bold tracking-[-0.02em] sm:text-[18px]">
           <span className="text-[var(--cs-logo-ink)]">Code</span>
           <span className="text-[var(--cs-logo-emerald)]">Spacce</span>
         </span>
-        <span className="mt-1 text-[7.5px] font-semibold tracking-[0.24em] text-[var(--cs-logo-ink)]/80 sm:text-[8.5px]">
+        <span className="mt-0.5 text-[7px] font-semibold tracking-[0.2em] text-[var(--cs-logo-ink)]/80 sm:mt-1 sm:text-[8.5px] sm:tracking-[0.24em]">
           WRITE. <span className="text-[#E67E5A]">SYNC.</span> BUILD.
         </span>
       </span>

@@ -33,7 +33,7 @@ export default function AuthField({
     .join(' ') || undefined;
 
   return (
-    <div className={`mb-3 text-left ${animationClass}`}>
+    <div className={`mb-2.5 text-left sm:mb-3 ${animationClass}`}>
       <label htmlFor={inputId} className="sr-only">
         {label}
       </label>

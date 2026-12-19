@@ -3,13 +3,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { CodeSpaceMark } from '../components/AuthShell';
 import QuartoOtpInput, { type OtpVerificationResult } from '../components/QuartoOtpInput';
+import type { RegisterLocationState, VerifyOtpLocationState } from '../types/auth';
 
 const DEMO_OTP_CODE = '8402';
 const RESEND_COOLDOWN_SECONDS = 30;
-
-interface VerifyOtpLocationState {
-  email?: string;
-}
 
 /**
  * Temporary Phase 3 frontend-only verification handler.
@@ -30,7 +27,23 @@ export default function VerifyOTP() {
   const location = useLocation();
   const navigate = useNavigate();
   const state = location.state as VerifyOtpLocationState | null;
-  const email = typeof state?.email === 'string' && state.email.trim() ? state.email.trim() : undefined;
+  const registration = state?.registration;
+  const email =
+    (typeof state?.email === 'string' && state.email.trim()) ||
+    registration?.email?.trim() ||
+    undefined;
+
+  const preservedDraft: RegisterLocationState | undefined = registration
+    ? {
+        registration: {
+          fullName: registration.fullName,
+          email: registration.email,
+          github: registration.github,
+        },
+      }
+    : email
+      ? { registration: { email } }
+      : undefined;
 
   const [cooldown, setCooldown] = useState(RESEND_COOLDOWN_SECONDS);
   const [resendFeedback, setResendFeedback] = useState<string | null>(null);
@@ -54,12 +67,14 @@ export default function VerifyOTP() {
   };
 
   const handleVerifiedComplete = useCallback(() => {
-    navigate('/dashboard');
-  }, [navigate]);
+    navigate('/dashboard', {
+      state: preservedDraft,
+    });
+  }, [navigate, preservedDraft]);
 
   return (
     <div className="flex flex-col items-center">
-      <CodeSpaceMark className="cs-mark cs-rise mb-5 h-12 w-12 sm:h-14 sm:w-14" />
+      <CodeSpaceMark className="cs-mark cs-rise mb-3 h-11 w-11 sm:mb-5 sm:h-14 sm:w-14" />
 
       <QuartoOtpInput
         email={email}
@@ -74,7 +89,7 @@ export default function VerifyOTP() {
                 type="button"
                 onClick={handleResend}
                 disabled={cooldown > 0}
-                className="cs-pill-link !h-8 !px-3 !text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                className="cs-pill-link cs-pill-link-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{cooldown > 0 ? `Resend OTP in ${cooldown}s` : 'Resend OTP'}</span>
@@ -93,9 +108,10 @@ export default function VerifyOTP() {
         }
       />
 
-      <div className="cs-rise cs-delay-3 mt-5 flex flex-wrap items-center justify-center gap-5 text-[13.5px] text-[var(--cs-muted)]">
+      <div className="cs-rise cs-delay-3 mt-3.5 flex flex-wrap items-center justify-center gap-5 text-[13.5px] text-[var(--cs-muted)] sm:mt-5">
         <Link
           to="/register"
+          state={preservedDraft}
           className="font-medium text-[var(--cs-logo-emerald)] underline decoration-[var(--cs-coral)]/65 underline-offset-[3px] transition-colors hover:text-[var(--cs-navy)]"
         >
           Back to registration
