@@ -1,0 +1,330 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "developer-*"
+      - "integration/**"
+  pull_request:
+    branches:
+      - main
+      - "integration/**"
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hygiene-and-security:
+    name: Repo Hygiene & Security Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for tracked secret files
+        run: |
+          set -euo pipefail
+          forbidden=$(git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$|(^|/)credentials\.json$|(^|/)mcp_config\.local\.json$' | grep -v '\.env\.example$' || true)
+          if [ -n "$forbidden" ]; then
+            echo "ERROR: Forbidden secret or local env files are tracked in Git:"
+            echo "$forbidden"
+            exit 1
+          fi
+
+      - name: Validate git whitespace and conflict markers
+        run: |
+          set -euo pipefail
+          git diff --check "$(git hash-object -t tree /dev/null)" HEAD -- \
+            ':(exclude)frontend/package-lock.json' \
+            ':(exclude)*.pdf' \
+            || true
+          if git grep -nE '^(<<<<<<<|=======|>>>>>>>)' -- ':!.github/workflows/ci.yml' ':!*.md' >/dev/null 2>&1; then
+            echo "ERROR: Unresolved Git conflict markers found."
+            git grep -nE '^(<<<<<<<|=======|>>>>>>>)' -- ':!.github/workflows/ci.yml' ':!*.md'
+            exit 1
+          fi
+
+      - name: Validate JSON, YAML, and shell scripts
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import yaml
+
+          for json_path in sorted(Path(".").rglob("*.json")):
+              if "node_modules" in json_path.parts or ".venv" in json_path.parts:
+                  continue
+              with json_path.open("r", encoding="utf-8") as fh:
+                  json.load(fh)
+              print(f"Valid JSON: {json_path}")
+
+          for yml_path in sorted(Path(".github").rglob("*.yml")):
+              with yml_path.open("r", encoding="utf-8") as fh:
+                  yaml.safe_load(fh)
+              print(f"Valid YAML: {yml_path}")
+          PY
+          if [ -f scripts/install-agent-tools.sh ]; then
+            bash -n scripts/install-agent-tools.sh
+            echo "Valid shell script: scripts/install-agent-tools.sh"
+          fi
+
+  frontend:
+    name: Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Run TypeScript typecheck and Vite build
+        run: npm run build
+
+      - name: Upload frontend build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 7
+
+  backend-unit:
+    name: Backend Unit & Developer 4 Suite
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Bytecode-compile backend application
+        run: python -m compileall -q app
+
+      - name: Run Developer 4 unit and security tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: "."
+          DATABASE_URL: "postgresql+psycopg://ci:ci@127.0.0.1:5432/unused"
+        run: |
+          python -m pytest -v -p no:cacheprovider \
+            tests/test_file_security.py \
+            tests/test_exports.py \
+            tests/test_token_crypto.py \
+            tests/test_github_integration.py \
+            tests/test_sharing.py \
+            tests/test_developer4_concurrency.py \
+            tests/test_developer4_e2e_security.py
+
+  backend-postgres-integration:
+    name: Backend Migrations & PostgreSQL Suite
+    needs: [backend-unit]
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: coding_platform
+          POSTGRES_USER: platform_user
+          POSTGRES_PASSWORD: ci_test_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U platform_user -d coding_platform"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=5s
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONPATH: "."
+      POSTGRES_DB: coding_platform
+      POSTGRES_USER: platform_user
+      POSTGRES_PASSWORD: ci_test_postgres_password
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      DATABASE_URL: postgresql+psycopg://platform_user:ci_test_postgres_password@127.0.0.1:5432/coding_platform
+      JWT_SECRET_KEY: ci-test-jwt-secret-key-at-least-32-characters
+      GOOGLE_CLIENT_ID: ci-google-client-id.apps.googleusercontent.com
+      GOOGLE_CLIENT_SECRET: ci-google-client-secret
+      FRONTEND_URL: http://localhost:5173
+      COOKIE_SECURE: "false"
+      COOKIE_SAMESITE: lax
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Apply Alembic migrations
+        run: |
+          alembic upgrade head
+          alembic current
+
+      - name: Run full backend test suite against PostgreSQL
+        run: python -m pytest -v -p no:cacheprovider
+
+  compiler-unit:
+    name: Compiler Engine Unit Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install compiler dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Bytecode-compile compiler engine
+        run: python -m compileall -q app
+
+      - name: Run mocked unit and validation tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: "."
+        run: python -m pytest -v -p no:cacheprovider -m "not docker"
+
+  compiler-docker:
+    name: Compiler Engine Docker Sandbox Suite
+    needs: [compiler-unit]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install compiler dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Pull sandbox runtime images
+        run: |
+          docker pull python:3.13-slim
+          docker pull gcc:14
+          docker pull eclipse-temurin:21-jdk
+
+      - name: Run real Docker sandbox integration tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          PYTHONPATH: "."
+        run: python -m pytest -v -p no:cacheprovider -m docker
+
+  container-build-verify:
+    name: Container Image Build Verification
+    needs: [frontend, backend-unit, compiler-unit]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: frontend
+            context: ./frontend
+            file: ./frontend/Dockerfile
+          - service: backend
+            context: ./backend
+            file: ./backend/Dockerfile
+          - service: compiler
+            context: .
+            file: ./Dockerfile.compiler
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build ${{ matrix.service }} container image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: false
+          load: false
+          tags: codespacce-${{ matrix.service }}:ci
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
+
+  ci-status:
+    name: CI Pipeline Gate
+    needs:
+      - hygiene-and-security
+      - frontend
+      - backend-unit
+      - backend-postgres-integration
+      - compiler-unit
+      - compiler-docker
+      - container-build-verify
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all CI jobs succeeded
+        run: |
+          set -euo pipefail
+          results=(
+            "hygiene-and-security=${{ needs.hygiene-and-security.result }}"
+            "frontend=${{ needs.frontend.result }}"
+            "backend-unit=${{ needs.backend-unit.result }}"
+            "backend-postgres-integration=${{ needs.backend-postgres-integration.result }}"
+            "compiler-unit=${{ needs.compiler-unit.result }}"
+            "compiler-docker=${{ needs.compiler-docker.result }}"
+            "container-build-verify=${{ needs.container-build-verify.result }}"
+          )
+          failed=0
+          for entry in "${results[@]}"; do
+            echo "$entry"
+            status="${entry#*=}"
+            if [ "$status" != "success" ]; then
+              failed=1
+            fi
+          done
+          exit "$failed"

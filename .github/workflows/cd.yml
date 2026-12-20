@@ -1,0 +1,177 @@
+name: CD
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target deployment environment
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+      push_images:
+        description: Push built container images to GHCR
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  ci-verification:
+    name: Run Required CI Checks
+    uses: ./.github/workflows/ci.yml
+
+  build-and-publish:
+    name: Build & Publish Container Images
+    needs: [ci-verification]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: frontend
+            context: ./frontend
+            file: ./frontend/Dockerfile
+          - service: backend
+            context: ./backend
+            file: ./backend/Dockerfile
+          - service: compiler
+            context: .
+            file: ./Dockerfile.compiler
+    outputs:
+      image_tag: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine whether to push images
+        id: publish_flag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "push=${{ inputs.push_images }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: steps.publish_flag.outputs.push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Normalize lowercase owner for GHCR image name
+        id: image
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "name=ghcr.io/${owner}/codespacce-${{ matrix.service }}" >> "$GITHUB_OUTPUT"
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and push container image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: ${{ steps.publish_flag.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
+
+  deploy-staging:
+    name: Deploy to Staging
+    needs: [build-and-publish]
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging')
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+    steps:
+      - name: Trigger staging deployment webhook or record image manifest
+        env:
+          STAGING_DEPLOY_WEBHOOK: ${{ secrets.STAGING_DEPLOY_WEBHOOK }}
+        run: |
+          set -euo pipefail
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          sha_tag="sha-${GITHUB_SHA::7}"
+          {
+            echo "## Staging Deployment Manifest"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Frontend: \`ghcr.io/${owner}/codespacce-frontend:${sha_tag}\`"
+            echo "- Backend: \`ghcr.io/${owner}/codespacce-backend:${sha_tag}\`"
+            echo "- Compiler: \`ghcr.io/${owner}/codespacce-compiler:${sha_tag}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "${STAGING_DEPLOY_WEBHOOK:-}" ]; then
+            curl -fsS -X POST "${STAGING_DEPLOY_WEBHOOK}" \
+              -H "Content-Type: application/json" \
+              -d "{\"environment\":\"staging\",\"sha\":\"${GITHUB_SHA}\",\"tag\":\"${sha_tag}\"}"
+            echo "Staging deploy webhook triggered."
+          else
+            echo "STAGING_DEPLOY_WEBHOOK secret is not configured; images built and manifest recorded without external deployment."
+          fi
+
+  deploy-production:
+    name: Deploy to Production
+    needs: [build-and-publish]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    steps:
+      - name: Trigger production deployment webhook or record release manifest
+        env:
+          PRODUCTION_DEPLOY_WEBHOOK: ${{ secrets.PRODUCTION_DEPLOY_WEBHOOK }}
+        run: |
+          set -euo pipefail
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          release_tag="${GITHUB_REF_NAME}"
+          {
+            echo "## Production Deployment Manifest"
+            echo "- Ref: \`${GITHUB_REF}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Frontend: \`ghcr.io/${owner}/codespacce-frontend:${release_tag}\`"
+            echo "- Backend: \`ghcr.io/${owner}/codespacce-backend:${release_tag}\`"
+            echo "- Compiler: \`ghcr.io/${owner}/codespacce-compiler:${release_tag}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "${PRODUCTION_DEPLOY_WEBHOOK:-}" ]; then
+            curl -fsS -X POST "${PRODUCTION_DEPLOY_WEBHOOK}" \
+              -H "Content-Type: application/json" \
+              -d "{\"environment\":\"production\",\"ref\":\"${GITHUB_REF}\",\"sha\":\"${GITHUB_SHA}\",\"tag\":\"${release_tag}\"}"
+            echo "Production deploy webhook triggered."
+          else
+            echo "PRODUCTION_DEPLOY_WEBHOOK secret is not configured; release images built and manifest recorded without external deployment."
+          fi
