@@ -1,0 +1,8 @@
+# Local secrets and agent credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+mcp_config.local.json
