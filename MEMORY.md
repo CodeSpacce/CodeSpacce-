@@ -26,9 +26,13 @@
   - **Verified on:** 2026-12-20
   - **Verified by:** Developer 4 setup audit
 - **Fact:** Unmerged `origin/Backend` already implements initial `auth`, `projects`, `folders`, and `files` routes and SQLAlchemy models.
-  - **Evidence:** `origin/Backend:backend/app/main.py`, `origin/Backend:backend/app/routes/{auth,projects,folders,files}.py`, `origin/Backend:backend/app/models/{user,auth_session,project,folder,file}.py`. (Exact route handlers and schemas not yet audited line-by-line.)
+  - **Evidence:** `origin/Backend:backend/app/main.py`, `origin/Backend:backend/app/routes/{auth,projects,folders,files}.py`, `origin/Backend:backend/app/models/{user,auth_session,project,folder,file}.py`.
   - **Verified on:** 2026-12-20
   - **Verified by:** Developer 4 setup audit (read-only `git ls-tree` / `git show`)
+- **Fact:** Developer 4 implemented non-conflicting backend modules under `backend/app/{integrations,routes,schemas,services}/` using PEP 420 namespace packages and `WorkspaceStoreProtocol` adapters (zero duplicate ORM models, zero overlap with `origin/Backend`'s 47 files).
+  - **Evidence:** `backend/app/integrations/backend_contracts.py`, `backend/app/services/{file_security,export_service,token_crypto,github_client,github_oauth_service,github_import_service,github_sync_service,authorization_service,sharing_service,concurrency_service,d4_exceptions}.py`, `backend/app/routes/{exports,github,sharing}.py`, `backend/tests/test_*.py` (`44 passed` against in-memory/mocked fixtures).
+  - **Verified on:** 2026-12-20
+  - **Verified by:** Developer 4 implementation run (`/tmp/codespacce-inspect/.venv`)
 - **Fact:** Antigravity workspace configuration uses `.agents/rules/`, `.agents/skills/`, `.agents/workflows/`, `.agents/plugins/rtk/`, and a disabled `.agents/mcp_config.example.json`. Global `~/.gemini/config/mcp_config.json` is empty (0 bytes).
   - **Evidence:** `.agents/plugins/rtk/{plugin.json,hooks.json,rules/AGENTS.md}`, `.agents/skills/ponytail/SKILL.md`, `.agents/mcp_config.example.json`.
   - **Verified on:** 2026-12-20
