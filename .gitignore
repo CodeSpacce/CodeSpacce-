@@ -1,4 +1,21 @@
+# Python / Compiler Engine / Backend
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .venv/
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+.DS_Store
+
+# Local secrets and agent credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+mcp_config.local.json

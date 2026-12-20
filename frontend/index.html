@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      (function () {
+        try {
+          if (localStorage.getItem('codespacce-theme') === 'dark') {
+            document.documentElement.classList.add('dark');
+          }
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              if (regs.length > 0) {
+                Promise.all(
+                  regs.map(function (r) {
+                    return r.unregister();
+                  })
+                ).then(function () {
+                  if (navigator.serviceWorker.controller) {
+                    location.reload();
+                  }
+                });
+              }
+            });
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background-color: #f7f4f0;
+        color: #1f2423;
+      }
+      html.dark,
+      html.dark body {
+        background-color: #000000;
+        color: #f7f4f0;
+      }
+    </style>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230B1412'/%3E%3Cpath d='M33 17.5A14.5 14.5 0 1 0 33 46.5' fill='none' stroke='%23F7F4F0' stroke-width='5.2' stroke-linecap='round'/%3E%3Cpath d='M32.5 23.2C36.2 19.6 42.4 20.6 44.3 25.4C48.6 25.9 51.8 29.5 51.8 33.9C51.8 38.7 47.9 42.6 43.1 42.6H32.5' fill='none' stroke='%231A7B6B' stroke-width='3.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M27.2 28.2L22.8 32L27.2 35.8M37.8 28.2L42.2 32L37.8 35.8' fill='none' stroke='%23F7F4F0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M34.4 26.8L30.6 37.2' fill='none' stroke='%23E67E5A' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <title>CodeSpacce</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

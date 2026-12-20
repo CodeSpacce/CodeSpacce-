@@ -1,0 +1,126 @@
+import { ArrowLeft, ArrowRight } from 'lucide-react';
+import { lazy, Suspense } from 'react';
+import { Link, Route, Routes, useLocation } from 'react-router-dom';
+import { Spinner } from './components/ui';
+import AuthLayout from './layouts/AuthLayout';
+import Dashboard from './pages/Dashboard';
+import Landing from './pages/Landing';
+import Login from './pages/Login';
+import NotFound from './pages/NotFound';
+import Register from './pages/Register';
+import VerifyOTP from './pages/VerifyOTP';
+
+const Workspace = lazy(() => import('./pages/Workspace'));
+
+function getRouteShellConfig(pathname: string) {
+  switch (pathname) {
+    case '/':
+      return {
+        maxWidthClass: 'max-w-[400px] md:max-w-[450px]',
+        showThemeToggle: true,
+        headerAction: undefined,
+      };
+    case '/login':
+      return {
+        maxWidthClass: 'max-w-[400px] md:max-w-[450px]',
+        showThemeToggle: true,
+        headerAction: (
+          <>
+            <span className="hidden md:inline">New to CodeSpacce?</span>
+            <Link to="/register" className="cs-pill-link">
+              <span className="sm:hidden">Register</span>
+              <span className="hidden sm:inline">Create account</span>
+              <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            </Link>
+          </>
+        ),
+      };
+    case '/register':
+      return {
+        maxWidthClass: 'max-w-[430px] md:max-w-[480px]',
+        showThemeToggle: true,
+        headerAction: (
+          <>
+            <span className="hidden md:inline">Already have an account?</span>
+            <Link to="/login" className="cs-pill-link">
+              <span>Sign in</span>
+              <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            </Link>
+          </>
+        ),
+      };
+    case '/verify-otp':
+      return {
+        maxWidthClass: 'max-w-[450px] md:max-w-[500px]',
+        showThemeToggle: true,
+        headerAction: (
+          <Link to="/login" className="cs-pill-link">
+            <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            <span className="sm:hidden">Login</span>
+            <span className="hidden sm:inline">Back to login</span>
+          </Link>
+        ),
+      };
+    case '/dashboard':
+      return {
+        maxWidthClass: 'max-w-[680px] lg:max-w-[760px]',
+        showThemeToggle: true,
+        headerAction: (
+          <Link to="/" className="cs-pill-link">
+            <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            <span>Home</span>
+          </Link>
+        ),
+      };
+    default:
+      return {
+        maxWidthClass: 'max-w-[440px] md:max-w-[480px]',
+        showThemeToggle: true,
+        headerAction: (
+          <Link to="/" className="cs-pill-link">
+            <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            <span>Home</span>
+          </Link>
+        ),
+      };
+  }
+}
+
+export default function App() {
+  const { pathname } = useLocation();
+
+  if (pathname.replace(/\/+$/, '') === '/workspace') {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-dvh w-full items-center justify-center bg-[var(--cs-oat)] text-[var(--cs-navy)] dark:bg-black">
+            <Spinner size="lg" label="Loading CodeSpacce Workspace" />
+          </div>
+        }
+      >
+        <Routes>
+          <Route path="/workspace" element={<Workspace />} />
+        </Routes>
+      </Suspense>
+    );
+  }
+
+  const { maxWidthClass, headerAction, showThemeToggle } = getRouteShellConfig(pathname);
+
+  return (
+    <AuthLayout
+      maxWidthClass={maxWidthClass}
+      headerAction={headerAction}
+      showThemeToggle={showThemeToggle}
+    >
+      <Routes>
+        <Route path="/" element={<Landing />} />
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="/verify-otp" element={<VerifyOTP />} />
+        <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    </AuthLayout>
+  );
+}

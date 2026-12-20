@@ -1,3 +1,21 @@
+# CodeSpacce — Integrated Workspace Monorepo
+
+This repository branch (`integration/all-developers`) integrates all four developers' components into a single unified layout:
+
+| Directory | Component | Source Branch | Owner |
+| :--- | :--- | :--- | :--- |
+| `frontend/` | React + TypeScript + Vite + Tailwind IDE UI | `origin/dhairya` (`frontend-final`) | Developer 1 |
+| `backend/` | FastAPI Core Backend (Auth, PostgreSQL, Projects, Folders, Files) + Developer 4 Extensions (Downloads, ZIP Exports, GitHub Integration, Sharing/RBAC, Concurrency) | `origin/Backend` + `developer-4` | Developer 2 & Developer 4 |
+| `app/` & `tests/` | Local Docker-Sandboxed Compiler Engine | `origin/compiler-execution-engine` | Developer 3 |
+
+## Component Guides
+
+- **Frontend (`frontend/`)**: See [frontend/README.md](frontend/README.md) for UI routes, npm scripts, and Vite configuration.
+- **Backend (`backend/`)**: FastAPI + SQLAlchemy + Alembic service. Note that both `backend/app/` and root `app/` use top-level package name `app`; run backend commands from `backend/` (`PYTHONPATH=.`) and compiler commands from repo root (`PYTHONPATH=.`). See [DEVELOPER4-COMPLETION-REPORT.md](DEVELOPER4-COMPLETION-REPORT.md), [API-CONTRACTS.md](API-CONTRACTS.md), and [RELEASE-READINESS.md](RELEASE-READINESS.md) for runtime wiring and migration details.
+- **Compiler Engine (`app/` & `tests/`)**: Documented in full below.
+
+---
+
 # Local Compiler Engine
 
 A self-hosted, local Docker-sandboxed code compilation and execution service built with FastAPI and Pydantic for an online coding workspace.
@@ -10,7 +28,7 @@ The Local Compiler Engine exposes an HTTP JSON API (`POST /execute`) that compil
 
 ## 2. Scope and Responsibilities
 
-This repository covers **only the Compiler Engine (Developer 3)**:
+This directory covers **only the Compiler Engine (Developer 3)**:
 
 - Language-specific compilation and execution orchestration inside Docker.
 - Request validation and consistent response serialization.
@@ -114,10 +132,10 @@ docker images --format "{{.Repository}}:{{.Tag}}\t{{.Size}}"
 ## 11. Starting the FastAPI Server
 
 ```bash
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
-Interactive OpenAPI docs are available at `http://127.0.0.1:8000/docs` while running.
+Interactive OpenAPI docs are available at `http://127.0.0.1:8001/docs` while running (recommended port `8001` when running alongside `backend/` on port `8000`).
 
 ## 12. API Endpoints
 
@@ -144,7 +162,7 @@ Interactive OpenAPI docs are available at `http://127.0.0.1:8000/docs` while run
 ### Python with `stdin`
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/execute \
+curl -s -X POST http://127.0.0.1:8001/execute \
   -H "Content-Type: application/json" \
   -d '{
     "language": "python",
@@ -156,7 +174,7 @@ curl -s -X POST http://127.0.0.1:8000/execute \
 ### C++
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/execute \
+curl -s -X POST http://127.0.0.1:8001/execute \
   -H "Content-Type: application/json" \
   -d '{
     "language": "cpp",
@@ -168,7 +186,7 @@ curl -s -X POST http://127.0.0.1:8000/execute \
 ### Java
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/execute \
+curl -s -X POST http://127.0.0.1:8001/execute \
   -H "Content-Type: application/json" \
   -d '{
     "language": "java",

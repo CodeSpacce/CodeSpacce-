@@ -1,0 +1,486 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* 01/BASE: Oat (#F7F4F0 | R247 G244 B240) */
+  --cs-oat: rgb(247, 244, 240);
+  /* 02/BASE: Emerald (#1A7B6B | R26 G123 B107) */
+  --cs-emerald: rgb(26, 123, 107);
+  --cs-emerald-hover: #156659;
+  /* 03/ACCENT: Coral (#E67E5A | R230 G126 B90) */
+  --cs-coral: rgb(230, 126, 90);
+  --cs-coral-text: #b84925;
+
+  /* Light mode high-contrast Dark Grey text & Glassmorphism surfaces */
+  --cs-navy: #1f2423;
+  --cs-muted: #3f4745;
+  --cs-placeholder: #5a6361;
+  --cs-border: rgba(31, 36, 35, 0.14);
+  --cs-border-hover: rgba(26, 123, 107, 0.45);
+  --cs-surface: rgba(255, 255, 255, 0.58);
+  --cs-surface-solid: rgba(255, 255, 255, 0.78);
+  --cs-pill-bg: rgba(255, 255, 255, 0.56);
+  --cs-glass-highlight: rgba(255, 255, 255, 0.85);
+  --cs-primary-glass: rgba(26, 123, 107, 0.84);
+  --cs-primary-glass-hover: rgba(21, 102, 89, 0.94);
+  --cs-primary-border: rgba(255, 255, 255, 0.38);
+  --cs-logo-ink: #1f2423;
+  --cs-logo-emerald: #1a7b6b;
+
+  --font-sans: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  color-scheme: light;
+}
+
+.dark {
+  --cs-emerald-hover: #218f7d;
+  --cs-coral-text: #f19675;
+
+  /* Black Dark Mode (#000000) + Oat text & Dark Glassmorphism surfaces */
+  --cs-navy: #f7f4f0;
+  --cs-muted: #c2c7c5;
+  --cs-placeholder: #8e9694;
+  --cs-border: rgba(255, 255, 255, 0.16);
+  --cs-border-hover: rgba(26, 123, 107, 0.7);
+  --cs-surface: rgba(255, 255, 255, 0.06);
+  --cs-surface-solid: rgba(255, 255, 255, 0.11);
+  --cs-pill-bg: rgba(255, 255, 255, 0.08);
+  --cs-glass-highlight: rgba(255, 255, 255, 0.14);
+  --cs-primary-glass: rgba(26, 123, 107, 0.45);
+  --cs-primary-glass-hover: rgba(26, 123, 107, 0.65);
+  --cs-primary-border: rgba(38, 156, 136, 0.6);
+  --cs-logo-ink: #f7f4f0;
+  --cs-logo-emerald: #269c88;
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--cs-oat);
+    color: var(--cs-navy);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html.dark {
+    background-color: #000000;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    overflow-x: hidden;
+    background-color: inherit;
+  }
+
+  button {
+    font-family: inherit;
+    cursor: pointer;
+  }
+}
+
+@layer components {
+  .cs-auth-shell {
+    position: relative;
+    width: 100%;
+    min-height: 100vh;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    color: var(--cs-navy);
+    background:
+      radial-gradient(ellipse 55% 65% at 94% 4%, rgba(230, 126, 90, 0.22), transparent 62%),
+      radial-gradient(ellipse 55% 65% at 4% 98%, rgba(26, 123, 107, 0.20), transparent 62%),
+      #f7f4f0;
+  }
+
+  .dark .cs-auth-shell {
+    background:
+      radial-gradient(ellipse 55% 65% at 94% 4%, rgba(230, 126, 90, 0.14), transparent 60%),
+      radial-gradient(ellipse 55% 65% at 4% 98%, rgba(26, 123, 107, 0.22), transparent 60%),
+      #000000;
+  }
+
+  .cs-backdrop {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    contain: strict;
+    isolation: isolate;
+    transform: translateZ(0);
+    z-index: 0;
+  }
+
+  .cs-glow {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 900px;
+    height: 900px;
+    margin: -450px 0 0 -450px;
+    border-radius: 50%;
+    background: radial-gradient(
+      circle,
+      #fdfbf8,
+      #fdfbf8 34%,
+      rgba(247, 244, 240, 0.72) 50%,
+      rgba(247, 244, 240, 0) 72%
+    );
+    pointer-events: none;
+  }
+
+  .dark .cs-glow {
+    background: radial-gradient(
+      circle,
+      rgba(20, 20, 20, 0.78),
+      rgba(10, 10, 10, 0.48) 38%,
+      rgba(0, 0, 0, 0.12) 58%,
+      rgba(0, 0, 0, 0) 74%
+    );
+  }
+
+  .cs-rings {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 2000px;
+    height: 2000px;
+    margin: -1000px 0 0 -1000px;
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .cs-ring-static {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    border-radius: 50%;
+    border: 1px solid rgba(26, 123, 107, 0.11);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+  }
+
+  .dark .cs-ring-static {
+    border-color: rgba(247, 244, 240, 0.08);
+  }
+
+  .cs-ring-arc-wrap {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    margin: 0;
+    pointer-events: none;
+    will-change: transform;
+    animation: cs-orbit var(--duration) linear infinite;
+  }
+
+  .cs-ring-arc-wrap.reverse {
+    animation-direction: reverse;
+  }
+
+  .cs-ring-wave-el {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 600px;
+    height: 600px;
+    margin: -300px 0 0 -300px;
+    border-radius: 50%;
+    border: 1.2px solid rgba(230, 126, 90, 0.42);
+    opacity: 0;
+    pointer-events: none;
+    will-change: transform, opacity;
+    animation: cs-wave 6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+  }
+
+  .cs-ring-wave-b {
+    animation-delay: 3s;
+  }
+
+  .cs-mark {
+    width: 64px;
+    height: 64px;
+    overflow: visible;
+    filter: drop-shadow(0 8px 14px rgba(31, 36, 35, 0.14));
+  }
+
+  .dark .cs-mark {
+    filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.7));
+  }
+
+  .cs-mark .cs-mark-glyph {
+    transform-box: view-box;
+    transform-origin: 32px 32px;
+  }
+
+  /* Glassmorphism Input Fields */
+  .cs-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 16px;
+    border: 1px solid var(--cs-border);
+    border-radius: 14px;
+    background: var(--cs-surface);
+    backdrop-filter: blur(14px) saturate(150%);
+    -webkit-backdrop-filter: blur(14px) saturate(150%);
+    color: var(--cs-navy);
+    box-shadow:
+      inset 0 1px 0 var(--cs-glass-highlight),
+      0 8px 24px -14px rgba(31, 36, 35, 0.14);
+    transition: border-color 0.2s, box-shadow 0.2s;
+  }
+
+  .dark .cs-field {
+    box-shadow:
+      inset 0 1px 0 var(--cs-glass-highlight),
+      0 10px 24px -14px rgba(0, 0, 0, 0.85);
+  }
+
+  .cs-field:hover {
+    border-color: var(--cs-border-hover);
+  }
+
+  .cs-field:focus-within {
+    border-color: var(--cs-emerald);
+    box-shadow:
+      inset 0 1px 0 var(--cs-glass-highlight),
+      0 0 0 4px rgba(26, 123, 107, 0.16);
+    background: var(--cs-surface-solid);
+  }
+
+  .dark .cs-field:focus-within {
+    border-color: #269c88;
+    box-shadow:
+      inset 0 1px 0 var(--cs-glass-highlight),
+      0 0 0 4px rgba(26, 123, 107, 0.28);
+  }
+
+  .cs-field.is-invalid {
+    border-color: var(--cs-coral);
+  }
+
+  .cs-field.is-invalid:focus-within {
+    border-color: var(--cs-coral);
+    box-shadow:
+      inset 0 1px 0 var(--cs-glass-highlight),
+      0 0 0 4px rgba(230, 126, 90, 0.18);
+  }
+
+  .cs-field-icon {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    color: var(--cs-muted);
+    transition: color 0.2s;
+  }
+
+  .cs-field:focus-within .cs-field-icon {
+    color: var(--cs-logo-emerald);
+  }
+
+  /* Glassmorphism Primary CTA Buttons */
+  .cs-primary {
+    position: relative;
+    overflow: hidden;
+    width: 100%;
+    height: 54px;
+    border: 1px solid var(--cs-primary-border);
+    border-radius: 14px;
+    background: var(--cs-primary-glass);
+    backdrop-filter: blur(14px) saturate(160%);
+    -webkit-backdrop-filter: blur(14px) saturate(160%);
+    color: var(--cs-oat);
+    font-size: 16px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    box-shadow:
+      inset 0 1px 0 rgba(247, 244, 240, 0.36),
+      inset 0 -2px rgba(10, 42, 36, 0.2),
+      0 14px 28px -12px rgba(26, 123, 107, 0.52);
+    transition: transform 0.2s ease, border-color 0.2s ease;
+  }
+
+  .cs-primary:hover {
+    background: var(--cs-primary-glass-hover);
+  }
+
+  .cs-primary:active {
+    transform: translateY(1px);
+  }
+
+  .cs-primary:focus-visible {
+    outline: 2px solid var(--cs-coral);
+    outline-offset: 2px;
+  }
+
+  .cs-primary .cs-arrow {
+    width: 18px;
+    height: 18px;
+    color: var(--cs-oat);
+    transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .cs-primary:hover .cs-arrow {
+    transform: translateX(4px);
+  }
+
+  .cs-primary::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 35%;
+    background: linear-gradient(100deg, transparent, rgba(247, 244, 240, 0.28), transparent);
+    will-change: transform;
+    animation: cs-sweep 4.5s 1.6s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  /* Glassmorphism Header & Action Pill Buttons */
+  .cs-pill-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: 999px;
+    background: var(--cs-pill-bg);
+    backdrop-filter: blur(14px) saturate(150%);
+    -webkit-backdrop-filter: blur(14px) saturate(150%);
+    border: 1px solid var(--cs-border);
+    color: var(--cs-navy);
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    box-shadow:
+      inset 0 1px 0 var(--cs-glass-highlight),
+      0 8px 20px -10px rgba(31, 36, 35, 0.14);
+    transition: border-color 0.2s, color 0.2s;
+  }
+
+  @media (min-width: 640px) {
+    .cs-pill-link {
+      gap: 8px;
+      height: 40px;
+      padding: 0 16px;
+      font-size: 14px;
+    }
+  }
+
+  .cs-pill-link-sm {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 12px;
+  }
+
+  .cs-pill-icon {
+    width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  @media (min-width: 640px) {
+    .cs-pill-icon {
+      width: auto;
+      padding: 0 13px;
+    }
+  }
+
+  .dark .cs-pill-link {
+    box-shadow:
+      inset 0 1px 0 var(--cs-glass-highlight),
+      0 8px 20px -10px rgba(0, 0, 0, 0.8);
+  }
+
+  .cs-pill-link:hover {
+    border-color: var(--cs-logo-emerald);
+    color: var(--cs-logo-emerald);
+  }
+
+  /* Glassmorphism Elevated Card */
+  .cs-glass-card {
+    border: 1px solid var(--cs-border);
+    background: var(--cs-surface);
+    backdrop-filter: blur(18px) saturate(150%);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    box-shadow:
+      inset 0 1px 0 var(--cs-glass-highlight),
+      0 24px 50px -28px rgba(31, 36, 35, 0.16);
+  }
+
+  .dark .cs-glass-card {
+    box-shadow:
+      inset 0 1px 0 var(--cs-glass-highlight),
+      0 28px 60px -28px rgba(0, 0, 0, 0.9);
+  }
+
+  .cs-rise,
+  .cs-delay-1,
+  .cs-delay-2,
+  .cs-delay-3,
+  .cs-delay-4,
+  .cs-delay-5 {
+    animation: cs-settle 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+
+@keyframes cs-settle {
+  from {
+    transform: translateY(4px);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes cs-orbit {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+@keyframes cs-wave {
+  0% {
+    transform: scale(1);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.85;
+  }
+  to {
+    transform: scale(3.3);
+    opacity: 0;
+  }
+}
+
+@keyframes cs-sweep {
+  0%,
+  60% {
+    transform: translate3d(-160%, 0, 0) skewX(-20deg);
+  }
+  to {
+    transform: translate3d(420%, 0, 0) skewX(-20deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cs-auth-shell *,
+  .cs-auth-shell *::before,
+  .cs-auth-shell *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -1,0 +1,102 @@
+@import '../../node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
+@import '../../node_modules/monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon-modifiers.css';
+
+/* CodeSpacce Phase 2 — IDE Workspace Design Tokens */
+.cs-ide {
+  --ide-bg: #eef1f4;
+  --ide-surface: #ffffff;
+  --ide-surface-2: #f7f9fb;
+  --ide-surface-hover: rgba(15, 23, 42, 0.045);
+  --ide-editor-bg: #ffffff;
+  --ide-editor-active-line: rgba(26, 123, 107, 0.06);
+  --ide-terminal-bg: #11161d;
+  --ide-terminal-text: #dce4ee;
+  --ide-border: rgba(15, 23, 42, 0.11);
+  --ide-border-strong: rgba(15, 23, 42, 0.18);
+  --ide-text: #1c2228;
+  --ide-muted: #5a6572;
+  --ide-subtle: #788492;
+  --ide-accent: #1a7b6b;
+  --ide-accent-bright: #169873;
+  --ide-accent-soft: rgba(26, 123, 107, 0.11);
+  --ide-accent-border: rgba(26, 123, 107, 0.42);
+  --ide-ai: #6d54d8;
+  --ide-ai-soft: rgba(109, 84, 216, 0.12);
+  --ide-ai-border: rgba(109, 84, 216, 0.42);
+  --ide-danger: #c94a38;
+  --ide-danger-soft: rgba(201, 74, 56, 0.11);
+  --ide-warn: #b7791f;
+  --ide-warn-soft: rgba(183, 121, 31, 0.12);
+}
+
+.dark .cs-ide {
+  --ide-bg: #0b1016;
+  --ide-surface: #121821;
+  --ide-surface-2: #161e29;
+  --ide-surface-hover: rgba(255, 255, 255, 0.055);
+  --ide-editor-bg: #0c121a;
+  --ide-editor-active-line: rgba(26, 123, 107, 0.12);
+  --ide-terminal-bg: #090d12;
+  --ide-terminal-text: #dce4ee;
+  --ide-border: rgba(255, 255, 255, 0.09);
+  --ide-border-strong: rgba(255, 255, 255, 0.16);
+  --ide-text: #e6edf3;
+  --ide-muted: #93a1b2;
+  --ide-subtle: #6d7b8c;
+  --ide-accent: #1a7b6b;
+  --ide-accent-bright: #19a97f;
+  --ide-accent-soft: rgba(25, 169, 127, 0.13);
+  --ide-accent-border: rgba(25, 169, 127, 0.48);
+  --ide-ai: #8b74f6;
+  --ide-ai-soft: rgba(139, 116, 246, 0.16);
+  --ide-ai-border: rgba(139, 116, 246, 0.45);
+  --ide-danger: #f07167;
+  --ide-danger-soft: rgba(240, 113, 103, 0.14);
+  --ide-warn: #eab308;
+  --ide-warn-soft: rgba(234, 179, 8, 0.14);
+}
+
+.cs-ide-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ide-border-strong) transparent;
+}
+
+.cs-ide-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.cs-ide-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cs-ide-scroll::-webkit-scrollbar-thumb {
+  background: var(--ide-border-strong);
+  border-radius: 3px;
+}
+
+.cs-resize-handle-x {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  transition: background-color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.cs-resize-handle-x:hover,
+.cs-resize-handle-x[data-dragging='true'] {
+  background: var(--ide-accent-bright);
+}
+
+.cs-resize-handle-y {
+  height: 4px;
+  cursor: row-resize;
+  background: transparent;
+  transition: background-color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.cs-resize-handle-y:hover,
+.cs-resize-handle-y[data-dragging='true'] {
+  background: var(--ide-accent-bright);
+}
