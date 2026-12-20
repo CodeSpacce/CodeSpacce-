@@ -227,7 +227,7 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           PYTHONPATH: "."
-        run: python -m pytest -v -p no:cacheprovider -m "not docker"
+        run: python -m pytest tests -v -p no:cacheprovider -m "not docker"
 
   compiler-docker:
     name: Compiler Engine Docker Sandbox Suite
@@ -257,7 +257,7 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           PYTHONPATH: "."
-        run: python -m pytest -v -p no:cacheprovider -m docker
+        run: python -m pytest tests -v -p no:cacheprovider -m docker
 
   container-build-verify:
     name: Container Image Build Verification
