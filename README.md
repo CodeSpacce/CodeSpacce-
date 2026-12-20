@@ -1,1 +1,318 @@
-# CodeSpacce-
+# Local Compiler Engine
+
+A self-hosted, local Docker-sandboxed code compilation and execution service built with FastAPI and Pydantic for an online coding workspace.
+
+---
+
+## 1. Project Overview
+
+The Local Compiler Engine exposes an HTTP JSON API (`POST /execute`) that compiles (where applicable) and executes user-submitted source code inside isolated, ephemeral Docker containers and returns structured results (`status`, `stdout`, `stderr`, `compile_output`, `time`, `memory`).
+
+## 2. Scope and Responsibilities
+
+This repository covers **only the Compiler Engine (Developer 3)**:
+
+- Language-specific compilation and execution orchestration inside Docker.
+- Request validation and consistent response serialization.
+- Container-level isolation, resource limits, timeouts, concurrency bounding, and temporary workspace cleanup.
+
+Out of scope: frontend UI, user authentication, persistent databases, GitHub integration, cloud storage, or remote deployment.
+
+## 3. Architecture
+
+1. **API Layer** ([app/main.py](app/main.py), [app/routes/execution.py](app/routes/execution.py)): FastAPI app with health/metadata routes and `POST /execute` dispatch (`request.language.strip().lower()`).
+2. **Schema Layer** ([app/schemas/execution.py](app/schemas/execution.py)): Pydantic `ExecutionRequest` and `ExecutionResponse` models enforcing field presence, whitespace rejection, and input bounds.
+3. **Execution Layer** ([app/services/executor.py](app/services/executor.py)):
+   - Acquires a concurrency slot (`threading.BoundedSemaphore(4)`, 30s acquire timeout).
+   - Creates an isolated temporary host directory (`tempfile.TemporaryDirectory(prefix="compiler_")`) mounted at `/workspace`.
+   - **Python**: Single ephemeral Docker container running `python main.py`.
+   - **C, C++, Java**: Two distinct ephemeral Docker containers sharing the `/workspace` bind mount and a single shared wall-clock deadline:
+     1. **Compile container** (`compiler-<uuid>-compile`): Runs `gcc`, `g++`, or `javac` with empty stdin. Non-zero compiler exit codes return `compilation_error` without starting an execution container; Docker/container invocation exit codes (`125`, `126`, `127`) are separated into `docker_unavailable` or `internal_error`.
+     2. **Run container** (`compiler-<uuid>-run`): Launched only after compilation exits `0` with remaining time > 0, passing `stdin` to `./main` (via `sh -c ./main` for C/C++) or `java Main`.
+
+## 4. Project Structure
+
+```text
+compiler-engine/
+├── app/
+│   ├── main.py                  # FastAPI application and /, /health, /languages routes
+│   ├── routes/
+│   │   └── execution.py         # POST /execute language routing
+│   ├── schemas/
+│   │   └── execution.py         # Pydantic request/response schemas
+│   └── services/
+│       └── executor.py          # Sandboxed Docker execution and cleanup logic
+├── tests/
+│   ├── test_execution_api.py        # Real Docker API integration tests (@pytest.mark.docker)
+│   ├── test_docker_integration.py   # Real Docker security, limit, cleanup & concurrency tests
+│   ├── test_execution_route.py      # Route dispatch unit tests (mocked)
+│   ├── test_execution_validation.py # Endpoint & schema validation unit tests
+│   └── test_executor_failures.py    # Executor failure, deadline, concurrency & flag unit tests
+├── pytest.ini                   # Pytest pythonpath and marker configuration
+├── requirements.txt             # Python dependencies
+└── README.md
+```
+
+## 5. Supported Languages and Versions
+
+Verified inside the local Docker images:
+
+| Language | Request Key | Docker Image | Compiler / Runtime | Memory Limit | Shared Timeout |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Python | `python` | `python:3.13-slim` | Python 3.13.18 | `256m` | `5s` |
+| C | `c` | `gcc:14` | GCC 14.4.0 (`gcc main.c -O2 -o main`) | `256m` | `5s` |
+| C++ | `cpp` | `gcc:14` | G++ 14.4.0 (`g++ main.cpp -O2 -o main`) | `256m` | `5s` |
+| Java | `java` | `eclipse-temurin:21-jdk` | OpenJDK 21.0.13.1 LTS (`javac Main.java`) | `512m` | `8s` |
+
+Language matching is case-insensitive and strips surrounding whitespace (e.g., `"PYTHON"`, `"  python  "`). Java classes must define `Main.main(String[] args)` in `Main.java` (public or package-private `class Main`).
+
+## 6. Prerequisites
+
+- Linux host (tested on Kubuntu 26.04.1 LTS)
+- Python 3.14+ (verified on Python 3.14.4)
+- Docker Engine (verified on Docker 29.10.1) with the current user permitted to run `docker` commands
+
+## 7. Installation
+
+```bash
+cd ~/coding-platform/compiler-engine
+```
+
+## 8. Virtual Environment Setup
+
+Create and activate `.venv` (if not already present):
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+```
+
+## 9. Dependency Installation
+
+```bash
+.venv/bin/pip install -r requirements.txt
+```
+
+Direct dependencies in [requirements.txt](requirements.txt): `fastapi`, `uvicorn`, `pydantic`, `pytest`, `httpx`.
+
+## 10. Docker Setup and Image Requirements
+
+Ensure the Docker daemon is running and pull the required images locally:
+
+```bash
+docker pull python:3.13-slim
+docker pull gcc:14
+docker pull eclipse-temurin:21-jdk
+```
+
+Verify Docker access and images:
+
+```bash
+docker images --format "{{.Repository}}:{{.Tag}}\t{{.Size}}"
+```
+
+## 11. Starting the FastAPI Server
+
+```bash
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Interactive OpenAPI docs are available at `http://127.0.0.1:8000/docs` while running.
+
+## 12. API Endpoints
+
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/` | Service banner (`{"message": "Local Compiler Engine is running"}`) |
+| `GET` | `/health` | Health check (`{"status": "healthy", "service": "compiler-engine"}`) |
+| `GET` | `/languages` | Supported language list (`{"languages": ["python", "c", "cpp", "java"]}`) |
+| `POST` | `/execute` | Compile (if compiled language) and execute code in Docker |
+
+### `ExecutionRequest` Constraints
+
+- `language` (`str`, required): `min_length=1`, `max_length=50`, non-whitespace.
+- `source_code` (`str`, required): `min_length=1`, `max_length=1048576` (1 MiB chars), non-whitespace.
+- `stdin` (`Optional[str]`, default `""`): `max_length=1048576` (1 MiB chars).
+
+### Error HTTP Status Codes
+
+- `400 Bad Request`: Unsupported language (`{"detail": "Currently supported languages: Python, C, C++, Java"}`).
+- `422 Unprocessable Entity`: Invalid JSON, missing fields, empty/whitespace-only `language` or `source_code`, or fields exceeding `max_length`.
+
+## 13. Request Examples
+
+### Python with `stdin`
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/execute \
+  -H "Content-Type: application/json" \
+  -d '{
+    "language": "python",
+    "source_code": "name = input()\nprint(\"Hello\", name)",
+    "stdin": "Neel\n"
+  }'
+```
+
+### C++
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/execute \
+  -H "Content-Type: application/json" \
+  -d '{
+    "language": "cpp",
+    "source_code": "#include <iostream>\nint main(){ int x; std::cin >> x; std::cout << x * 2; }",
+    "stdin": "21\n"
+  }'
+```
+
+### Java
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/execute \
+  -H "Content-Type: application/json" \
+  -d '{
+    "language": "java",
+    "source_code": "public class Main { public static void main(String[] args) { System.out.println(\"Hello\"); } }",
+    "stdin": ""
+  }'
+```
+
+## 14. Response Examples
+
+### Accepted
+
+```json
+{
+  "status": "accepted",
+  "stdout": "Hello Neel\n",
+  "stderr": "",
+  "compile_output": "",
+  "time": 0.242,
+  "memory": null
+}
+```
+
+### Compilation Error
+
+```json
+{
+  "status": "compilation_error",
+  "stdout": "",
+  "stderr": "",
+  "compile_output": "main.c:1:11: error: expected declaration specifiers or '...' before '{' token\n    1 | int main( { return 0; }\n      |           ^\n",
+  "time": 0.35,
+  "memory": null
+}
+```
+
+### Runtime Error
+
+```json
+{
+  "status": "runtime_error",
+  "stdout": "",
+  "stderr": "Aborted (core dumped)\n",
+  "compile_output": "",
+  "time": 0.62,
+  "memory": null
+}
+```
+
+### Time Limit Exceeded
+
+```json
+{
+  "status": "time_limit_exceeded",
+  "stdout": "",
+  "stderr": "Execution time limit exceeded",
+  "compile_output": "",
+  "time": 5.0,
+  "memory": null
+}
+```
+
+## 15. Execution Statuses
+
+| Status | Meaning | `time` | `memory` |
+| :--- | :--- | :--- | :--- |
+| `accepted` | Program compiled (if applicable) and exited with code `0` | Elapsed seconds (float) | `null` |
+| `compilation_error` | Compiler exited non-zero (excluding Docker codes `125`/`126`/`127`) | Elapsed seconds (float) | `null` |
+| `runtime_error` | Program exited with any non-zero exit code (including `10`) or crashed/OOM | Elapsed seconds (float) | `null` |
+| `time_limit_exceeded` | Execution (or compile+execution combined) exceeded deadline | `5.0` or `8.0` | `null` |
+| `docker_unavailable` | `docker` CLI missing or daemon unreachable | `null` | `null` |
+| `internal_error` | Docker invocation error (`125`/`126`/`127` compile, `125` run), queue busy, or unexpected exception | `null` | `null` |
+
+`memory` is always returned as `null` because per-container peak memory is not metered.
+
+## 16. Compilation and Runtime Errors
+
+- C, C++, and Java compile in a dedicated container (`-compile`) before running in a second container (`-run`).
+- Compilation failure is determined solely from the compiler invocation's return code—never via a reserved exit code—so valid user programs returning exit code `10` are accurately classified as `runtime_error` with `compile_output == ""`.
+- Docker invocation failures (`125` daemon/CLI error, `126` command not invokable, `127` command not found during compile/Python, or `125` during compiled run) return `internal_error` with diagnostics in `stderr` (or `docker_unavailable` when `is_docker_unavailable` matches).
+- `stdout`, `stderr`, and `compile_output` are capped at `262,144` characters (`...[output truncated]`) to protect API host memory.
+
+## 17. Resource Limits
+
+- **Memory + Swap**: `--memory 256m --memory-swap 256m` (Python, C, C++) and `--memory 512m --memory-swap 512m` (Java), preventing swap spillover.
+- **CPU**: `--cpus 1`.
+- **Processes/Threads**: `--pids-limit 64`.
+- **Temporary Storage**: `--tmpfs /tmp:rw,nosuid,nodev,size=64m` (Docker also mounts `/tmp` with `noexec`).
+- **Concurrency**: `threading.BoundedSemaphore(4)` limits active executions to 4 concurrent requests (`30s` acquire wait timeout).
+
+## 18. Docker Security Model
+
+Every container invocation applies:
+
+- `--rm` (auto-removal on container exit)
+- `--network none` (network disabled)
+- `--read-only` (root filesystem read-only; only `/tmp` tmpfs and `/workspace` bind mount are writable)
+- `--cap-drop ALL` (zero Linux capabilities)
+- `--security-opt no-new-privileges` (`NoNewPrivs: 1`)
+- `--user <host_uid>:<host_gid>` (non-root execution)
+- `--mount type=bind,src=<workdir>,dst=/workspace` (isolated per-request temporary directory only)
+- Unique container names (`compiler-<uuid>` for Python; `compiler-<uuid>-compile` and `compiler-<uuid>-run` for compiled languages)
+
+## 19. Timeout Behavior
+
+- **Python**: `5s` total timeout.
+- **C / C++**: `5s` shared deadline across compile + run.
+- **Java**: `8s` shared deadline across compile + run.
+- Before the run stage begins, remaining time is computed as `deadline - time.perf_counter()`. If `<= 0`, the run container is never launched and `time_limit_exceeded` is returned immediately.
+- When `subprocess.TimeoutExpired` fires, `_kill_container_best_effort` runs `docker kill <active_container>` (`timeout=3`) wrapped in `try/except Exception` so cleanup failures can never replace the `time_limit_exceeded` response.
+
+## 20. Running Unit Tests
+
+Unit tests mock `subprocess.run` and do **not** require a running Docker daemon:
+
+```bash
+.venv/bin/pytest -v -m "not docker"
+```
+
+## 21. Running Docker Integration Tests
+
+Requires a running Docker daemon and the three local images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`):
+
+```bash
+.venv/bin/pytest -v -m docker
+```
+
+Run the complete test suite (unit + Docker integration):
+
+```bash
+.venv/bin/pytest -v
+```
+
+## 22. Known Limitations
+
+- **Per-execution memory measurement**: `memory` is always `null`; peak RSS is enforced via cgroup `--memory`/`--memory-swap` limits, not measured and returned per request.
+- **`/workspace` bind mount quota**: `/workspace` is bind-mounted from a host `TemporaryDirectory` under `/tmp` (which on Kubuntu is a host `tmpfs`), so disk writes to `/workspace` are bounded by host `/tmp` space rather than a per-container `--mount` size quota.
+- **Two-container startup overhead**: Compiled languages incur two `docker run` invocations within the shared 5s/8s deadline, reducing available user runtime under heavy host load.
+- **Single-file Java entry point**: Java source is always saved as `Main.java` and executed via `java Main`.
+- **Single-process concurrency bound**: `BoundedSemaphore(4)` applies per Uvicorn worker process (`--workers 1` recommended for local use).
+
+## 23. Troubleshooting
+
+- **`status: "docker_unavailable"`**: Ensure Docker Engine is running (`sudo systemctl start docker`) and your user is in the `docker` group (`groups`, or `sudo usermod -aG docker $USER` and re-login).
+- **Missing image errors (`status: "internal_error"`)**: Pull the three required images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`).
+- **`ModuleNotFoundError: No module named 'app'` when running `pytest`**: Run from the repository root (`~/coding-platform/compiler-engine`) so [pytest.ini](pytest.ini) (`pythonpath = .`) is loaded.
+- **`status: "internal_error"` with busy message**: More than 4 concurrent executions blocked longer than 30 seconds waiting for an execution slot; retry after active requests finish.

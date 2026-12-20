@@ -6,14 +6,20 @@ class ExecutionRequest(BaseModel):
     language: str = Field(
         ...,
         min_length=1,
+        max_length=50,
         description="Programming language"
     )
     source_code: str = Field(
         ...,
         min_length=1,
+        max_length=1_048_576,
         description="Source code"
     )
-    stdin: Optional[str] = ""
+    stdin: Optional[str] = Field(
+        default="",
+        max_length=1_048_576,
+        description="Standard input"
+    )
 
     @field_validator("language", "source_code")
     @classmethod
