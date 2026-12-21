@@ -257,6 +257,17 @@ jobs:
           docker pull ruby:3.4-slim
           docker pull golang:1.26-bookworm
 
+      - name: Verify and warm sandbox runtime images
+        run: |
+          set -euo pipefail
+          docker run --rm --pull never python:3.13-slim python -V
+          docker run --rm --pull never gcc:14 gcc --version
+          docker run --rm --pull never eclipse-temurin:21-jdk java -version
+          docker run --rm --pull never node:24-bookworm-slim node -v
+          docker run --rm --pull never php:8.4-cli php -v
+          docker run --rm --pull never ruby:3.4-slim ruby -v
+          docker run --rm --pull never golang:1.26-bookworm go version
+
       - name: Run real Docker sandbox integration tests
         env:
           PYTHONDONTWRITEBYTECODE: "1"
