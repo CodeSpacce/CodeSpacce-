@@ -1151,3 +1151,432 @@ def test_github_branch_deletion_and_security_cases(caplog: pytest.LogCaptureFixt
 
     assert "gho_del_tok" not in caplog.text
     assert settings.github_client_secret not in caplog.text
+
+
+def test_github_commit_history_pagination_filtering_and_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sha_1 = "1" * 40
+    sha_2 = "2" * 40
+    sha_3 = "3" * 40
+    sha_dev = "4" * 40
+    observed_params: list[dict[str, str]] = []
+    upstream_mode: dict[str, str | None] = {"force": None}
+
+    all_commits = [
+        {
+            "sha": sha_1,
+            "html_url": f"https://github.com/octo/demo/commit/{sha_1}",
+            "commit": {
+                "message": "feat: add commit history endpoint\n\nFull body text",
+                "author": {
+                    "name": "Dev Four",
+                    "email": "dev4@example.com",
+                    "date": "2026-12-21T10:00:00Z",
+                },
+                "committer": {
+                    "name": "GitHub",
+                    "email": "noreply@github.com",
+                    "date": "2026-12-21T10:00:00Z",
+                },
+            },
+            "author": {
+                "id": 77,
+                "login": "octo-dev4",
+                "avatar_url": "https://avatars.githubusercontent.com/u/77",
+                "html_url": "https://github.com/octo-dev4",
+            },
+            "committer": None,
+            "parents": [{"sha": sha_2}],
+        },
+        {
+            "sha": sha_2,
+            "html_url": f"https://github.com/octo/demo/commit/{sha_2}",
+            "commit": {
+                "message": "fix: handle missing github profile",
+                "author": {
+                    "name": "External Contributor",
+                    "email": "ext@example.com",
+                    "date": "2026-12-20T09:00:00Z",
+                },
+                "committer": {
+                    "name": "External Contributor",
+                    "email": "ext@example.com",
+                    "date": "2026-12-20T09:00:00Z",
+                },
+            },
+            "author": None,
+            "committer": None,
+            "parents": [{"sha": sha_3}],
+        },
+        {
+            "sha": sha_3,
+            "html_url": f"https://github.com/octo/demo/commit/{sha_3}",
+            "commit": {
+                "message": "chore: initial commit",
+                "author": {"name": "Founder", "date": "2026-12-19T08:00:00Z"},
+                "committer": {"name": "Founder", "date": "2026-12-19T08:00:00Z"},
+            },
+            "author": None,
+            "committer": None,
+            "parents": [],
+        },
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if upstream_mode["force"] == "timeout":
+            raise httpx.ConnectTimeout("timed out", request=request)
+        if upstream_mode["force"] == "rate_limit":
+            return httpx.Response(429, headers={"Retry-After": "90"}, json={"message": "rate limit"})
+        if upstream_mode["force"] == "forbidden":
+            return httpx.Response(403, json={"message": "Insufficient permissions"})
+
+        path = request.url.path
+        if path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "gho_hist_tok", "scope": "read:user repo"})
+        if path == "/user":
+            return httpx.Response(200, json={"id": 303, "login": "hist-user"})
+        if path == "/repos/octo/empty-200/commits":
+            return httpx.Response(200, json=[])
+        if path == "/repos/octo/empty-409/commits":
+            return httpx.Response(409, json={"message": "Git Repository is empty."})
+        if path == "/repos/octo/missing/commits":
+            return httpx.Response(404, json={"message": "Not Found"})
+        if path == "/repos/octo/demo/commits":
+            params = dict(request.url.params)
+            observed_params.append(params)
+            sha_filter = params.get("sha")
+            path_filter = params.get("path")
+            page = int(params.get("page", "1"))
+            per_page = int(params.get("per_page", "20"))
+
+            if sha_filter == "develop" and path_filter == "src/main.py":
+                filtered = [
+                    {
+                        **all_commits[0],
+                        "sha": sha_dev,
+                        "html_url": f"https://github.com/octo/demo/commit/{sha_dev}",
+                        "commit": {**all_commits[0]["commit"], "message": "feat(develop): update src/main.py"},
+                    }
+                ]
+            elif sha_filter == "develop":
+                filtered = [
+                    {
+                        **all_commits[0],
+                        "sha": sha_dev,
+                        "html_url": f"https://github.com/octo/demo/commit/{sha_dev}",
+                    }
+                ]
+            elif path_filter == "src/main.py":
+                filtered = [all_commits[1]]
+            else:
+                filtered = all_commits
+
+            start = (page - 1) * per_page
+            end = start + per_page
+            page_items = filtered[start:end]
+            links: list[str] = []
+            if end < len(filtered):
+                links.append(f'<https://api.github.com/repos/octo/demo/commits?page={page + 1}>; rel="next"')
+            if page > 1 and filtered:
+                links.append(f'<https://api.github.com/repos/octo/demo/commits?page={page - 1}>; rel="prev"')
+            headers = {"Link": ", ".join(links)} if links else {}
+            return httpx.Response(200, headers=headers, json=page_items)
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    store, owner, other, user_box, settings, client = _make_mock_app(handler)
+
+    # Unauthorized CodeSpace user -> 401
+    user_box["user"] = None
+    assert client.get("/github/repositories/octo/demo/commits").status_code == 401
+
+    # Missing GitHub connection -> 401
+    user_box["user"] = owner
+    assert client.get("/github/repositories/octo/demo/commits").status_code == 401
+
+    _connect_owner_github(client)
+
+    # Cross-user access prevented (other has no GitHub connection) -> 401
+    user_box["user"] = other
+    assert client.get("/github/repositories/octo/demo/commits").status_code == 401
+    user_box["user"] = owner
+
+    # Invalid pagination and filter query parameters -> 422
+    for bad_query in (
+        "page=0",
+        "page=-1",
+        "per_page=0",
+        "per_page=101",
+        "sha=../bad",
+        "sha=bad%20branch",
+        "path=../secret.py",
+        "path=/etc/passwd",
+        "path=src\\main.py",
+    ):
+        assert client.get(f"/github/repositories/octo/demo/commits?{bad_query}").status_code == 422
+
+    # 1. Default full repository history (per_page defaults to 20)
+    full_res = client.get("/github/repositories/octo/demo/commits")
+    assert full_res.status_code == 200
+    full_body = full_res.json()
+    assert full_body["page"] == 1
+    assert full_body["per_page"] == 20
+    assert full_body["has_next"] is False
+    assert full_body["has_previous"] is False
+    assert full_body["next_page"] is None
+    assert full_body["previous_page"] is None
+    assert [c["sha"] for c in full_body["items"]] == [sha_1, sha_2, sha_3]
+    assert full_body["items"][0]["short_sha"] == sha_1[:7]
+    assert full_body["items"][0]["author_profile"]["login"] == "octo-dev4"
+    assert full_body["items"][1]["author_profile"] is None
+    assert full_body["items"][0]["parents"] == [sha_2]
+    assert observed_params[-1] == {"page": "1", "per_page": "20"}
+
+    # 2. Pagination without duplicates or missing records
+    p1 = client.get("/github/repositories/octo/demo/commits?page=1&per_page=2")
+    assert p1.status_code == 200
+    assert [c["sha"] for c in p1.json()["items"]] == [sha_1, sha_2]
+    assert p1.json()["has_next"] is True
+    assert p1.json()["has_previous"] is False
+    assert p1.json()["next_page"] == 2
+    assert p1.json()["previous_page"] is None
+
+    p2 = client.get("/github/repositories/octo/demo/commits?page=2&per_page=2")
+    assert p2.status_code == 200
+    assert [c["sha"] for c in p2.json()["items"]] == [sha_3]
+    assert p2.json()["has_next"] is False
+    assert p2.json()["has_previous"] is True
+    assert p2.json()["next_page"] is None
+    assert p2.json()["previous_page"] == 1
+
+    # 3. Branch-filtered, file-filtered, and combined history
+    branch_res = client.get("/github/repositories/octo/demo/commits?sha=develop")
+    assert branch_res.status_code == 200
+    assert branch_res.json()["sha"] == "develop"
+    assert [c["sha"] for c in branch_res.json()["items"]] == [sha_dev]
+
+    file_res = client.get("/github/repositories/octo/demo/commits?path=src/main.py")
+    assert file_res.status_code == 200
+    assert file_res.json()["path"] == "src/main.py"
+    assert [c["sha"] for c in file_res.json()["items"]] == [sha_2]
+
+    combo_res = client.get("/github/repositories/octo/demo/commits?sha=develop&path=src/main.py")
+    assert combo_res.status_code == 200
+    assert combo_res.json()["sha"] == "develop"
+    assert combo_res.json()["path"] == "src/main.py"
+    assert "update src/main.py" in combo_res.json()["items"][0]["message"]
+
+    # 4. Empty repository history (both 200 [] and GitHub 409 "Git Repository is empty.")
+    for empty_repo in ("empty-200", "empty-409"):
+        empty_res = client.get(f"/github/repositories/octo/{empty_repo}/commits")
+        assert empty_res.status_code == 200
+        assert empty_res.json()["items"] == []
+        assert empty_res.json()["has_next"] is False
+        assert empty_res.json()["has_previous"] is False
+
+    # 5. Missing repository -> 404
+    assert client.get("/github/repositories/octo/missing/commits").status_code == 404
+
+    # 6. Insufficient GitHub permissions -> 403, Rate limit -> 429, Timeout -> 502
+    upstream_mode["force"] = "forbidden"
+    assert client.get("/github/repositories/octo/demo/commits").status_code == 403
+
+    upstream_mode["force"] = "rate_limit"
+    rl_res = client.get("/github/repositories/octo/demo/commits")
+    assert rl_res.status_code == 429
+    assert rl_res.headers["retry-after"] == "90"
+
+    upstream_mode["force"] = "timeout"
+    assert client.get("/github/repositories/octo/demo/commits").status_code == 502
+    upstream_mode["force"] = None
+
+    assert "gho_hist_tok" not in full_res.text
+    assert "gho_hist_tok" not in caplog.text
+    assert settings.github_client_secret not in caplog.text
+
+
+def test_github_commit_details_and_security_cases(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.services.github_client import MAX_COMMIT_PATCH_CHARS
+
+    sha_merge = "a1b2c3d4" + "0" * 32
+    sha_sparse = "e5f60718" + "0" * 32
+    sha_unknown_404 = "9" * 40
+    sha_unknown_422 = "8" * 40
+    huge_patch = "+" + ("x" * (MAX_COMMIT_PATCH_CHARS + 500))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "gho_detail_tok", "scope": "read:user repo"})
+        if path == "/user":
+            return httpx.Response(200, json={"id": 404, "login": "detail-user"})
+        if path == f"/repos/octo/demo/commits/{sha_merge}":
+            return httpx.Response(
+                200,
+                json={
+                    "sha": sha_merge,
+                    "html_url": f"https://github.com/octo/demo/commit/{sha_merge}",
+                    "commit": {
+                        "message": "Merge pull request #12 from octo/feature\n\nAdds & refactors files",
+                        "author": {
+                            "name": "Alice",
+                            "email": "alice@example.com",
+                            "date": "2026-12-21T11:30:00Z",
+                        },
+                        "committer": {
+                            "name": "Bob",
+                            "email": "bob@example.com",
+                            "date": "2026-12-21T11:35:00Z",
+                        },
+                    },
+                    "author": {"id": 10, "login": "alice-gh", "html_url": "https://github.com/alice-gh"},
+                    "committer": {"id": 11, "login": "bob-gh", "html_url": "https://github.com/bob-gh"},
+                    "parents": [{"sha": "1" * 40}, {"sha": "2" * 40}],
+                    "stats": {"total": 25, "additions": 15, "deletions": 10},
+                    "files": [
+                        {
+                            "filename": "src/new.py",
+                            "status": "added",
+                            "additions": 10,
+                            "deletions": 0,
+                            "changes": 10,
+                            "sha": "blob1",
+                            "patch": "@@ -0,0 +1,10 @@\n+print('hi')",
+                        },
+                        {
+                            "filename": "src/app.py",
+                            "status": "modified",
+                            "additions": 5,
+                            "deletions": 3,
+                            "changes": 8,
+                            "sha": "blob2",
+                            "patch": huge_patch,
+                        },
+                        {
+                            "filename": "old.txt",
+                            "status": "removed",
+                            "additions": 0,
+                            "deletions": 7,
+                            "changes": 7,
+                            "sha": "blob3",
+                            "patch": None,
+                        },
+                        {
+                            "filename": "docs/new-guide.md",
+                            "previous_filename": "docs/old-guide.md",
+                            "status": "renamed",
+                            "additions": 0,
+                            "deletions": 0,
+                            "changes": 0,
+                            "sha": "blob4",
+                        },
+                    ],
+                },
+            )
+        if path == f"/repos/octo/demo/commits/{sha_sparse}":
+            return httpx.Response(
+                200,
+                json={
+                    "sha": sha_sparse,
+                    "html_url": f"https://github.com/octo/demo/commit/{sha_sparse}",
+                    "commit": {
+                        "message": "chore: sparse metadata commit",
+                        "author": None,
+                        "committer": None,
+                    },
+                    "author": None,
+                    "committer": None,
+                    "parents": [],
+                    "files": [],
+                },
+            )
+        if path == "/repos/octo/demo/commits/feature/my-branch":
+            return httpx.Response(
+                200,
+                json={
+                    "sha": sha_sparse,
+                    "html_url": f"https://github.com/octo/demo/commit/{sha_sparse}",
+                    "commit": {"message": "branch head commit"},
+                    "parents": [],
+                    "files": [],
+                },
+            )
+        if path == f"/repos/octo/demo/commits/{sha_unknown_422}":
+            return httpx.Response(422, json={"message": f"No commit found for SHA: {sha_unknown_422}"})
+        if path == f"/repos/octo/demo/commits/{sha_unknown_404}":
+            return httpx.Response(404, json={"message": "Not Found"})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    store, owner, other, user_box, settings, client = _make_mock_app(handler)
+
+    # Unauthorized CodeSpace user -> 401
+    user_box["user"] = None
+    assert client.get(f"/github/repositories/octo/demo/commits/{sha_merge}").status_code == 401
+
+    user_box["user"] = owner
+    _connect_owner_github(client)
+
+    # Cross-user access prevented -> 401
+    user_box["user"] = other
+    assert client.get(f"/github/repositories/octo/demo/commits/{sha_merge}").status_code == 401
+    user_box["user"] = owner
+
+    # Invalid ref -> 422
+    assert client.get("/github/repositories/octo/demo/commits/foo..bar").status_code == 422
+    assert client.get("/github/repositories/octo/demo/commits/refs/heads/main").status_code == 422
+
+    # 1. Merge commit details with multiple parents, all 4 file statuses, missing & truncated patches
+    detail_res = client.get(f"/github/repositories/octo/demo/commits/{sha_merge}")
+    assert detail_res.status_code == 200
+    body = detail_res.json()
+    assert body["sha"] == sha_merge
+    assert body["short_sha"] == sha_merge[:7]
+    assert "Adds & refactors files" in body["message"]
+    assert body["author_name"] == "Alice"
+    assert body["author_profile"]["login"] == "alice-gh"
+    assert body["committer_name"] == "Bob"
+    assert body["committer_profile"]["login"] == "bob-gh"
+    assert body["parents"] == ["1" * 40, "2" * 40]
+    assert body["stats"] == {"total": 25, "additions": 15, "deletions": 10}
+
+    files_by_name = {f["filename"]: f for f in body["files"]}
+    assert files_by_name["src/new.py"]["status"] == "added"
+    assert files_by_name["src/new.py"]["patch_truncated"] is False
+
+    assert files_by_name["src/app.py"]["status"] == "modified"
+    assert files_by_name["src/app.py"]["patch_truncated"] is True
+    assert len(files_by_name["src/app.py"]["patch"]) == MAX_COMMIT_PATCH_CHARS
+
+    assert files_by_name["old.txt"]["status"] == "removed"
+    assert files_by_name["old.txt"]["patch"] is None
+    assert files_by_name["old.txt"]["patch_truncated"] is False
+
+    assert files_by_name["docs/new-guide.md"]["status"] == "renamed"
+    assert files_by_name["docs/new-guide.md"]["previous_filename"] == "docs/old-guide.md"
+    assert files_by_name["docs/new-guide.md"]["patch"] is None
+
+    # 2. Missing author and committer metadata handled gracefully
+    sparse_res = client.get(f"/github/repositories/octo/demo/commits/{sha_sparse}")
+    assert sparse_res.status_code == 200
+    sparse_body = sparse_res.json()
+    assert sparse_body["author_name"] is None
+    assert sparse_body["author_profile"] is None
+    assert sparse_body["committer_name"] is None
+    assert sparse_body["committer_profile"] is None
+    assert sparse_body["stats"] == {"total": 0, "additions": 0, "deletions": 0}
+
+    # 3. Slash-containing ref works cleanly
+    slash_ref_res = client.get("/github/repositories/octo/demo/commits/feature/my-branch")
+    assert slash_ref_res.status_code == 200
+    assert slash_ref_res.json()["sha"] == sha_sparse
+
+    # 4. Unknown commit SHA returns 404 (for both GitHub 404 and GitHub 422)
+    assert client.get(f"/github/repositories/octo/demo/commits/{sha_unknown_404}").status_code == 404
+    assert client.get(f"/github/repositories/octo/demo/commits/{sha_unknown_422}").status_code == 404
+
+    # 5. Token never leaked in response or logs
+    assert "gho_detail_tok" not in detail_res.text
+    assert "gho_detail_tok" not in caplog.text
+    assert settings.github_client_secret not in caplog.text

@@ -21,6 +21,12 @@ from app.schemas.github import (
     GitHubBranchCreateResponse,
     GitHubBranchDeleteResponse,
     GitHubBranchSummary,
+    GitHubCommitDetailResponse,
+    GitHubCommitFileChange,
+    GitHubCommitListResponse,
+    GitHubCommitStats,
+    GitHubCommitSummary,
+    GitHubCommitUserSummary,
     GitHubConnectionStatusResponse,
     GitHubConnectResponse,
     GitHubDisconnectResponse,
@@ -32,10 +38,13 @@ from app.schemas.github import (
     GitHubRepoListResponse,
     GitHubRepoSummary,
     GitHubSyncStatusResponse,
+    validate_commit_path_filter,
     validate_github_branch_name,
+    validate_github_commit_ref,
 )
 from app.services import (
     github_branch_service,
+    github_commit_service,
     github_import_service,
     github_oauth_service,
     github_sync_service,
@@ -49,7 +58,7 @@ from app.services.d4_exceptions import (
     UpstreamServiceError,
     ValidationFailedError,
 )
-from app.services.github_client import GitHubClient
+from app.services.github_client import GitHubClient, GitHubCommitEntry, GitHubCommitUserProfile
 
 router = APIRouter(tags=["github"])
 
@@ -330,6 +339,140 @@ def delete_github_branch(
         deleted=True,
         branch=deleted_branch,
         repository_full_name=repo_full_name,
+    )
+
+
+def _commit_user_to_schema(
+    profile: GitHubCommitUserProfile | None,
+) -> GitHubCommitUserSummary | None:
+    if profile is None:
+        return None
+    return GitHubCommitUserSummary(
+        id=profile.id,
+        login=profile.login,
+        avatar_url=profile.avatar_url,
+        html_url=profile.html_url,
+    )
+
+
+def _commit_entry_to_schema(entry: GitHubCommitEntry) -> GitHubCommitSummary:
+    return GitHubCommitSummary(
+        sha=entry.sha,
+        short_sha=entry.short_sha,
+        message=entry.message,
+        author_name=entry.author_name,
+        author_email=entry.author_email,
+        author_date=entry.author_date,
+        author_profile=_commit_user_to_schema(entry.author_profile),
+        committer_name=entry.committer_name,
+        committer_email=entry.committer_email,
+        committer_date=entry.committer_date,
+        committer_profile=_commit_user_to_schema(entry.committer_profile),
+        html_url=entry.html_url,
+        parents=entry.parents,
+    )
+
+
+@router.get("/github/repositories/{owner}/{repo}/commits", response_model=GitHubCommitListResponse)
+def list_github_commits(
+    owner: str,
+    repo: str,
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    client: Annotated[GitHubClient, Depends(get_github_client)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    sha: Annotated[str, AfterValidator(validate_github_commit_ref)] | None = Query(
+        default=None, min_length=1, max_length=255
+    ),
+    path: Annotated[str, AfterValidator(validate_commit_path_filter)] | None = Query(
+        default=None, min_length=1, max_length=1024
+    ),
+    page: int = Query(default=1, ge=1, le=1000),
+    per_page: int = Query(default=20, ge=1, le=100),
+) -> GitHubCommitListResponse:
+    """List paginated commit history for an authorized GitHub repository."""
+    commits, has_next, has_previous = github_commit_service.list_repository_commits(
+        store,
+        client,
+        settings,
+        user_id=current_user.id,
+        owner=owner,
+        repo=repo,
+        sha=sha,
+        path=path,
+        page=page,
+        per_page=per_page,
+    )
+    return GitHubCommitListResponse(
+        items=[_commit_entry_to_schema(entry) for entry in commits],
+        page=page,
+        per_page=per_page,
+        has_next=has_next,
+        has_previous=has_previous,
+        next_page=page + 1 if has_next else None,
+        previous_page=page - 1 if has_previous and page > 1 else None,
+        sha=sha,
+        path=path,
+    )
+
+
+@router.get(
+    "/github/repositories/{owner}/{repo}/commits/{ref:path}",
+    response_model=GitHubCommitDetailResponse,
+)
+def get_github_commit_details(
+    owner: str,
+    repo: str,
+    ref: Annotated[str, AfterValidator(validate_github_commit_ref)],
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    client: Annotated[GitHubClient, Depends(get_github_client)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+) -> GitHubCommitDetailResponse:
+    """Retrieve individual commit details and bounded changed-file metadata."""
+    detail = github_commit_service.get_repository_commit_details(
+        store,
+        client,
+        settings,
+        user_id=current_user.id,
+        owner=owner,
+        repo=repo,
+        ref=ref,
+    )
+    entry = detail.commit
+    return GitHubCommitDetailResponse(
+        sha=entry.sha,
+        short_sha=entry.short_sha,
+        message=entry.message,
+        author_name=entry.author_name,
+        author_email=entry.author_email,
+        author_date=entry.author_date,
+        author_profile=_commit_user_to_schema(entry.author_profile),
+        committer_name=entry.committer_name,
+        committer_email=entry.committer_email,
+        committer_date=entry.committer_date,
+        committer_profile=_commit_user_to_schema(entry.committer_profile),
+        html_url=entry.html_url,
+        parents=entry.parents,
+        stats=GitHubCommitStats(
+            total=detail.total_changes,
+            additions=detail.additions,
+            deletions=detail.deletions,
+        ),
+        files=[
+            GitHubCommitFileChange(
+                filename=f.filename,
+                previous_filename=f.previous_filename,
+                status=f.status,
+                additions=f.additions,
+                deletions=f.deletions,
+                changes=f.changes,
+                sha=f.sha,
+                patch=f.patch,
+                patch_truncated=f.patch_truncated,
+            )
+            for f in detail.files
+        ],
     )
 
 

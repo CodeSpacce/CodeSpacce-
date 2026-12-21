@@ -38,10 +38,10 @@
   - **Verified on:** 2026-12-20
   - **Verified by:** Developer 4 setup audit
 
-- **Fact:** On `integration/all-developers`, `origin/Backend`, `origin/dhairya`, and `origin/compiler-execution-engine` are merged; GitHub OAuth configuration (`Settings` + `backend/.env.example` + `Developer4Settings`), backend-handled `GET /github/callback` (signed `HttpOnly` `SameSite=Lax` state cookie + single-use server-side `GitHubOAuthTransaction` PKCE verification, no Bearer header required), branch creation/deletion (`POST`/`DELETE /github/repositories/{owner}/{repo}/branches`), and `docs/GITHUB_OAUTH_SETUP.md` are verified with mocked HTTP/in-memory tests, while `github_router` remains unmounted in `backend/app/main.py` pending Developer 2 approval of `GitHubOAuthTransaction`/`GitHubConnection`/`RepositoryLink` models, Alembic migration, and `SqlAlchemyWorkspaceRepository`.
-  - **Evidence:** `backend/app/database/config.py`, `backend/.env.example`, `backend/app/integrations/backend_contracts.py`, `backend/app/routes/github.py`, `backend/app/services/github_oauth_service.py`, `backend/app/services/github_branch_service.py`, `docs/GITHUB_OAUTH_SETUP.md`, `API-CONTRACTS.md`, `backend/tests/test_github_integration.py`.
+- **Fact:** On `tanay` / `integration/all-developers`, `origin/Backend`, `origin/dhairya`, and `origin/compiler-execution-engine` are merged; GitHub OAuth configuration (`Settings` + `backend/.env.example` + `Developer4Settings`), backend-handled `GET /github/callback` (signed `HttpOnly` `SameSite=Lax` state cookie + single-use server-side `GitHubOAuthTransaction` PKCE verification), branch creation/deletion (`POST`/`DELETE /github/repositories/{owner}/{repo}/branches`), commit history/details (`GET /github/repositories/{owner}/{repo}/commits*`), and `docs/GITHUB_OAUTH_SETUP.md` are verified with mocked HTTP/in-memory tests, while `github_router` remains unmounted in `backend/app/main.py` pending Developer 2 approval of `GitHubOAuthTransaction`/`GitHubConnection`/`RepositoryLink` models, Alembic migration, and `SqlAlchemyWorkspaceRepository`.
+  - **Evidence:** `backend/app/database/config.py`, `backend/.env.example`, `backend/app/integrations/backend_contracts.py`, `backend/app/routes/github.py`, `backend/app/services/github_oauth_service.py`, `backend/app/services/github_branch_service.py`, `backend/app/services/github_commit_service.py`, `docs/GITHUB_OAUTH_SETUP.md`, `API-CONTRACTS.md`, `backend/tests/test_github_integration.py`.
   - **Verified on:** 2026-12-21
-  - **Verified by:** Developer 4 GitHub branch management & OAuth pass
+  - **Verified by:** Developer 4 GitHub commit history & detail pass
 
 ## External integrations
 - GitHub OAuth/App approach: NOT DECIDED.

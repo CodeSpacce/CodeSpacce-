@@ -74,6 +74,13 @@ Record accepted decisions only. Proposed choices remain proposals until reviewed
 - **Related tasks/PRs:**
 
 ## Iteration log
+### 2026-12-21 — GitHub commit history and commit detail endpoints
+- **Goal:** Implement paginated, filterable GitHub commit history (`GET /github/repositories/{owner}/{repo}/commits`) and individual commit details (`GET /github/repositories/{owner}/{repo}/commits/{ref:path}`) using existing Developer 4 auth, encryption, and `GitHubClient` patterns.
+- **Changes:** Added `validate_github_commit_ref`, `validate_commit_path_filter`, and commit list/detail Pydantic schemas in `backend/app/schemas/github.py`; added `_EmptyRepositoryError`, `list_commits` (handling empty-repo `409`, `Link` pagination, and `sha`/`path` filtering), and `get_commit` (bounded 8192-char patch truncation and missing metadata/422-SHA handling) in `backend/app/services/github_client.py`; added `backend/app/services/github_commit_service.py`; mounted `GET` commit history and detail routes in `backend/app/routes/github.py`; added unit/security tests in `backend/tests/test_github_integration.py`; updated `API-CONTRACTS.md`, `PENDING.md`, `MEMORY.md`, and `DECISIONS.md`.
+- **Tests and evidence:** `(backend\.venv\Scripts\python.exe -m compileall -q app)` passed; `pytest` ran Developer 4 and non-DB backend suites (mocked GitHub API + `InMemoryWorkspaceStore`). Live DB/GitHub verification remains blocked on Developer 2 ORM/migration/router mount and manual OAuth App registration.
+- **Decision references:** ADR-0005, ADR-0007.
+- **Risks / follow-ups:** `github_router` remains unmounted in `backend/app/main.py` pending Developer 2 DB/migration approval; Developer 1 needs to wire commit history/detail UI components.
+
 ### 2026-12-21 — GitHub branch creation and deletion endpoints
 - **Goal:** Implement secure GitHub branch creation (`POST /github/repositories/{owner}/{repo}/branches`) and branch deletion (`DELETE /github/repositories/{owner}/{repo}/branches/{branch:path}`) matching existing Developer 4 conventions.
 - **Changes:** Added `validate_github_branch_name` and `GitHubBranchCreateRequest`/`GitHubBranchCreateResponse`/`GitHubBranchDeleteResponse` in `backend/app/schemas/github.py`; added `GitHubRepository.permissions`, `get_branch`, `get_commit_sha`, `create_branch`, and `delete_branch` in `backend/app/services/github_client.py`; added `backend/app/services/github_branch_service.py`; mounted `POST`/`DELETE` branch routes in `backend/app/routes/github.py`; added branch creation and deletion unit/security tests in `backend/tests/test_github_integration.py`; updated `API-CONTRACTS.md` and `PENDING.md`.

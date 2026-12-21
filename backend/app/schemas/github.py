@@ -9,28 +9,28 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 _BRANCH_FORBIDDEN_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\\~^:?*\[\]\s]")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_PATH_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
-def validate_github_branch_name(value: str) -> str:
-    """Validate a Git branch name against git-check-ref-format and path-safety rules."""
+def _validate_ref_common(value: str, *, allow_head: bool, label: str) -> str:
     if not isinstance(value, str):
-        raise ValueError("Branch name must be a string.")
+        raise ValueError(f"{label} must be a string.")
     if not value or len(value) > 255:
-        raise ValueError("Branch name must be between 1 and 255 characters.")
+        raise ValueError(f"{label} must be between 1 and 255 characters.")
     if _BRANCH_FORBIDDEN_CHARS_RE.search(value):
-        raise ValueError("Branch name contains invalid characters or whitespace.")
+        raise ValueError(f"{label} contains invalid characters or whitespace.")
     if (
         value.startswith("/")
         or value.endswith("/")
         or value.startswith("-")
         or value.endswith(".lock")
         or value.startswith("refs/")
-        or value == "HEAD"
+        or (not allow_head and value == "HEAD")
         or ".." in value
         or "//" in value
         or "@{" in value
     ):
-        raise ValueError("Invalid Git branch name.")
+        raise ValueError(f"Invalid {label.lower()}.")
 
     for segment in value.split("/"):
         if (
@@ -40,8 +40,37 @@ def validate_github_branch_name(value: str) -> str:
             or segment.endswith(".")
             or segment.endswith(".lock")
         ):
-            raise ValueError("Invalid Git branch name segment.")
+            raise ValueError(f"Invalid {label.lower()} segment.")
     return value
+
+
+def validate_github_branch_name(value: str) -> str:
+    """Validate a Git branch name against git-check-ref-format and path-safety rules."""
+    return _validate_ref_common(value, allow_head=False, label="Branch name")
+
+
+def validate_github_commit_ref(value: str) -> str:
+    """Validate a Git commit SHA, branch name, tag, or HEAD reference."""
+    return _validate_ref_common(value, allow_head=True, label="Commit reference")
+
+
+def validate_commit_path_filter(value: str) -> str:
+    """Validate a repository-relative POSIX file path filter for commit history."""
+    if not isinstance(value, str):
+        raise ValueError("Path filter must be a string.")
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 1024:
+        raise ValueError("Path filter must be between 1 and 1024 characters.")
+    if _PATH_CONTROL_CHARS_RE.search(cleaned) or "\\" in cleaned:
+        raise ValueError("Path filter contains invalid characters or backslashes.")
+    if cleaned.startswith("/") or cleaned.endswith("/"):
+        raise ValueError("Path filter must be relative without leading or trailing slashes.")
+    if re.match(r"^[A-Za-z]:", cleaned):
+        raise ValueError("Drive-letter paths are not allowed.")
+    for segment in cleaned.split("/"):
+        if segment in {"", ".", ".."}:
+            raise ValueError("Path filter contains invalid or traversal segments.")
+    return cleaned
 
 
 class GitHubConnectResponse(BaseModel):
@@ -130,6 +159,77 @@ class GitHubBranchDeleteResponse(BaseModel):
     deleted: bool = True
     branch: str
     repository_full_name: str
+
+
+class GitHubCommitUserSummary(BaseModel):
+    id: int | None = None
+    login: str
+    avatar_url: str | None = None
+    html_url: str | None = None
+
+
+class GitHubCommitSummary(BaseModel):
+    sha: str
+    short_sha: str
+    message: str
+    author_name: str | None = None
+    author_email: str | None = None
+    author_date: datetime | None = None
+    author_profile: GitHubCommitUserSummary | None = None
+    committer_name: str | None = None
+    committer_email: str | None = None
+    committer_date: datetime | None = None
+    committer_profile: GitHubCommitUserSummary | None = None
+    html_url: str
+    parents: list[str] = Field(default_factory=list)
+
+
+class GitHubCommitListResponse(BaseModel):
+    items: list[GitHubCommitSummary]
+    page: int
+    per_page: int
+    has_next: bool
+    has_previous: bool
+    next_page: int | None = None
+    previous_page: int | None = None
+    sha: str | None = None
+    path: str | None = None
+
+
+class GitHubCommitStats(BaseModel):
+    total: int = 0
+    additions: int = 0
+    deletions: int = 0
+
+
+class GitHubCommitFileChange(BaseModel):
+    filename: str
+    previous_filename: str | None = None
+    status: str
+    additions: int = 0
+    deletions: int = 0
+    changes: int = 0
+    sha: str | None = None
+    patch: str | None = None
+    patch_truncated: bool = False
+
+
+class GitHubCommitDetailResponse(BaseModel):
+    sha: str
+    short_sha: str
+    message: str
+    author_name: str | None = None
+    author_email: str | None = None
+    author_date: datetime | None = None
+    author_profile: GitHubCommitUserSummary | None = None
+    committer_name: str | None = None
+    committer_email: str | None = None
+    committer_date: datetime | None = None
+    committer_profile: GitHubCommitUserSummary | None = None
+    html_url: str
+    parents: list[str] = Field(default_factory=list)
+    stats: GitHubCommitStats
+    files: list[GitHubCommitFileChange] = Field(default_factory=list)
 
 
 class GitHubImportRequest(BaseModel):
