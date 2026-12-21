@@ -252,6 +252,10 @@ jobs:
           docker pull python:3.13-slim
           docker pull gcc:14
           docker pull eclipse-temurin:21-jdk
+          docker pull node:24-bookworm-slim
+          docker pull php:8.4-cli
+          docker pull ruby:3.4-slim
+          docker pull golang:1.26-bookworm
 
       - name: Run real Docker sandbox integration tests
         env:
