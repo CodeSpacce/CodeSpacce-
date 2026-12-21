@@ -86,14 +86,14 @@ Language matching is case-insensitive and strips surrounding whitespace (e.g., `
 
 ## 6. Prerequisites
 
-- Linux host (tested on Kubuntu 26.04.1 LTS)
-- Python 3.14+ (verified on Python 3.14.4)
+- Linux host (verified on Ubuntu 26.04.1 LTS / Kubuntu)
+- Python 3.12+ for the Compiler API `.venv` (verified on Python 3.12.15; user-code Python container runtime is Python 3.13.18 via `python:3.13-slim`)
 - Docker Engine (verified on Docker 29.10.1) with the current user permitted to run `docker` commands
 
 ## 7. Installation
 
 ```bash
-cd ~/coding-platform/compiler-engine
+cd /path/to/CodeSpacce-
 ```
 
 ## 8. Virtual Environment Setup
@@ -267,7 +267,7 @@ curl -s -X POST http://127.0.0.1:8001/execute \
 - C, C++, and Java compile in a dedicated container (`-compile`) before running in a second container (`-run`).
 - Compilation failure is determined solely from the compiler invocation's return code—never via a reserved exit code—so valid user programs returning exit code `10` are accurately classified as `runtime_error` with `compile_output == ""`.
 - Docker invocation failures (`125` daemon/CLI error, `126` command not invokable, `127` command not found during compile/Python, or `125` during compiled run) return `internal_error` with diagnostics in `stderr` (or `docker_unavailable` when `is_docker_unavailable` matches).
-- `stdout`, `stderr`, and `compile_output` are capped at `262,144` characters (`...[output truncated]`) to protect API host memory.
+- `stdout`, `stderr`, and `compile_output` are read incrementally via bounded binary pipes (`16 KiB` chunks, `1,048,576` bytes max retained per stream while draining excess output to EOF), decoded once with UTF-8 replacement (`errors="replace"`), and truncated to `262,144` characters (`...[output truncated]`). `ExecutionRequest` `source_code` and `stdin` `max_length` limits (`1,048,576`) are measured in characters rather than encoded UTF-8 bytes (`SEC-06`).
 
 ## 17. Resource Limits
 
@@ -282,6 +282,7 @@ curl -s -X POST http://127.0.0.1:8001/execute \
 Every container invocation applies:
 
 - `--rm` (auto-removal on container exit)
+- `--log-driver none` (disables redundant Docker daemon `json-file` log copies while preserving attached stdout/stderr)
 - `--network none` (network disabled)
 - `--read-only` (root filesystem read-only; only `/tmp` tmpfs and `/workspace` bind mount are writable)
 - `--cap-drop ALL` (zero Linux capabilities)
@@ -296,14 +297,14 @@ Every container invocation applies:
 - **C / C++**: `5s` shared deadline across compile + run.
 - **Java**: `8s` shared deadline across compile + run.
 - Before the run stage begins, remaining time is computed as `deadline - time.perf_counter()`. If `<= 0`, the run container is never launched and `time_limit_exceeded` is returned immediately.
-- When `subprocess.TimeoutExpired` fires, `_kill_container_best_effort` runs `docker kill <active_container>` (`timeout=3`) wrapped in `try/except Exception` so cleanup failures can never replace the `time_limit_exceeded` response.
+- When `subprocess.TimeoutExpired` fires (or stream joins exceed the monotonic deadline), `_kill_container_best_effort` runs `docker kill <active_container>` (`timeout=3`), terminates the local CLI process group (`SIGKILL`), joins bounded reader/writer threads, and closes owned pipes without masking the `time_limit_exceeded` response.
 
 ## 20. Running Unit Tests
 
-Unit tests mock `subprocess.run` and do **not** require a running Docker daemon:
+Unit tests use `FakePopen` and deterministic local fixtures and do **not** require a running Docker daemon (scope pytest to `tests` so `backend/tests` is not collected):
 
 ```bash
-.venv/bin/pytest -v -m "not docker"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider -m "not docker"
 ```
 
 ## 21. Running Docker Integration Tests
@@ -311,22 +312,26 @@ Unit tests mock `subprocess.run` and do **not** require a running Docker daemon:
 Requires a running Docker daemon and the three local images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`):
 
 ```bash
-.venv/bin/pytest -v -m docker
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider -m docker
 ```
 
-Run the complete test suite (unit + Docker integration):
+Run the complete compiler test suite (unit + Docker integration):
 
 ```bash
-.venv/bin/pytest -v
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider
 ```
 
-## 22. Known Limitations
+## 22. Known Limitations & Tracked Security Findings
 
-- **Per-execution memory measurement**: `memory` is always `null`; peak RSS is enforced via cgroup `--memory`/`--memory-swap` limits, not measured and returned per request.
-- **`/workspace` bind mount quota**: `/workspace` is bind-mounted from a host `TemporaryDirectory` under `/tmp` (which on Kubuntu is a host `tmpfs`), so disk writes to `/workspace` are bounded by host `/tmp` space rather than a per-container `--mount` size quota.
+- **API output capture vs container memory vs `memory` telemetry**: Container runtime RAM is capped at `256m` (`512m` Java) with `--memory-swap` equal to `--memory`, while API host pipe retention is capped at `1,048,576` bytes (`1 MiB`) per stream (`MAX_OUTPUT_BYTES`) and `262,144` chars returned (`MAX_OUTPUT_CHARS`). Per-execution container peak RSS telemetry is not metered yet (`memory` is always `null`).
+- **Unauthenticated endpoint (`SEC-01`)**: `POST /execute` has no authentication or per-user rate limit and must sit behind the Backend (`:8000`) proxy in non-local deployments.
+- **Containerized Docker socket (`SEC-02`)**: `Dockerfile.compiler` requires `/var/run/docker.sock` review (socket proxy / rootless runtime + host `/tmp` mount parity) before containerized deployment.
+- **`/workspace` bind mount quota (`SEC-03`)**: `/workspace` is bind-mounted from a host `TemporaryDirectory` under `/tmp` (a host `tmpfs` on Kubuntu), lacking a per-container `/workspace` size quota.
+- **Orphan recovery & diagnostics (`SEC-05`)**: Residual orphan containers after host `SIGKILL` and raw Docker `125`/`126`/`127` CLI diagnostics await a startup reaper and further sanitization.
+- **Input byte-limit policy (`SEC-06`) & Supply-chain pinning (`SEC-07`)**: Request schema validates characters rather than UTF-8 bytes, and `requirements.txt` / Docker base image digests are unpinned.
 - **Two-container startup overhead**: Compiled languages incur two `docker run` invocations within the shared 5s/8s deadline, reducing available user runtime under heavy host load.
 - **Single-file Java entry point**: Java source is always saved as `Main.java` and executed via `java Main`.
-- **Single-process concurrency bound**: `BoundedSemaphore(4)` applies per Uvicorn worker process (`--workers 1` recommended for local use).
+- **Single-process concurrency bound**: `BoundedSemaphore(4)` applies per Uvicorn worker process (`--workers 1` required for global local bounding).
 
 ## 23. Troubleshooting
 

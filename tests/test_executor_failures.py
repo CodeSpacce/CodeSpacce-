@@ -1,6 +1,29 @@
+import io
 import subprocess
 import pytest
 import app.services.executor as executor
+
+
+def _make_fake_popen_cls(*, returncode=0, stdout=b"", stderr=b"", wait_side_effect=None):
+    class FakePopen:
+        def __init__(self, command, **_kwargs):
+            self.pid = 999999
+            self.command = command
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(stdout)
+            self.stderr = io.BytesIO(stderr)
+            self.returncode = returncode
+            self.killed = False
+
+        def wait(self, timeout=None):
+            if wait_side_effect is not None:
+                return wait_side_effect(self.command, timeout)
+            return self.returncode
+
+        def kill(self):
+            self.killed = True
+
+    return FakePopen
 
 
 @pytest.mark.parametrize(
@@ -31,17 +54,13 @@ def test_is_docker_unavailable(returncode, stderr, expected):
     ],
 )
 def test_docker_unavailable_result(execute, monkeypatch):
-    result = subprocess.CompletedProcess(
-        args=[],
-        returncode=125,
-        stdout="",
-        stderr="Cannot connect to the Docker daemon",
-    )
-
     monkeypatch.setattr(
         executor.subprocess,
-        "run",
-        lambda *args, **kwargs: result,
+        "Popen",
+        _make_fake_popen_cls(
+            returncode=125,
+            stderr=b"Cannot connect to the Docker daemon",
+        ),
     )
 
     response = execute("print('test')" if execute == executor.execute_python else "int main() { return 0; }")
@@ -60,11 +79,10 @@ def test_docker_unavailable_result(execute, monkeypatch):
     ],
 )
 def test_docker_missing(execute, source_code, monkeypatch):
-    monkeypatch.setattr(
-        executor.subprocess,
-        "run",
-        lambda *args, **kwargs: (_ for _ in ()).throw(FileNotFoundError()),
-    )
+    def raise_missing(*_args, **_kwargs):
+        raise FileNotFoundError("docker not found")
+
+    monkeypatch.setattr(executor.subprocess, "Popen", raise_missing)
 
     response = execute(source_code)
 
@@ -73,17 +91,10 @@ def test_docker_missing(execute, source_code, monkeypatch):
 
 @pytest.mark.parametrize("returncode", [125, 126, 127])
 def test_compiler_docker_invocation_failure(returncode, monkeypatch):
-    result = subprocess.CompletedProcess(
-        args=[],
-        returncode=returncode,
-        stdout="",
-        stderr="Permission denied",
-    )
-
     monkeypatch.setattr(
         executor.subprocess,
-        "run",
-        lambda *args, **kwargs: result,
+        "Popen",
+        _make_fake_popen_cls(returncode=returncode, stderr=b"Permission denied"),
     )
 
     response = executor.execute_c("int main() { return 0; }")
@@ -94,6 +105,7 @@ def test_compiler_docker_invocation_failure(returncode, monkeypatch):
 
 
 def assert_docker_security_flags(command, memory):
+    assert command[command.index("--log-driver") + 1] == "none"
     assert command[command.index("--network") + 1] == "none"
     assert command[command.index("--memory") + 1] == memory
     assert command[command.index("--memory-swap") + 1] == memory
@@ -133,16 +145,14 @@ def test_execution_commands_security_and_unique_names(
 
     monkeypatch.setattr(executor.uuid, "uuid4", lambda: next(ids))
 
-    def fake_run(command, **kwargs):
-        commands.append(command)
-        return subprocess.CompletedProcess(
-            args=command,
-            returncode=0,
-            stdout="",
-            stderr="",
-        )
+    base_cls = _make_fake_popen_cls(returncode=0)
 
-    monkeypatch.setattr(executor.subprocess, "run", fake_run)
+    class RecordingPopen(base_cls):
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            super().__init__(command, **kwargs)
+
+    monkeypatch.setattr(executor.subprocess, "Popen", RecordingPopen)
 
     execute(source_code)
     execute(source_code)
@@ -166,19 +176,15 @@ def test_concurrent_python_executions_have_unique_container_names(monkeypatch):
 
     barrier = Barrier(4)
     commands = []
+    base_cls = _make_fake_popen_cls(returncode=0, stdout=b"ok")
 
-    def fake_run(command, **kwargs):
-        commands.append(command)
-        barrier.wait(timeout=10)
+    class BarrierPopen(base_cls):
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            barrier.wait(timeout=10)
+            super().__init__(command, **kwargs)
 
-        return subprocess.CompletedProcess(
-            args=command,
-            returncode=0,
-            stdout="ok",
-            stderr="",
-        )
-
-    monkeypatch.setattr(executor.subprocess, "run", fake_run)
+    monkeypatch.setattr(executor.subprocess, "Popen", BarrierPopen)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         responses = list(
@@ -207,32 +213,27 @@ def test_concurrent_python_executions_have_unique_container_names(monkeypatch):
     ],
 )
 def test_cpp_and_java_docker_unavailable_and_missing(execute, source_code, monkeypatch):
-    unavailable = subprocess.CompletedProcess(
-        args=[],
-        returncode=125,
-        stdout="",
-        stderr="Cannot connect to the Docker daemon",
-    )
-    monkeypatch.setattr(executor.subprocess, "run", lambda *args, **kwargs: unavailable)
-    assert execute(source_code)["status"] == "docker_unavailable"
-
     monkeypatch.setattr(
         executor.subprocess,
-        "run",
-        lambda *args, **kwargs: (_ for _ in ()).throw(FileNotFoundError()),
+        "Popen",
+        _make_fake_popen_cls(returncode=125, stderr=b"Cannot connect to the Docker daemon"),
     )
+    assert execute(source_code)["status"] == "docker_unavailable"
+
+    def raise_missing(*_args, **_kwargs):
+        raise FileNotFoundError("docker missing")
+
+    monkeypatch.setattr(executor.subprocess, "Popen", raise_missing)
     assert execute(source_code)["status"] == "docker_unavailable"
 
 
 @pytest.mark.parametrize("returncode", [125, 126, 127])
 def test_python_docker_invocation_failure(returncode, monkeypatch):
-    result = subprocess.CompletedProcess(
-        args=[],
-        returncode=returncode,
-        stdout="",
-        stderr="docker invocation error",
+    monkeypatch.setattr(
+        executor.subprocess,
+        "Popen",
+        _make_fake_popen_cls(returncode=returncode, stderr=b"docker invocation error"),
     )
-    monkeypatch.setattr(executor.subprocess, "run", lambda *args, **kwargs: result)
 
     response = executor.execute_python("print('hi')")
     assert response["status"] == "internal_error"
@@ -241,13 +242,27 @@ def test_python_docker_invocation_failure(returncode, monkeypatch):
 
 
 def test_run_stage_docker_125_returns_internal_error(monkeypatch):
-    calls = iter([
-        subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=""),
-        subprocess.CompletedProcess(
-            args=[], returncode=125, stdout="", stderr="docker daemon error"
-        ),
+    specs = iter([
+        (0, b"", b""),
+        (125, b"", b"docker daemon error"),
     ])
-    monkeypatch.setattr(executor.subprocess, "run", lambda *args, **kwargs: next(calls))
+
+    class SequencedPopen:
+        def __init__(self, command, **_kwargs):
+            rc, out, err = next(specs)
+            self.pid = 999999
+            self.returncode = rc
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(out)
+            self.stderr = io.BytesIO(err)
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(executor.subprocess, "Popen", SequencedPopen)
 
     response = executor.execute_c("int main() { return 0; }")
     assert response["status"] == "internal_error"
@@ -266,12 +281,14 @@ def test_run_stage_docker_125_returns_internal_error(monkeypatch):
 def test_timeout_cleanup_failure_preserves_timeout_response(
     execute, source_code, expected_time, monkeypatch
 ):
-    def fake_run(command, **kwargs):
-        if command[:2] == ["docker", "kill"]:
-            raise subprocess.TimeoutExpired(command, 3)
+    def wait_timeout(command, _timeout):
         raise subprocess.TimeoutExpired(command, expected_time)
 
-    monkeypatch.setattr(executor.subprocess, "run", fake_run)
+    def kill_fails(command, **_kwargs):
+        raise subprocess.TimeoutExpired(command, 3)
+
+    monkeypatch.setattr(executor.subprocess, "Popen", _make_fake_popen_cls(wait_side_effect=wait_timeout))
+    monkeypatch.setattr(executor.subprocess, "run", kill_fails)
 
     response = execute(source_code)
     assert response["status"] == "time_limit_exceeded"
@@ -283,13 +300,19 @@ def test_compile_stage_timeout_kills_compile_container(monkeypatch):
     killed = []
     monkeypatch.setattr(executor.uuid, "uuid4", lambda: "fixed-id")
 
-    def fake_run(command, **kwargs):
+    def wait_timeout(command, _timeout):
+        raise subprocess.TimeoutExpired(command, 5)
+
+    def fake_kill_run(command, **_kwargs):
         if command[:2] == ["docker", "kill"]:
             killed.append(command[2])
             return subprocess.CompletedProcess(args=command, returncode=0, stdout="", stderr="")
-        raise subprocess.TimeoutExpired(command, 5)
+        if command[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(args=command, returncode=1, stdout="", stderr="No such object")
+        return subprocess.CompletedProcess(args=command, returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(executor.subprocess, "run", fake_run)
+    monkeypatch.setattr(executor.subprocess, "Popen", _make_fake_popen_cls(wait_side_effect=wait_timeout))
+    monkeypatch.setattr(executor.subprocess, "run", fake_kill_run)
 
     response = executor.execute_cpp("int main() { return 0; }")
     assert response["status"] == "time_limit_exceeded"
@@ -302,11 +325,11 @@ def test_shared_deadline_passes_remaining_time_to_run_stage(monkeypatch):
     tick = iter([100.0, 100.1, 103.5, 104.0])
     monkeypatch.setattr(executor.time, "perf_counter", lambda: next(tick))
 
-    def fake_run(command, **kwargs):
-        timeouts.append(kwargs["timeout"])
-        return subprocess.CompletedProcess(args=command, returncode=0, stdout="ok", stderr="")
+    def fake_bounded(command, *, input_text="", timeout_seconds=5.0, container_name=None, **_kwargs):
+        timeouts.append(timeout_seconds)
+        return executor._BoundedProcessResult(returncode=0, stdout="ok", stderr="")
 
-    monkeypatch.setattr(executor.subprocess, "run", fake_run)
+    monkeypatch.setattr(executor, "_run_bounded_docker", fake_bounded)
 
     response = executor.execute_c("int main() { return 0; }")
     assert response["status"] == "accepted"
@@ -320,11 +343,11 @@ def test_expired_deadline_after_compile_skips_run_stage(monkeypatch):
     tick = iter([100.0, 100.1, 105.5])
     monkeypatch.setattr(executor.time, "perf_counter", lambda: next(tick))
 
-    def fake_run(command, **kwargs):
+    def fake_bounded(command, **_kwargs):
         commands.append(command)
-        return subprocess.CompletedProcess(args=command, returncode=0, stdout="", stderr="")
+        return executor._BoundedProcessResult(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(executor.subprocess, "run", fake_run)
+    monkeypatch.setattr(executor, "_run_bounded_docker", fake_bounded)
 
     response = executor.execute_c("int main() { return 0; }")
     assert response["status"] == "time_limit_exceeded"
@@ -351,10 +374,77 @@ def test_concurrency_queue_busy_returns_internal_error(monkeypatch):
     assert "busy" in c_resp["stderr"].lower()
 
 
+def test_run_bounded_docker_uses_utf8_replace_on_invalid_bytes(monkeypatch):
+    monkeypatch.setattr(
+        executor.subprocess,
+        "Popen",
+        _make_fake_popen_cls(
+            returncode=0,
+            stdout=b"\xff\xfehello\n",
+            stderr=b"warn-\x80\n",
+        ),
+    )
+
+    py_resp = executor.execute_python("print('hi')")
+    assert py_resp["status"] == "accepted"
+    assert "hello" in py_resp["stdout"]
+    assert "\ufffd" in py_resp["stdout"]
+    assert "warn-" in py_resp["stderr"]
+    assert "\ufffd" in py_resp["stderr"]
+
+
+def test_unexpected_exception_does_not_leak_host_details(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("sensitive /tmp/compiler_secret/internal_host_path failure")
+
+    monkeypatch.setattr(executor.subprocess, "Popen", boom)
+
+    py_resp = executor.execute_python("print(1)")
+    c_resp = executor.execute_c("int main() { return 0; }")
+
+    for resp in (py_resp, c_resp):
+        assert resp["status"] == "internal_error"
+        assert resp["stderr"] == "Unexpected execution service error."
+        assert "/tmp/compiler_secret" not in resp["stderr"]
+        assert "internal_host_path" not in resp["stderr"]
+
+
+@pytest.mark.parametrize("returncode", [126, 127])
+def test_compiled_run_126_and_127_remain_runtime_error(returncode, monkeypatch):
+    specs = iter([
+        (0, b"", b""),
+        (returncode, b"", b"exit"),
+    ])
+
+    class SequencedPopen:
+        def __init__(self, command, **_kwargs):
+            rc, out, err = next(specs)
+            self.pid = 999999
+            self.returncode = rc
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(out)
+            self.stderr = io.BytesIO(err)
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(executor.subprocess, "Popen", SequencedPopen)
+
+    resp = executor.execute_c("int main() { return 127; }")
+    assert resp["status"] == "runtime_error"
+    assert resp["compile_output"] == ""
+
+
 def test_output_truncation(monkeypatch):
-    huge = "A" * (executor.MAX_OUTPUT_CHARS + 500)
-    result = subprocess.CompletedProcess(args=[], returncode=0, stdout=huge, stderr="")
-    monkeypatch.setattr(executor.subprocess, "run", lambda *args, **kwargs: result)
+    huge = b"A" * (executor.MAX_OUTPUT_CHARS + 500)
+    monkeypatch.setattr(
+        executor.subprocess,
+        "Popen",
+        _make_fake_popen_cls(returncode=0, stdout=huge, stderr=b""),
+    )
 
     response = executor.execute_python("print('A')")
     assert response["status"] == "accepted"

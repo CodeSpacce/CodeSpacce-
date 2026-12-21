@@ -192,3 +192,76 @@ def test_empty_stdout(language, source_code):
     assert result["status"] == "accepted"
     assert result["stdout"] == ""
     assert result["stderr"] == ""
+
+
+def test_non_utf8_stdout_does_not_cause_internal_error():
+    response = client.post(
+        "/execute",
+        json={
+            "language": "python",
+            "source_code": "import sys\nsys.stdout.buffer.write(b'\\xff\\xfehello\\n')",
+            "stdin": "",
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "accepted"
+    assert "hello" in result["stdout"]
+    assert result["stderr"] == ""
+
+
+def test_real_docker_bounded_stdout_capture():
+    response = client.post(
+        "/execute",
+        json={
+            "language": "python",
+            "source_code": "import sys\nsys.stdout.buffer.write(b'A' * 1_500_000)",
+            "stdin": "",
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "accepted"
+    assert result["stdout"].endswith("...[output truncated]")
+    assert len(result["stdout"]) == 262_144 + len("\n...[output truncated]")
+    assert result["stderr"] == ""
+
+
+def test_real_docker_bounded_stderr_capture():
+    response = client.post(
+        "/execute",
+        json={
+            "language": "python",
+            "source_code": "import sys\nsys.stderr.buffer.write(b'B' * 1_500_000)",
+            "stdin": "",
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "accepted"
+    assert result["stderr"].endswith("...[output truncated]")
+    assert len(result["stderr"]) == 262_144 + len("\n...[output truncated]")
+
+
+def test_real_docker_simultaneous_bounded_streams_and_unicode():
+    response = client.post(
+        "/execute",
+        json={
+            "language": "python",
+            "source_code": (
+                "import sys\n"
+                "sys.stdout.buffer.write('नमस्ते નમસ્તે 🔥\\n'.encode('utf-8'))\n"
+                "for _ in range(300):\n"
+                "    sys.stdout.buffer.write(b'1' * 4096)\n"
+                "    sys.stderr.buffer.write(b'2' * 4096)\n"
+            ),
+            "stdin": "",
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "accepted"
+    assert result["stdout"].startswith("नमस्ते નમસ્તે 🔥\n")
+    assert result["stdout"].endswith("...[output truncated]")
+    assert result["stderr"].endswith("...[output truncated]")
