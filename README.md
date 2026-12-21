@@ -41,10 +41,11 @@ Out of scope: frontend UI, user authentication, persistent databases, GitHub int
 1. **API Layer** ([app/main.py](app/main.py), [app/routes/execution.py](app/routes/execution.py)): FastAPI app with health/metadata routes (`GET /languages` returns operational languages per service policy) and `POST /execute` dispatch (`normalize_language` -> `strip().lower()`).
 2. **Schema Layer** ([app/schemas/execution.py](app/schemas/execution.py)): Pydantic `ExecutionRequest` and `ExecutionResponse` models enforcing field presence, whitespace rejection, and input bounds.
 3. **Language Registry & Execution Layer** ([app/services/languages.py](app/services/languages.py), [app/services/executor.py](app/services/executor.py)):
-   - Centralized `LANGUAGE_REGISTRY` (`LanguageSpec`) defines canonical IDs, filenames, images, commands, memory caps, `tmpfs` sizes, environment variables, and shared deadlines.
-   - Acquires a concurrency slot (`threading.BoundedSemaphore(4)`, 30s acquire timeout) and creates an isolated temporary host directory (`tempfile.TemporaryDirectory(prefix="compiler_")`) mounted at `/workspace`.
+   - Centralized `LANGUAGE_REGISTRY` (`LanguageSpec`) defines canonical IDs, filenames, images, commands, memory caps, `tmpfs` sizes, environment variables, supported multi-file entry extensions, and shared deadlines.
+   - Supports mutually exclusive **single-file mode** (`source_code`) and **multi-file mode** (`entry_point` + `files` validated by [app/services/project_workspace.py](app/services/project_workspace.py)).
+   - Acquires a concurrency slot (`threading.BoundedSemaphore(4)`, 30s acquire timeout) and creates an isolated temporary host directory (`tempfile.mkdtemp(prefix="compiler_")`, `0o700`) materialized safely via `dir_fd` + `O_NOFOLLOW` + `O_EXCL` and mounted at `/workspace` (deferring deletion cleanly if container removal cannot be confirmed).
    - **Interpreted (`python`, `javascript`, `php`, `ruby`)**: Single ephemeral Docker container (`--pull never`). Syntax and parse errors classify as `runtime_error`.
-   - **Compiled (`c`, `cpp`, `java`, `go`)**: Two distinct ephemeral Docker containers (`-compile` then `-run`) sharing `/workspace` and a single shared wall-clock deadline (`5s` C/C++, `8s` Java, `10s` Go).
+   - **Compiled (`c`, `cpp`, `java`, `go`)**: Two distinct ephemeral Docker containers (`-compile` then `-run`) sharing `/workspace` (outputs isolated in `/workspace/__codespacce_build__`) and a single shared wall-clock deadline (`5s` C/C++, `8s` Java, `50s` Go).
 
 ## 4. Project Structure
 
@@ -53,22 +54,25 @@ compiler-engine/
 ├── app/
 │   ├── main.py                  # FastAPI application and /, /health, /languages routes
 │   ├── routes/
-│   │   └── execution.py         # POST /execute language routing
+│   │   └── execution.py         # POST /execute single-file & multi-file routing
 │   ├── schemas/
-│   │   └── execution.py         # Pydantic request/response schemas
+│   │   └── execution.py         # Pydantic ProjectFile, ExecutionRequest, ExecutionResponse schemas
 │   └── services/
 │       ├── executor.py          # Sandboxed Docker execution and cleanup logic
-│       └── languages.py         # Centralized LanguageSpec registry & policy
+│       ├── languages.py         # Centralized LanguageSpec registry & policy
+│       └── project_workspace.py # Path validation, project limits & dir_fd materialization
 ├── tests/
 │   ├── test_bounded_capture.py      # Bounded stream capture, stdin & thread cleanup tests
 │   ├── test_cleanup_lifecycle.py    # Deterministic container cleanup & inspect tests
-│   ├── test_execution_api.py        # Real Docker API integration tests (@pytest.mark.docker)
+│   ├── test_execution_api.py        # Real Docker single-file API integration tests (@pytest.mark.docker)
 │   ├── test_new_languages_docker.py # Real Docker tests for JS/PHP/Ruby/Go & mixed concurrency
+│   ├── test_multifile_docker.py     # Real Docker multi-file tests across all 8 languages
 │   ├── test_docker_integration.py   # Real Docker security, limit, cleanup & concurrency tests
 │   ├── test_execution_route.py      # Route dispatch unit tests (mocked)
 │   ├── test_execution_validation.py # Endpoint & schema validation unit tests
 │   ├── test_executor_failures.py    # Executor failure, deadline, concurrency & flag unit tests
-│   └── test_languages_phase4.py     # Unit tests for JS/PHP/Ruby/Go specs, isolation & concurrency
+│   ├── test_languages_phase4.py     # Unit tests for JS/PHP/Ruby/Go specs, isolation & concurrency
+│   └── test_multifile_validation.py # Multi-file path, collision, size & workspace security tests
 ├── pytest.ini                   # Pytest pythonpath and marker configuration
 ├── requirements.txt             # Python dependencies
 └── README.md
@@ -175,14 +179,25 @@ Interactive OpenAPI docs are available at `http://127.0.0.1:8001/docs` while run
 
 ### `ExecutionRequest` Constraints
 
-- `language` (`str`, required): `min_length=1`, `max_length=50`, non-whitespace.
-- `source_code` (`str`, required): `min_length=1`, `max_length=1048576` (1 MiB chars), non-whitespace.
-- `stdin` (`Optional[str]`, default `""`): `max_length=1048576` (1 MiB chars).
+Single-file and multi-file modes are mutually exclusive:
+
+- **Shared**:
+  - `language` (`str`, required): `min_length=1`, `max_length=50`, non-whitespace.
+  - `stdin` (`Optional[str]`, default `""`): `max_length=1048576` (1 MiB chars).
+- **Single-file mode**:
+  - `source_code` (`str`, required): `min_length=1`, `max_length=1048576` (1 MiB chars), non-whitespace.
+  - `files` and `entry_point` must be omitted (`None`). Extra top-level client fields are ignored (`extra="ignore"`) for legacy compatibility and never stored on the schema or passed to execution.
+- **Multi-file mode**:
+  - `entry_point` (`str`, required): relative POSIX path matching one submitted file and the language's entry rules (Python `.py`; C `.c`; C++ `.cpp`/`.cc`/`.cxx`; Java `.java` matching package/public-class rules; JS `.js`/`.mjs`/`.cjs`; PHP `.php`; Ruby `.rb`; Go `.go`).
+  - `files` (`list[ProjectFile]`, required, `1..32` files): each `{ "path": str, "content": str }` (`ProjectFile` uses `extra="forbid"`, and unsupported top-level fields are rejected with `422` in multi-file mode).
+  - **Size & depth bounds**: `<= 32` files, `<= 1,048,576` UTF-8 bytes per file, `<= 4,194,304` UTF-8 bytes total, `<= 240` UTF-8 path bytes, directory depth `<= 5`.
+  - **Path security & portable comparison rules**: relative POSIX `/` paths only; compares full paths, intermediate directories, file/directory prefixes, leaf names, and reserved names (`__codespacce_build__`, `.git`, `.hg`, `.svn`, Windows DOS devices) using a centralized `NFC -> casefold -> NFC` key without rewriting valid spellings. Protects against case and NFC/NFD collisions (not visual Unicode homoglyphs/confusables or every host-OS edge case), as well as traversal, backslashes, `C:` drives, UNC `//`, NUL/control chars, empty/trailing `/` segments, and leading `-` segments.
+  - **Language-specific multi-file rules**: Java verifies optional `package` path consistency and `public class` filename match (compiled via `javac -d /workspace/__codespacce_build__`, executed via `java -cp`); Go supports same-directory `.go` files or root `go.mod` offline packages (`module` + `go` directives only; external `require`/`replace`/`toolchain` rejected); JS `package.json` allows pure metadata only (`scripts`/dependencies rejected).
 
 ### Error HTTP Status Codes
 
 - `400 Bad Request`: Unsupported language (`{"detail": "Currently supported languages: Python, C, C++, Java, JavaScript, PHP, Ruby, Go"}`).
-- `422 Unprocessable Entity`: Invalid JSON, missing fields, empty/whitespace-only `language` or `source_code`, or fields exceeding `max_length`.
+- `422 Unprocessable Entity`: Invalid JSON, mixed/missing request modes, invalid project paths/limits/collisions, incompatible `entry_point`, or fields exceeding bounds.
 
 ## 13. Request Examples
 
@@ -240,6 +255,51 @@ curl -s -X POST http://127.0.0.1:8001/execute \
 curl -s -X POST http://127.0.0.1:8001/execute \
   -H "Content-Type: application/json" \
   -d '{"language": "go", "source_code": "package main\nimport \"fmt\"\nfunc main(){ fmt.Println(\"Hello\") }", "stdin": ""}'
+```
+
+### Multi-File Project Examples (`POST /execute`)
+
+```bash
+# Python nested package
+curl -s -X POST http://127.0.0.1:8001/execute \
+  -H "Content-Type: application/json" \
+  -d '{
+    "language": "python",
+    "entry_point": "main.py",
+    "files": [
+      {"path": "main.py", "content": "from modules.math_utils import add\nprint(add(5, 3))"},
+      {"path": "modules/__init__.py", "content": ""},
+      {"path": "modules/math_utils.py", "content": "def add(a, b): return a + b"}
+    ],
+    "stdin": ""
+  }'
+
+# C multi-file translation units + header
+curl -s -X POST http://127.0.0.1:8001/execute \
+  -H "Content-Type: application/json" \
+  -d '{
+    "language": "c",
+    "entry_point": "main.c",
+    "files": [
+      {"path": "main.c", "content": "#include <stdio.h>\n#include \"math_utils.h\"\nint main(){ printf(\"%d\\n\", add(5, 3)); }"},
+      {"path": "math_utils.h", "content": "int add(int a, int b);"},
+      {"path": "math_utils.c", "content": "int add(int a, int b){ return a + b; }"}
+    ],
+    "stdin": ""
+  }'
+
+# Packaged Java classes
+curl -s -X POST http://127.0.0.1:8001/execute \
+  -H "Content-Type: application/json" \
+  -d '{
+    "language": "java",
+    "entry_point": "src/com/example/Main.java",
+    "files": [
+      {"path": "src/com/example/Main.java", "content": "package com.example;\nimport com.example.utils.Calc;\npublic class Main { public static void main(String[] a){ System.out.println(Calc.add(5,3)); } }"},
+      {"path": "src/com/example/utils/Calc.java", "content": "package com.example.utils;\npublic class Calc { public static int add(int a,int b){ return a+b; } }"}
+    ],
+    "stdin": ""
+  }'
 ```
 
 ## 14. Response Examples
@@ -344,40 +404,42 @@ Every container invocation applies:
 - **Python, JavaScript, PHP, Ruby**: `5s` total timeout.
 - **C / C++**: `5s` shared deadline across compile + run.
 - **Java**: `8s` shared deadline across compile + run.
-- **Go**: `50s` shared deadline across compile (`go build`) + run (`/workspace/main`). Worst-case queued request duration envelope (`30s` queue + deadline + `3s` container/CLI cleanup budget + up to `2s` per alive pipe thread) is `44.0s` (`5s` languages), `47.0s` (`8s` Java), and `89.0s` (`50s` Go); future Phase 2B backend proxy `httpx` read timeout should be sized `>= 95s` if sharing one endpoint.
+- **Go**: `50s` shared compile+run execution budget (`go build` + `/workspace/main`). Request stages operate sequentially: validation (pre-admission) -> semaphore admission (`<= 30s`) -> workspace materialization (`~0.06ms` median) -> compile+run execution (`<= 5/8/50s` via `time.perf_counter()` / `time.monotonic()`) -> post-timeout Docker cleanup (`3s` budget) + worker-thread joins (`<= 2s` per alive thread) -> host workspace teardown. Because validation, materialization, thread joins, and host teardown sit outside the `5/8/50s` execution clock, the `44s / 47s / 89s` figure is a stage-sum estimate rather than a single global wall-clock hard cap; future Phase 2B backend proxy `httpx` read timeouts should allow `>= 95s` (assuming Go shares the same endpoint).
 - Before the run stage begins, remaining time is computed as `deadline - time.perf_counter()`. If `<= 0`, the run container is never launched and `time_limit_exceeded` is returned immediately.
 - When `subprocess.TimeoutExpired` fires (or stream joins exceed the monotonic deadline), `_kill_container_best_effort` runs `docker kill <active_container>` (`timeout=3`), terminates the local CLI process group (`SIGKILL`), joins bounded reader/writer threads, and closes owned pipes without masking the `time_limit_exceeded` response.
 
-## 20. Measured Benchmarks (1 Warm-Up + 5 Runs, `Hello 5`)
+## 20. Measured Benchmarks (1 Warm-Up + 5 Runs)
 
-| Language | Warm-Up | Wall Min | Wall Median | Wall Max |
-| :--- | :--- | :--- | :--- | :--- |
-| `python` | `0.570s` | `0.518s` | `0.568s` | `0.569s` |
-| `c` | `1.137s` | `1.135s` | `1.136s` | `1.186s` |
-| `cpp` | `1.939s` | `1.938s` | `1.989s` | `2.039s` |
-| `java` | `3.298s` | `3.298s` | `3.349s` | `3.400s` |
-| `javascript` | `0.670s` | `0.568s` | `0.569s` | `0.669s` |
-| `php` | `0.568s` | `0.518s` | `0.568s` | `0.569s` |
-| `ruby` | `0.618s` | `0.668s` | `0.668s` | `0.669s` |
-| `go` | `33.550s` | `33.353s` | `33.806s` | `34.145s` |
+Single-file (`Hello 5`) vs Multi-file (`add(5, 3)`):
 
-*(Python infinite-loop timeout cleanup overhead measured `0.275s`: `5.275s` wall vs `5.0s` reported.)*
+| Language | Single-File Wall (Min / Med / Max) | Multi-File Wall (Min / Med / Max) | Workspace Materialization (Median) |
+| :--- | :--- | :--- | :--- |
+| `python` | `0.518s / 0.568s / 0.569s` | `0.265s / 0.265s / 0.266s` | `0.067ms` |
+| `c` | `1.135s / 1.136s / 1.186s` | `0.530s / 0.581s / 0.581s` | `0.098ms` |
+| `cpp` | `1.938s / 1.989s / 2.039s` | `0.881s / 0.931s / 0.932s` | `0.093ms` |
+| `java` | `3.298s / 3.349s / 3.400s` | `1.332s / 1.332s / 1.382s` | `0.061ms` |
+| `javascript` | `0.568s / 0.569s / 0.669s` | `0.265s / 0.265s / 0.265s` | `0.052ms` |
+| `php` | `0.518s / 0.568s / 0.569s` | `0.265s / 0.265s / 0.265s` | `0.056ms` |
+| `ruby` | `0.668s / 0.668s / 0.669s` | `0.315s / 0.315s / 0.316s` | `0.054ms` |
+| `go` | `33.353s / 33.806s / 34.145s` | `12.055s / 12.206s / 12.358s` | `0.059ms` |
+
+*(Timeout cleanup overhead: `0.275s` single-file Python, `0.114s` multi-file Python.)*
 
 ## 21. Running Unit and Docker Integration Tests
 
-Unit tests use `FakePopen` and deterministic local fixtures (`130` tests, no Docker required):
+Unit tests use `FakePopen` and deterministic local fixtures (`199` tests, no Docker required):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider -m "not docker"
 ```
 
-Real Docker integration tests require a running Docker daemon and all seven verified images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`, `node:24-bookworm-slim`, `php:8.4-cli`, `ruby:3.4-slim`, `golang:1.26-bookworm`; `63` tests):
+Real Docker integration tests require a running Docker daemon and all seven verified images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`, `node:24-bookworm-slim`, `php:8.4-cli`, `ruby:3.4-slim`, `golang:1.26-bookworm`; `95` tests):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider -m docker
 ```
 
-Run the complete compiler test suite (`193` tests across unit + Docker integration):
+Run the complete compiler test suite (`294` tests across unit + Docker integration):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider
@@ -388,11 +450,12 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no
 - **API output capture vs container memory vs `memory` telemetry**: Container runtime RAM is capped at `256m` (`512m` Java) with `--memory-swap` equal to `--memory`, while API host pipe retention is capped at `1,048,576` bytes (`1 MiB`) per stream (`MAX_OUTPUT_BYTES`) and `262,144` chars returned (`MAX_OUTPUT_CHARS`). Per-execution container peak RSS telemetry is not metered yet (`memory` is always `null`).
 - **Unauthenticated endpoint (`SEC-01`)**: `POST /execute` has no authentication or per-user rate limit and must sit behind the Backend (`:8000`) proxy in non-local deployments.
 - **Containerized Docker socket (`SEC-02`)**: `Dockerfile.compiler` requires `/var/run/docker.sock` review (socket proxy / rootless runtime + host `/tmp` mount parity) before containerized deployment.
-- **`/workspace` bind mount quota (`SEC-03`)**: `/workspace` is bind-mounted from a host `TemporaryDirectory` under `/tmp` (a host `tmpfs` on Kubuntu), lacking a per-container `/workspace` size quota.
+- **`/workspace` bind mount quota (`SEC-03`)**: `/workspace` is bind-mounted from a host `mkdtemp` directory under `/tmp` (a host `tmpfs` on Kubuntu), lacking a per-container `/workspace` size quota for runtime-generated files.
+- **Pre-validation HTTP JSON body size**: Pydantic enforces per-file/project byte bounds after JSON parsing; raw HTTP body size capping belongs at the proxy/server boundary (`Phase 8A` / reverse proxy).
 - **Orphan recovery & diagnostics (`SEC-05`)**: Residual orphan containers after host `SIGKILL` and raw Docker `125`/`126`/`127` CLI diagnostics await a startup reaper and further sanitization.
-- **Input byte-limit policy (`SEC-06`) & Supply-chain pinning (`SEC-07`)**: Request schema validates characters rather than UTF-8 bytes, and `requirements.txt` / Docker base image digests are unpinned.
-- **Two-container startup overhead**: Compiled languages incur two `docker run` invocations within the shared 5s/8s deadline, reducing available user runtime under heavy host load.
-- **Single-file Java entry point**: Java source is always saved as `Main.java` and executed via `java Main`.
+- **Input byte-limit policy (`SEC-06`) & Supply-chain pinning (`SEC-07`)**: Legacy single-file `ExecutionRequest` `source_code`/`stdin` limits are character-based (multi-file project contents enforce UTF-8 bytes), and `requirements.txt` / Docker base image digests are unpinned.
+- **Two-container startup overhead**: Compiled languages incur two `docker run` invocations within the shared deadline, reducing available user runtime under heavy host load.
+- **Java entry-point convention**: Single-file Java executes `Main.main` in `Main.java`; multi-file Java supports nested packaged classes when directory suffix and `package` declaration match the validated `entry_point`.
 - **Single-process concurrency bound**: `BoundedSemaphore(4)` applies per Uvicorn worker process (`--workers 1` required for global local bounding).
 
 ## 23. Troubleshooting

@@ -1,7 +1,10 @@
+from contextlib import contextmanager
 from dataclasses import dataclass
 import logging
 import os
+import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -9,6 +12,11 @@ import time
 import uuid
 
 from app.services.languages import LANGUAGE_REGISTRY
+from app.services.project_workspace import (
+    ValidatedProject,
+    build_project_commands,
+    materialize_project_workspace,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +211,8 @@ def _kill_process_and_container(proc, container_name):
             pass
 
     if container_name is not None:
-        _ensure_container_removed(container_name, deadline=cleanup_deadline)
+        return bool(_ensure_container_removed(container_name, deadline=cleanup_deadline))
+    return True
 
 
 def _join_worker_threads(threads, deadline=None):
@@ -227,12 +236,86 @@ def _close_stream_quietly(stream):
         pass
 
 
+def _restore_owner_permissions(path: str) -> None:
+    """Restore owner permissions on workspace entries without following symlinks."""
+    try:
+        if os.path.islink(path):
+            return
+        mode = os.lstat(path).st_mode
+        if stat.S_ISDIR(mode):
+            os.chmod(path, 0o700)
+        elif stat.S_ISREG(mode):
+            os.chmod(path, 0o600)
+    except FileNotFoundError:
+        pass
+
+
+def _remove_workspace_tree(path: str, *, _repeated: bool = False) -> None:
+    """Remove a workspace directory tree using public stdlib APIs without following symlinks."""
+
+    def _onexc(_func, failed_path: str, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):
+            return
+        if not isinstance(exc, PermissionError):
+            raise exc
+        if _repeated and failed_path == path:
+            raise exc
+        try:
+            if failed_path != path:
+                _restore_owner_permissions(os.path.dirname(failed_path))
+            _restore_owner_permissions(failed_path)
+            try:
+                os.unlink(failed_path)
+            except IsADirectoryError:
+                _remove_workspace_tree(failed_path)
+            except PermissionError:
+                if os.path.islink(failed_path) or not stat.S_ISDIR(os.lstat(failed_path).st_mode):
+                    raise
+                _remove_workspace_tree(failed_path, _repeated=(failed_path == path))
+        except FileNotFoundError:
+            return
+
+    shutil.rmtree(path, onexc=_onexc)
+
+
+@dataclass
+class _WorkspaceState:
+    path: str
+    container_unconfirmed: bool = False
+
+
+@contextmanager
+def _managed_workspace():
+    """Own a temporary workspace using public stdlib lifecycle APIs."""
+    workspace_path = tempfile.mkdtemp(prefix="compiler_")
+    state = _WorkspaceState(path=workspace_path)
+    try:
+        yield state
+    finally:
+        if state.container_unconfirmed:
+            # Never chmod or delete a workspace while its container removal is unconfirmed.
+            workspace_id = os.path.basename(state.path)
+            logger.warning(
+                "Deferring compiler workspace cleanup (%s) because container removal was not confirmed",
+                workspace_id,
+            )
+        else:
+            try:
+                _remove_workspace_tree(state.path)
+            except OSError as exc:
+                logger.warning(
+                    "Compiler workspace cleanup failed (%s)",
+                    type(exc).__name__,
+                )
+
+
 def _abort_and_cleanup(proc, container_name, threads):
-    _kill_process_and_container(proc, container_name)
+    removed = _kill_process_and_container(proc, container_name)
     _join_worker_threads(threads, deadline=None)
     for thread, stream in zip(threads, (proc.stdout, proc.stderr, proc.stdin)):
         if thread is None or not thread.is_alive():
             _close_stream_quietly(stream)
+    return removed
 
 
 def _run_bounded_docker(
@@ -243,6 +326,7 @@ def _run_bounded_docker(
     container_name=None,
     max_output_bytes=MAX_OUTPUT_BYTES,
     chunk_bytes=READ_CHUNK_BYTES,
+    workspace_state=None,
 ):
     """Run a child command via Popen with per-stream byte caps and monotonic deadlines."""
     deadline = time.monotonic() + float(timeout_seconds)
@@ -306,7 +390,9 @@ def _run_bounded_docker(
                 raise subprocess.TimeoutExpired(command, timeout_seconds)
 
     except BaseException:
-        _abort_and_cleanup(proc, container_name, threads)
+        removed = _abort_and_cleanup(proc, container_name, threads)
+        if workspace_state is not None and not removed:
+            workspace_state.container_unconfirmed = True
         raise
 
     if reader_errors:
@@ -390,7 +476,15 @@ def _docker_invocation_error_result(result, language_label, *, stage="execution"
     )
 
 
-def _execute_interpreted_spec(spec, source_code, stdin=""):
+def _execute_interpreted_spec(
+    spec,
+    source_code="",
+    stdin="",
+    *,
+    project=None,
+    execute_command_override=None,
+    extra_env_vars=(),
+):
     if not _execution_semaphore.acquire(timeout=EXECUTION_QUEUE_TIMEOUT_SECONDS):
         return _internal_error_result(
             "Compiler service is busy. Please try again later."
@@ -400,20 +494,34 @@ def _execute_interpreted_spec(spec, source_code, stdin=""):
         execution_id = str(uuid.uuid4())
         container_name = f"compiler-{execution_id}"
 
-        with tempfile.TemporaryDirectory(prefix="compiler_") as workdir:
-            source_path = os.path.join(workdir, spec.source_filename)
+        with _managed_workspace() as ws:
+            workdir = ws.path
+            try:
+                if project is not None:
+                    materialize_project_workspace(workdir, project, create_build_dir=False)
+                else:
+                    source_path = os.path.join(workdir, spec.source_filename)
+                    with open(source_path, "w", encoding="utf-8") as file:
+                        file.write(source_code)
+            except Exception:
+                logger.exception("Unexpected error during %s workspace materialization", spec.display_name)
+                return _internal_error_result("Unexpected execution service error.")
 
-            with open(source_path, "w", encoding="utf-8") as file:
-                file.write(source_code)
+            run_cmd = (
+                list(execute_command_override)
+                if execute_command_override is not None
+                else list(spec.execute_command)
+            )
+            env_vars = (*spec.env_vars, *extra_env_vars)
 
             command = _build_docker_command(
                 container_name,
                 spec.memory_limit,
                 workdir,
                 spec.docker_image,
-                list(spec.execute_command),
+                run_cmd,
                 tmpfs_spec=spec.tmpfs_spec,
-                env_vars=spec.env_vars,
+                env_vars=env_vars,
             )
 
             start_time = time.perf_counter()
@@ -424,6 +532,7 @@ def _execute_interpreted_spec(spec, source_code, stdin=""):
                     input_text=stdin,
                     timeout_seconds=spec.timeout_seconds,
                     container_name=container_name,
+                    workspace_state=ws,
                 )
 
                 elapsed_time = round(time.perf_counter() - start_time, 3)
@@ -655,6 +764,8 @@ def _execute_compiled(
     tmpfs_spec="/tmp:rw,nosuid,nodev,size=64m",
     env_vars=(),
     language_label="Compiled",
+    project=None,
+    create_build_dir=False,
 ):
     if not _execution_semaphore.acquire(timeout=EXECUTION_QUEUE_TIMEOUT_SECONDS):
         return _internal_error_result(
@@ -666,11 +777,22 @@ def _execute_compiled(
         compile_container = f"compiler-{execution_id}-compile"
         run_container = f"compiler-{execution_id}-run"
 
-        with tempfile.TemporaryDirectory(prefix="compiler_") as workdir:
-            source_path = os.path.join(workdir, source_filename)
-
-            with open(source_path, "w", encoding="utf-8") as file:
-                file.write(source_code)
+        with _managed_workspace() as ws:
+            workdir = ws.path
+            try:
+                if project is not None:
+                    materialize_project_workspace(
+                        workdir,
+                        project,
+                        create_build_dir=create_build_dir,
+                    )
+                else:
+                    source_path = os.path.join(workdir, source_filename)
+                    with open(source_path, "w", encoding="utf-8") as file:
+                        file.write(source_code)
+            except Exception:
+                logger.exception("Unexpected error during %s workspace materialization", language_label)
+                return _internal_error_result("Unexpected execution service error.")
 
             compile_docker_command = _build_docker_command(
                 compile_container,
@@ -706,6 +828,7 @@ def _execute_compiled(
                     input_text="",
                     timeout_seconds=compile_timeout,
                     container_name=compile_container,
+                    workspace_state=ws,
                 )
 
                 if compile_result.returncode in (125, 126, 127):
@@ -735,6 +858,7 @@ def _execute_compiled(
                     input_text=stdin,
                     timeout_seconds=remaining_timeout,
                     container_name=run_container,
+                    workspace_state=ws,
                 )
 
                 elapsed_time = round(time.perf_counter() - start_time, 3)
@@ -821,3 +945,34 @@ def execute_ruby(source_code, stdin=""):
 
 def execute_go(source_code, stdin=""):
     return _execute_compiled_spec(LANGUAGE_REGISTRY["go"], source_code, stdin)
+
+
+def execute_project(language: str, project: ValidatedProject, stdin: str = ""):
+    """Execute a validated multi-file project inside the language's Docker sandbox."""
+    spec = LANGUAGE_REGISTRY[language]
+    compile_cmd, run_cmd, extra_env = build_project_commands(spec, project)
+
+    if spec.runtime_type == "interpreted":
+        return _execute_interpreted_spec(
+            spec,
+            stdin=stdin,
+            project=project,
+            execute_command_override=run_cmd,
+            extra_env_vars=extra_env,
+        )
+
+    return _execute_compiled(
+        source_code="",
+        stdin=stdin,
+        source_filename=project.entry_point,
+        image=spec.docker_image,
+        memory=spec.memory_limit,
+        compile_command=list(compile_cmd),
+        run_command=list(run_cmd),
+        timeout_seconds=spec.timeout_seconds,
+        tmpfs_spec=spec.tmpfs_spec,
+        env_vars=(*spec.env_vars, *extra_env),
+        language_label=spec.display_name,
+        project=project,
+        create_build_dir=True,
+    )

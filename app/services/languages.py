@@ -42,6 +42,8 @@ class LanguageSpec:
     runtime_verified: bool
     tmpfs_spec: str = _DEFAULT_TMPFS_SPEC
     env_vars: tuple[tuple[str, str], ...] = ()
+    allowed_entry_extensions: tuple[str, ...] = ()
+    supports_multi_file: bool = True
 
 
 LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
@@ -58,6 +60,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         memory_limit="256m",
         runtime_version="Python 3.13.18",
         runtime_verified=True,
+        allowed_entry_extensions=(".py",),
     ),
     "c": LanguageSpec(
         language_id="c",
@@ -72,6 +75,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         memory_limit="256m",
         runtime_version="GCC 14.4.0",
         runtime_verified=True,
+        allowed_entry_extensions=(".c",),
     ),
     "cpp": LanguageSpec(
         language_id="cpp",
@@ -86,6 +90,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         memory_limit="256m",
         runtime_version="G++ 14.4.0",
         runtime_verified=True,
+        allowed_entry_extensions=(".cpp", ".cc", ".cxx"),
     ),
     "java": LanguageSpec(
         language_id="java",
@@ -100,6 +105,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         memory_limit="512m",
         runtime_version="OpenJDK 21.0.13.1 LTS",
         runtime_verified=True,
+        allowed_entry_extensions=(".java",),
     ),
     "javascript": LanguageSpec(
         language_id="javascript",
@@ -114,6 +120,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         memory_limit="256m",
         runtime_version="Node.js v24.24.0",
         runtime_verified=True,
+        allowed_entry_extensions=(".js", ".mjs", ".cjs"),
     ),
     "php": LanguageSpec(
         language_id="php",
@@ -128,6 +135,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         memory_limit="256m",
         runtime_version="PHP 8.4.29 CLI",
         runtime_verified=True,
+        allowed_entry_extensions=(".php",),
     ),
     "ruby": LanguageSpec(
         language_id="ruby",
@@ -142,6 +150,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         memory_limit="256m",
         runtime_version="Ruby 3.4.13",
         runtime_verified=True,
+        allowed_entry_extensions=(".rb",),
     ),
     "go": LanguageSpec(
         language_id="go",
@@ -158,6 +167,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         runtime_verified=True,
         tmpfs_spec=_GO_TMPFS_SPEC,
         env_vars=_GO_SANDBOX_ENV,
+        allowed_entry_extensions=(".go",),
     ),
 }
 

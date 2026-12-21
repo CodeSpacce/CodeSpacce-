@@ -281,19 +281,36 @@ def test_run_stage_docker_125_returns_internal_error(monkeypatch):
 def test_timeout_cleanup_failure_preserves_timeout_response(
     execute, source_code, expected_time, monkeypatch
 ):
+    import os
+    import shutil
+
+    created_workspaces = []
+    orig_mkdtemp = executor.tempfile.mkdtemp
+
+    def track_mkdtemp(*args, **kwargs):
+        path = orig_mkdtemp(*args, **kwargs)
+        created_workspaces.append(path)
+        return path
+
     def wait_timeout(command, _timeout):
         raise subprocess.TimeoutExpired(command, expected_time)
 
     def kill_fails(command, **_kwargs):
         raise subprocess.TimeoutExpired(command, 3)
 
+    monkeypatch.setattr(executor.tempfile, "mkdtemp", track_mkdtemp)
     monkeypatch.setattr(executor.subprocess, "Popen", _make_fake_popen_cls(wait_side_effect=wait_timeout))
     monkeypatch.setattr(executor.subprocess, "run", kill_fails)
 
-    response = execute(source_code)
-    assert response["status"] == "time_limit_exceeded"
-    assert response["stderr"] == "Execution time limit exceeded"
-    assert response["time"] == expected_time
+    try:
+        response = execute(source_code)
+        assert response["status"] == "time_limit_exceeded"
+        assert response["stderr"] == "Execution time limit exceeded"
+        assert response["time"] == expected_time
+    finally:
+        for ws_path in created_workspaces:
+            if os.path.exists(ws_path):
+                shutil.rmtree(ws_path, ignore_errors=True)
 
 
 def test_compile_stage_timeout_kills_compile_container(monkeypatch):
