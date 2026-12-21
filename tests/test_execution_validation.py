@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 import app.routes.execution as execution_route
 from app.main import app
+from app.services.languages import supported_languages_detail
 
 client = TestClient(app)
 
@@ -20,11 +21,14 @@ def test_health_endpoint():
     assert response.json() == {"status": "healthy", "service": "compiler-engine"}
 
 
-def test_languages_endpoint():
+def test_languages_endpoint(monkeypatch):
+    monkeypatch.setattr("app.services.languages.is_docker_image_local", lambda _img: True)
     response = client.get("/languages")
 
     assert response.status_code == 200
-    assert response.json() == {"languages": ["python", "c", "cpp", "java"]}
+    assert response.json() == {
+        "languages": ["python", "c", "cpp", "java", "javascript", "php", "ruby", "go"]
+    }
 
 
 @pytest.mark.parametrize(
@@ -51,15 +55,13 @@ def test_unsupported_language():
     response = client.post(
         "/execute",
         json={
-            "language": "ruby",
-            "source_code": "puts 'Hello'",
+            "language": "kotlin",
+            "source_code": 'fun main() { println("Hello") }',
         },
     )
 
     assert response.status_code == 400
-    assert response.json()["detail"] == (
-        "Currently supported languages: Python, C, C++, Java"
-    )
+    assert response.json()["detail"] == supported_languages_detail()
 
 
 def test_missing_stdin_uses_default_value(monkeypatch):

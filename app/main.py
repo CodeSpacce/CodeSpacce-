@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from app.routes.execution import router as execution_router
+from app.services.languages import get_operational_languages
 
 app = FastAPI(
     title="Local Compiler Engine",
@@ -28,5 +29,5 @@ def health():
 @app.get("/languages")
 def languages():
     return {
-        "languages": ["python", "c", "cpp", "java"]
+        "languages": get_operational_languages()
     }

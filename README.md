@@ -38,15 +38,13 @@ Out of scope: frontend UI, user authentication, persistent databases, GitHub int
 
 ## 3. Architecture
 
-1. **API Layer** ([app/main.py](app/main.py), [app/routes/execution.py](app/routes/execution.py)): FastAPI app with health/metadata routes and `POST /execute` dispatch (`request.language.strip().lower()`).
+1. **API Layer** ([app/main.py](app/main.py), [app/routes/execution.py](app/routes/execution.py)): FastAPI app with health/metadata routes (`GET /languages` returns operational languages per service policy) and `POST /execute` dispatch (`normalize_language` -> `strip().lower()`).
 2. **Schema Layer** ([app/schemas/execution.py](app/schemas/execution.py)): Pydantic `ExecutionRequest` and `ExecutionResponse` models enforcing field presence, whitespace rejection, and input bounds.
-3. **Execution Layer** ([app/services/executor.py](app/services/executor.py)):
-   - Acquires a concurrency slot (`threading.BoundedSemaphore(4)`, 30s acquire timeout).
-   - Creates an isolated temporary host directory (`tempfile.TemporaryDirectory(prefix="compiler_")`) mounted at `/workspace`.
-   - **Python**: Single ephemeral Docker container running `python main.py`.
-   - **C, C++, Java**: Two distinct ephemeral Docker containers sharing the `/workspace` bind mount and a single shared wall-clock deadline:
-     1. **Compile container** (`compiler-<uuid>-compile`): Runs `gcc`, `g++`, or `javac` with empty stdin. Non-zero compiler exit codes return `compilation_error` without starting an execution container; Docker/container invocation exit codes (`125`, `126`, `127`) are separated into `docker_unavailable` or `internal_error`.
-     2. **Run container** (`compiler-<uuid>-run`): Launched only after compilation exits `0` with remaining time > 0, passing `stdin` to `./main` (via `sh -c ./main` for C/C++) or `java Main`.
+3. **Language Registry & Execution Layer** ([app/services/languages.py](app/services/languages.py), [app/services/executor.py](app/services/executor.py)):
+   - Centralized `LANGUAGE_REGISTRY` (`LanguageSpec`) defines canonical IDs, filenames, images, commands, memory caps, `tmpfs` sizes, environment variables, and shared deadlines.
+   - Acquires a concurrency slot (`threading.BoundedSemaphore(4)`, 30s acquire timeout) and creates an isolated temporary host directory (`tempfile.TemporaryDirectory(prefix="compiler_")`) mounted at `/workspace`.
+   - **Interpreted (`python`, `javascript`, `php`, `ruby`)**: Single ephemeral Docker container (`--pull never`). Syntax and parse errors classify as `runtime_error`.
+   - **Compiled (`c`, `cpp`, `java`, `go`)**: Two distinct ephemeral Docker containers (`-compile` then `-run`) sharing `/workspace` and a single shared wall-clock deadline (`5s` C/C++, `8s` Java, `10s` Go).
 
 ## 4. Project Structure
 
@@ -59,30 +57,50 @@ compiler-engine/
 │   ├── schemas/
 │   │   └── execution.py         # Pydantic request/response schemas
 │   └── services/
-│       └── executor.py          # Sandboxed Docker execution and cleanup logic
+│       ├── executor.py          # Sandboxed Docker execution and cleanup logic
+│       └── languages.py         # Centralized LanguageSpec registry & policy
 ├── tests/
+│   ├── test_bounded_capture.py      # Bounded stream capture, stdin & thread cleanup tests
+│   ├── test_cleanup_lifecycle.py    # Deterministic container cleanup & inspect tests
 │   ├── test_execution_api.py        # Real Docker API integration tests (@pytest.mark.docker)
+│   ├── test_new_languages_docker.py # Real Docker tests for JS/PHP/Ruby/Go & mixed concurrency
 │   ├── test_docker_integration.py   # Real Docker security, limit, cleanup & concurrency tests
 │   ├── test_execution_route.py      # Route dispatch unit tests (mocked)
 │   ├── test_execution_validation.py # Endpoint & schema validation unit tests
-│   └── test_executor_failures.py    # Executor failure, deadline, concurrency & flag unit tests
+│   ├── test_executor_failures.py    # Executor failure, deadline, concurrency & flag unit tests
+│   └── test_languages_phase4.py     # Unit tests for JS/PHP/Ruby/Go specs, isolation & concurrency
 ├── pytest.ini                   # Pytest pythonpath and marker configuration
 ├── requirements.txt             # Python dependencies
 └── README.md
 ```
 
-## 5. Supported Languages and Versions
+## 5. Supported Languages and Runtime Status
 
-Verified inside the local Docker images:
+Canonical IDs are strict (`language.strip().lower()`); no shorthand aliases (`js`, `py`, `rb`, `golang`, `c++`) are accepted.
 
-| Language | Request Key | Docker Image | Compiler / Runtime | Memory Limit | Shared Timeout |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Python | `python` | `python:3.13-slim` | Python 3.13.18 | `256m` | `5s` |
-| C | `c` | `gcc:14` | GCC 14.4.0 (`gcc main.c -O2 -o main`) | `256m` | `5s` |
-| C++ | `cpp` | `gcc:14` | G++ 14.4.0 (`g++ main.cpp -O2 -o main`) | `256m` | `5s` |
-| Java | `java` | `eclipse-temurin:21-jdk` | OpenJDK 21.0.13.1 LTS (`javac Main.java`) | `512m` | `8s` |
+| Language | Request Key | Docker Image | Verified Runtime Version | Memory Limit | Shared Timeout | Local Verification Status |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Python | `python` | `python:3.13-slim` | Python 3.13.18 | `256m` | `5s` | **Verified locally** (Docker + Unit) |
+| C | `c` | `gcc:14` | GCC 14.4.0 (`gcc main.c -O2 -o main`) | `256m` | `5s` | **Verified locally** (Docker + Unit) |
+| C++ | `cpp` | `gcc:14` | G++ 14.4.0 (`g++ main.cpp -O2 -o main`) | `256m` | `5s` | **Verified locally** (Docker + Unit) |
+| Java | `java` | `eclipse-temurin:21-jdk` | OpenJDK 21.0.13.1 LTS (`javac Main.java`) | `512m` | `8s` | **Verified locally** (Docker + Unit) |
+| JavaScript | `javascript` | `node:24-bookworm-slim` | Node.js v24.24.0 (`node /workspace/main.js`) | `256m` | `5s` | **Verified locally** (Docker + Unit) |
+| PHP | `php` | `php:8.4-cli` | PHP 8.4.29 CLI (`php /workspace/main.php`) | `256m` | `5s` | **Verified locally** (Docker + Unit) |
+| Ruby | `ruby` | `ruby:3.4-slim` | Ruby 3.4.13 (`ruby /workspace/main.rb`) | `256m` | `5s` | **Verified locally** (Docker + Unit) |
+| Go | `go` | `golang:1.26-bookworm` | Go 1.26.12 (`go build -o /workspace/main /workspace/main.go`) | `512m` | `50s` | **Verified locally** (Docker + Unit) |
 
-Language matching is case-insensitive and strips surrounding whitespace (e.g., `"PYTHON"`, `"  python  "`). Java classes must define `Main.main(String[] args)` in `Main.java` (public or package-private `class Main`).
+Verified Phase 4 image digests (`linux/amd64`; recorded for auditability, mutable tags remain open under `SEC-07`):
+- `node:24-bookworm-slim`: `node@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202` (`333 MB` local disk usage)
+- `php:8.4-cli`: `php@sha256:cc6198488c02913c0d13f530f3033180d5754c4da03f232d79432483f418add3` (`763 MB` local disk usage)
+- `ruby:3.4-slim`: `ruby@sha256:b52345aadece7434239b7d331ac4e812e79ebbb1d27b9180b2c2685e880fdd8d` (`253 MB` local disk usage)
+- `golang:1.26-bookworm`: `golang@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0` (`1.24 GB` local disk usage)
+
+Notes & constraints per runtime:
+- **Java**: Classes must define `Main.main(String[] args)` in `Main.java`.
+- **PHP**: Source is written verbatim to `main.php`; user submissions must include the opening `<?php` tag. Web servers (Apache/Nginx/FPM) and Composer packages are not supported.
+- **JavaScript / Ruby / Go**: Standard library only — `npm`, `gem`, external Go module fetches (`GOPROXY=off`, `GOSUMDB=off`, `GOTOOLCHAIN=local`, `CGO_ENABLED=0`), browser DOM APIs, and network access are unsupported/disabled.
+- **Go cold builds**: Because Go 1.26 ships without precompiled stdlib `.a` archives and sandbox isolation forbids shared host caches, each cold `go build` compiles stdlib packages into ephemeral `/tmp/go-build` (`34–41 MB` observed on `128m` tmpfs; `18.3s`–`39.1s` on `1` CPU), justifying the `50s` Go shared deadline.
+- **Operational vs Recognized (`GET /languages`) Policy**: `POST /execute` recognizes all 8 canonical IDs. `GET /languages` advertises only runtimes that are configured, verified (`runtime_verified=True`), permitted by `COMPILER_OPERATIONAL_LANGUAGES` (if set, ignoring unknown IDs), and locally available via bounded `docker image inspect` (`is_docker_image_local`, failing closed if Docker is unavailable).
 
 ## 6. Prerequisites
 
@@ -115,12 +133,21 @@ Direct dependencies in [requirements.txt](requirements.txt): `fastapi`, `uvicorn
 
 ## 10. Docker Setup and Image Requirements
 
-Ensure the Docker daemon is running and pull the required images locally:
+Ensure the Docker daemon is running and pull the verified core images locally:
 
 ```bash
 docker pull python:3.13-slim
 docker pull gcc:14
 docker pull eclipse-temurin:21-jdk
+```
+
+Optional runtime images for Phase 4 languages (not pulled by default; `--pull never` prevents automatic background pulls at execution time):
+
+```bash
+docker pull node:24-bookworm-slim
+docker pull php:8.4-cli
+docker pull ruby:3.4-slim
+docker pull golang:1.26-bookworm
 ```
 
 Verify Docker access and images:
@@ -143,7 +170,7 @@ Interactive OpenAPI docs are available at `http://127.0.0.1:8001/docs` while run
 | :--- | :--- | :--- |
 | `GET` | `/` | Service banner (`{"message": "Local Compiler Engine is running"}`) |
 | `GET` | `/health` | Health check (`{"status": "healthy", "service": "compiler-engine"}`) |
-| `GET` | `/languages` | Supported language list (`{"languages": ["python", "c", "cpp", "java"]}`) |
+| `GET` | `/languages` | Operational language list (all `8` when verified images are present locally) |
 | `POST` | `/execute` | Compile (if compiled language) and execute code in Docker |
 
 ### `ExecutionRequest` Constraints
@@ -154,7 +181,7 @@ Interactive OpenAPI docs are available at `http://127.0.0.1:8001/docs` while run
 
 ### Error HTTP Status Codes
 
-- `400 Bad Request`: Unsupported language (`{"detail": "Currently supported languages: Python, C, C++, Java"}`).
+- `400 Bad Request`: Unsupported language (`{"detail": "Currently supported languages: Python, C, C++, Java, JavaScript, PHP, Ruby, Go"}`).
 - `422 Unprocessable Entity`: Invalid JSON, missing fields, empty/whitespace-only `language` or `source_code`, or fields exceeding `max_length`.
 
 ## 13. Request Examples
@@ -193,6 +220,26 @@ curl -s -X POST http://127.0.0.1:8001/execute \
     "source_code": "public class Main { public static void main(String[] args) { System.out.println(\"Hello\"); } }",
     "stdin": ""
   }'
+```
+
+### JavaScript / PHP / Ruby / Go (requires local runtime image)
+
+```bash
+curl -s -X POST http://127.0.0.1:8001/execute \
+  -H "Content-Type: application/json" \
+  -d '{"language": "javascript", "source_code": "console.log(\"Hello\")", "stdin": ""}'
+
+curl -s -X POST http://127.0.0.1:8001/execute \
+  -H "Content-Type: application/json" \
+  -d '{"language": "php", "source_code": "<?php echo \"Hello\\n\";", "stdin": ""}'
+
+curl -s -X POST http://127.0.0.1:8001/execute \
+  -H "Content-Type: application/json" \
+  -d '{"language": "ruby", "source_code": "puts \"Hello\"", "stdin": ""}'
+
+curl -s -X POST http://127.0.0.1:8001/execute \
+  -H "Content-Type: application/json" \
+  -d '{"language": "go", "source_code": "package main\nimport \"fmt\"\nfunc main(){ fmt.Println(\"Hello\") }", "stdin": ""}'
 ```
 
 ## 14. Response Examples
@@ -256,25 +303,25 @@ curl -s -X POST http://127.0.0.1:8001/execute \
 | `accepted` | Program compiled (if applicable) and exited with code `0` | Elapsed seconds (float) | `null` |
 | `compilation_error` | Compiler exited non-zero (excluding Docker codes `125`/`126`/`127`) | Elapsed seconds (float) | `null` |
 | `runtime_error` | Program exited with any non-zero exit code (including `10`) or crashed/OOM | Elapsed seconds (float) | `null` |
-| `time_limit_exceeded` | Execution (or compile+execution combined) exceeded deadline | `5.0` or `8.0` | `null` |
+| `time_limit_exceeded` | Execution (or compile+execution combined) exceeded deadline | `5.0`, `8.0`, or `50.0` | `null` |
 | `docker_unavailable` | `docker` CLI missing or daemon unreachable | `null` | `null` |
-| `internal_error` | Docker invocation error (`125`/`126`/`127` compile, `125` run), queue busy, or unexpected exception | `null` | `null` |
+| `internal_error` | Missing runtime image, Docker permission/config error, invocation failure (`125`/`126`/`127`), queue busy, or unexpected exception | `null` | `null` |
 
 `memory` is always returned as `null` because per-container peak memory is not metered.
 
 ## 16. Compilation and Runtime Errors
 
-- C, C++, and Java compile in a dedicated container (`-compile`) before running in a second container (`-run`).
+- C, C++, and Go compile in a dedicated container (`-compile`) before running in a second container (`-run`), matching Java (`javac`/`java`).
 - Compilation failure is determined solely from the compiler invocation's return code—never via a reserved exit code—so valid user programs returning exit code `10` are accurately classified as `runtime_error` with `compile_output == ""`.
-- Docker invocation failures (`125` daemon/CLI error, `126` command not invokable, `127` command not found during compile/Python, or `125` during compiled run) return `internal_error` with diagnostics in `stderr` (or `docker_unavailable` when `is_docker_unavailable` matches).
+- Docker invocation failures (`125`/`126`/`127` on compile or Python/JS/PHP/Ruby, `125` on compiled run) are classified strictly via `_docker_invocation_error_result`: unreachable daemon (`docker_unavailable`), missing local image (`internal_error`: `"Runtime image for <Language> is not installed locally."`), permission failures, invalid configuration, and generic invocation failures with socket/host-path sanitization.
 - `stdout`, `stderr`, and `compile_output` are read incrementally via bounded binary pipes (`16 KiB` chunks, `1,048,576` bytes max retained per stream while draining excess output to EOF), decoded once with UTF-8 replacement (`errors="replace"`), and truncated to `262,144` characters (`...[output truncated]`). `ExecutionRequest` `source_code` and `stdin` `max_length` limits (`1,048,576`) are measured in characters rather than encoded UTF-8 bytes (`SEC-06`).
 
 ## 17. Resource Limits
 
-- **Memory + Swap**: `--memory 256m --memory-swap 256m` (Python, C, C++) and `--memory 512m --memory-swap 512m` (Java), preventing swap spillover.
+- **Memory + Swap**: `--memory 256m --memory-swap 256m` (Python, C, C++, JavaScript, PHP, Ruby) and `--memory 512m --memory-swap 512m` (Java, Go), preventing swap spillover.
 - **CPU**: `--cpus 1`.
 - **Processes/Threads**: `--pids-limit 64`.
-- **Temporary Storage**: `--tmpfs /tmp:rw,nosuid,nodev,size=64m` (Docker also mounts `/tmp` with `noexec`).
+- **Temporary Storage**: `--tmpfs /tmp:rw,nosuid,nodev,size=64m` (`size=128m` for Go compile+run with ephemeral `GOCACHE=/tmp/go-build`, `TMPDIR=/tmp`, `GOTMPDIR=/tmp`, `HOME=/tmp`; isolated per container and wiped on `--rm`).
 - **Concurrency**: `threading.BoundedSemaphore(4)` limits active executions to 4 concurrent requests (`30s` acquire wait timeout).
 
 ## 18. Docker Security Model
@@ -282,6 +329,7 @@ curl -s -X POST http://127.0.0.1:8001/execute \
 Every container invocation applies:
 
 - `--rm` (auto-removal on container exit)
+- `--pull never` (never downloads unapproved images implicitly during execution)
 - `--log-driver none` (disables redundant Docker daemon `json-file` log copies while preserving attached stdout/stderr)
 - `--network none` (network disabled)
 - `--read-only` (root filesystem read-only; only `/tmp` tmpfs and `/workspace` bind mount are writable)
@@ -293,29 +341,43 @@ Every container invocation applies:
 
 ## 19. Timeout Behavior
 
-- **Python**: `5s` total timeout.
+- **Python, JavaScript, PHP, Ruby**: `5s` total timeout.
 - **C / C++**: `5s` shared deadline across compile + run.
 - **Java**: `8s` shared deadline across compile + run.
+- **Go**: `50s` shared deadline across compile (`go build`) + run (`/workspace/main`). Worst-case queued request duration envelope (`30s` queue + deadline + `3s` container/CLI cleanup budget + up to `2s` per alive pipe thread) is `44.0s` (`5s` languages), `47.0s` (`8s` Java), and `89.0s` (`50s` Go); future Phase 2B backend proxy `httpx` read timeout should be sized `>= 95s` if sharing one endpoint.
 - Before the run stage begins, remaining time is computed as `deadline - time.perf_counter()`. If `<= 0`, the run container is never launched and `time_limit_exceeded` is returned immediately.
 - When `subprocess.TimeoutExpired` fires (or stream joins exceed the monotonic deadline), `_kill_container_best_effort` runs `docker kill <active_container>` (`timeout=3`), terminates the local CLI process group (`SIGKILL`), joins bounded reader/writer threads, and closes owned pipes without masking the `time_limit_exceeded` response.
 
-## 20. Running Unit Tests
+## 20. Measured Benchmarks (1 Warm-Up + 5 Runs, `Hello 5`)
 
-Unit tests use `FakePopen` and deterministic local fixtures and do **not** require a running Docker daemon (scope pytest to `tests` so `backend/tests` is not collected):
+| Language | Warm-Up | Wall Min | Wall Median | Wall Max |
+| :--- | :--- | :--- | :--- | :--- |
+| `python` | `0.570s` | `0.518s` | `0.568s` | `0.569s` |
+| `c` | `1.137s` | `1.135s` | `1.136s` | `1.186s` |
+| `cpp` | `1.939s` | `1.938s` | `1.989s` | `2.039s` |
+| `java` | `3.298s` | `3.298s` | `3.349s` | `3.400s` |
+| `javascript` | `0.670s` | `0.568s` | `0.569s` | `0.669s` |
+| `php` | `0.568s` | `0.518s` | `0.568s` | `0.569s` |
+| `ruby` | `0.618s` | `0.668s` | `0.668s` | `0.669s` |
+| `go` | `33.550s` | `33.353s` | `33.806s` | `34.145s` |
+
+*(Python infinite-loop timeout cleanup overhead measured `0.275s`: `5.275s` wall vs `5.0s` reported.)*
+
+## 21. Running Unit and Docker Integration Tests
+
+Unit tests use `FakePopen` and deterministic local fixtures (`130` tests, no Docker required):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider -m "not docker"
 ```
 
-## 21. Running Docker Integration Tests
-
-Requires a running Docker daemon and the three local images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`):
+Real Docker integration tests require a running Docker daemon and all seven verified images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`, `node:24-bookworm-slim`, `php:8.4-cli`, `ruby:3.4-slim`, `golang:1.26-bookworm`; `63` tests):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider -m docker
 ```
 
-Run the complete compiler test suite (unit + Docker integration):
+Run the complete compiler test suite (`193` tests across unit + Docker integration):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider
@@ -336,6 +398,6 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no
 ## 23. Troubleshooting
 
 - **`status: "docker_unavailable"`**: Ensure Docker Engine is running (`sudo systemctl start docker`) and your user is in the `docker` group (`groups`, or `sudo usermod -aG docker $USER` and re-login).
-- **Missing image errors (`status: "internal_error"`)**: Pull the three required images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`).
+- **Missing image errors (`status: "internal_error"`)**: Execution runs with `--pull never`. Ensure the core images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`) — and optionally `node:24-bookworm-slim`, `php:8.4-cli`, `ruby:3.4-slim`, `golang:1.26-bookworm` — are pulled locally.
 - **`ModuleNotFoundError: No module named 'app'` when running `pytest`**: Run from the repository root (`~/coding-platform/compiler-engine`) so [pytest.ini](pytest.ini) (`pythonpath = .`) is loaded.
 - **`status: "internal_error"` with busy message**: More than 4 concurrent executions blocked longer than 30 seconds waiting for an execution slot; retry after active requests finish.

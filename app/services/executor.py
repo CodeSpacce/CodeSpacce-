@@ -8,6 +8,8 @@ import threading
 import time
 import uuid
 
+from app.services.languages import LANGUAGE_REGISTRY
+
 logger = logging.getLogger(__name__)
 
 MAX_CONCURRENT_EXECUTIONS = 4
@@ -326,7 +328,69 @@ def _run_bounded_docker(
     )
 
 
-def execute_python(source_code, stdin=""):
+def is_image_not_found(result):
+    error = (result.stderr or "").lower()
+    return result.returncode == 125 and (
+        "unable to find image" in error or "no such image" in error
+    )
+
+
+def _missing_image_result(language_label):
+    return _internal_error_result(
+        f"Runtime image for {language_label} is not installed locally."
+    )
+
+
+def _contains_sensitive_docker_details(text):
+    lowered = text.lower()
+    markers = ("/", "\\", "unix://", "docker.sock", "compiler-", "--mount", "--security-opt")
+    return any(marker in lowered for marker in markers)
+
+
+def _docker_invocation_error_result(result, language_label, *, stage="execution"):
+    """Classify and sanitize Docker CLI/runtime invocation failures (125/126/127)."""
+    if is_docker_unavailable(result):
+        return docker_unavailable_result()
+
+    if is_image_not_found(result):
+        return _missing_image_result(language_label)
+
+    raw = (result.stderr or result.stdout or "").strip()
+    lowered = raw.lower()
+
+    if "permission denied" in lowered or "access denied" in lowered:
+        if _contains_sensitive_docker_details(raw):
+            return _internal_error_result(
+                "Docker execution failed due to a daemon permission error."
+            )
+        return _internal_error_result(
+            _truncate_output(raw, byte_truncated=bool(result.stderr_truncated))
+        )
+
+    config_markers = (
+        "unknown flag",
+        "invalid reference format",
+        "invalid mount",
+        "invalid mode",
+        "flag needs an argument",
+        "oci runtime",
+        "cannot start container",
+    )
+    if result.returncode == 125 and any(marker in lowered for marker in config_markers):
+        return _internal_error_result("Invalid Docker execution configuration.")
+
+    if not raw or _contains_sensitive_docker_details(raw):
+        return _internal_error_result(f"Docker {stage} invocation failed.")
+
+    diagnostic_truncated = (
+        result.stderr_truncated if result.stderr else result.stdout_truncated
+    )
+    return _internal_error_result(
+        _truncate_output(raw, byte_truncated=diagnostic_truncated)
+    )
+
+
+def _execute_interpreted_spec(spec, source_code, stdin=""):
     if not _execution_semaphore.acquire(timeout=EXECUTION_QUEUE_TIMEOUT_SECONDS):
         return _internal_error_result(
             "Compiler service is busy. Please try again later."
@@ -337,17 +401,19 @@ def execute_python(source_code, stdin=""):
         container_name = f"compiler-{execution_id}"
 
         with tempfile.TemporaryDirectory(prefix="compiler_") as workdir:
-            source_path = os.path.join(workdir, "main.py")
+            source_path = os.path.join(workdir, spec.source_filename)
 
             with open(source_path, "w", encoding="utf-8") as file:
                 file.write(source_code)
 
             command = _build_docker_command(
                 container_name,
-                "256m",
+                spec.memory_limit,
                 workdir,
-                "python:3.13-slim",
-                ["python", "main.py"],
+                spec.docker_image,
+                list(spec.execute_command),
+                tmpfs_spec=spec.tmpfs_spec,
+                env_vars=spec.env_vars,
             )
 
             start_time = time.perf_counter()
@@ -356,28 +422,15 @@ def execute_python(source_code, stdin=""):
                 result = _run_bounded_docker(
                     command,
                     input_text=stdin,
-                    timeout_seconds=5,
+                    timeout_seconds=spec.timeout_seconds,
                     container_name=container_name,
                 )
 
                 elapsed_time = round(time.perf_counter() - start_time, 3)
 
-                if is_docker_unavailable(result):
-                    return docker_unavailable_result()
-
                 if result.returncode in (125, 126, 127):
-                    diagnostic = (
-                        result.stderr
-                        or result.stdout
-                        or f"Docker execution failed with exit code {result.returncode}"
-                    )
-                    diagnostic_truncated = (
-                        result.stderr_truncated
-                        if result.stderr
-                        else result.stdout_truncated
-                    )
-                    return _internal_error_result(
-                        _truncate_output(diagnostic, byte_truncated=diagnostic_truncated)
+                    return _docker_invocation_error_result(
+                        result, spec.display_name, stage="execution"
                     )
 
                 return {
@@ -401,7 +454,7 @@ def execute_python(source_code, stdin=""):
                     "stdout": "",
                     "stderr": "Execution time limit exceeded",
                     "compile_output": "",
-                    "time": 5.0,
+                    "time": float(spec.timeout_seconds),
                     "memory": None,
                 }
 
@@ -409,15 +462,32 @@ def execute_python(source_code, stdin=""):
                 return docker_unavailable_result()
 
             except Exception:
-                logger.exception("Unexpected error during Python sandbox execution")
+                logger.exception("Unexpected error during %s sandbox execution", spec.display_name)
                 return _internal_error_result("Unexpected execution service error.")
     finally:
         _execution_semaphore.release()
 
 
-def _build_docker_command(container_name, memory, workdir, image, command):
+def execute_python(source_code, stdin=""):
+    return _execute_interpreted_spec(LANGUAGE_REGISTRY["python"], source_code, stdin)
+
+
+def _build_docker_command(
+    container_name,
+    memory,
+    workdir,
+    image,
+    command,
+    *,
+    tmpfs_spec="/tmp:rw,nosuid,nodev,size=64m",
+    env_vars=(),
+):
+    env_flags = []
+    for key, value in env_vars:
+        env_flags.extend(["-e", f"{key}={value}"])
+
     return [
-        "docker", "run", "--rm", "-i",
+        "docker", "run", "--rm", "--pull", "never", "-i",
         "--log-driver", "none",
         "--name", container_name,
         "--network", "none",
@@ -426,12 +496,13 @@ def _build_docker_command(container_name, memory, workdir, image, command):
         "--cpus", "1",
         "--pids-limit", "64",
         "--read-only",
-        "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
+        "--tmpfs", tmpfs_spec,
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
         "--user", f"{os.getuid()}:{os.getgid()}",
         "--mount", f"type=bind,src={workdir},dst=/workspace",
         "--workdir", "/workspace",
+        *env_flags,
         image,
         *command,
     ]
@@ -580,6 +651,10 @@ def _execute_compiled(
     compile_command,
     run_command,
     timeout_seconds,
+    *,
+    tmpfs_spec="/tmp:rw,nosuid,nodev,size=64m",
+    env_vars=(),
+    language_label="Compiled",
 ):
     if not _execution_semaphore.acquire(timeout=EXECUTION_QUEUE_TIMEOUT_SECONDS):
         return _internal_error_result(
@@ -598,10 +673,22 @@ def _execute_compiled(
                 file.write(source_code)
 
             compile_docker_command = _build_docker_command(
-                compile_container, memory, workdir, image, compile_command
+                compile_container,
+                memory,
+                workdir,
+                image,
+                compile_command,
+                tmpfs_spec=tmpfs_spec,
+                env_vars=env_vars,
             )
             run_docker_command = _build_docker_command(
-                run_container, memory, workdir, image, run_command
+                run_container,
+                memory,
+                workdir,
+                image,
+                run_command,
+                tmpfs_spec=tmpfs_spec,
+                env_vars=env_vars,
             )
 
             start_time = time.perf_counter()
@@ -621,22 +708,9 @@ def _execute_compiled(
                     container_name=compile_container,
                 )
 
-                if is_docker_unavailable(compile_result):
-                    return docker_unavailable_result()
-
                 if compile_result.returncode in (125, 126, 127):
-                    diagnostic = (
-                        compile_result.stderr
-                        or compile_result.stdout
-                        or f"Docker compilation invocation failed with exit code {compile_result.returncode}"
-                    )
-                    diagnostic_truncated = (
-                        compile_result.stderr_truncated
-                        if compile_result.stderr
-                        else compile_result.stdout_truncated
-                    )
-                    return _internal_error_result(
-                        _truncate_output(diagnostic, byte_truncated=diagnostic_truncated)
+                    return _docker_invocation_error_result(
+                        compile_result, language_label, stage="compilation"
                     )
 
                 if compile_result.returncode != 0:
@@ -665,22 +739,9 @@ def _execute_compiled(
 
                 elapsed_time = round(time.perf_counter() - start_time, 3)
 
-                if is_docker_unavailable(run_result):
-                    return docker_unavailable_result()
-
                 if run_result.returncode == 125:
-                    diagnostic = (
-                        run_result.stderr
-                        or run_result.stdout
-                        or f"Docker execution failed with exit code {run_result.returncode}"
-                    )
-                    diagnostic_truncated = (
-                        run_result.stderr_truncated
-                        if run_result.stderr
-                        else run_result.stdout_truncated
-                    )
-                    return _internal_error_result(
-                        _truncate_output(diagnostic, byte_truncated=diagnostic_truncated)
+                    return _docker_invocation_error_result(
+                        run_result, language_label, stage="execution"
                     )
 
                 return {
@@ -718,40 +779,45 @@ def _execute_compiled(
         _execution_semaphore.release()
 
 
-def execute_c(source_code, stdin=""):
+def _execute_compiled_spec(spec, source_code, stdin=""):
     return _execute_compiled(
         source_code=source_code,
         stdin=stdin,
-        source_filename="main.c",
-        image="gcc:14",
-        memory="256m",
-        compile_command=["gcc", "main.c", "-O2", "-o", "main"],
-        run_command=["sh", "-c", "./main"],
-        timeout_seconds=5,
+        source_filename=spec.source_filename,
+        image=spec.docker_image,
+        memory=spec.memory_limit,
+        compile_command=list(spec.compile_command),
+        run_command=list(spec.execute_command),
+        timeout_seconds=spec.timeout_seconds,
+        tmpfs_spec=spec.tmpfs_spec,
+        env_vars=spec.env_vars,
+        language_label=spec.display_name,
     )
+
+
+def execute_c(source_code, stdin=""):
+    return _execute_compiled_spec(LANGUAGE_REGISTRY["c"], source_code, stdin)
 
 
 def execute_cpp(source_code, stdin=""):
-    return _execute_compiled(
-        source_code=source_code,
-        stdin=stdin,
-        source_filename="main.cpp",
-        image="gcc:14",
-        memory="256m",
-        compile_command=["g++", "main.cpp", "-O2", "-o", "main"],
-        run_command=["sh", "-c", "./main"],
-        timeout_seconds=5,
-    )
+    return _execute_compiled_spec(LANGUAGE_REGISTRY["cpp"], source_code, stdin)
 
 
 def execute_java(source_code, stdin=""):
-    return _execute_compiled(
-        source_code=source_code,
-        stdin=stdin,
-        source_filename="Main.java",
-        image="eclipse-temurin:21-jdk",
-        memory="512m",
-        compile_command=["javac", "Main.java"],
-        run_command=["java", "Main"],
-        timeout_seconds=8,
-    )
+    return _execute_compiled_spec(LANGUAGE_REGISTRY["java"], source_code, stdin)
+
+
+def execute_javascript(source_code, stdin=""):
+    return _execute_interpreted_spec(LANGUAGE_REGISTRY["javascript"], source_code, stdin)
+
+
+def execute_php(source_code, stdin=""):
+    return _execute_interpreted_spec(LANGUAGE_REGISTRY["php"], source_code, stdin)
+
+
+def execute_ruby(source_code, stdin=""):
+    return _execute_interpreted_spec(LANGUAGE_REGISTRY["ruby"], source_code, stdin)
+
+
+def execute_go(source_code, stdin=""):
+    return _execute_compiled_spec(LANGUAGE_REGISTRY["go"], source_code, stdin)

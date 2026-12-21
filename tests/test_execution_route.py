@@ -11,6 +11,10 @@ from app.schemas.execution import ExecutionRequest
         ("c", "execute_c"),
         ("cpp", "execute_cpp"),
         ("java", "execute_java"),
+        ("javascript", "execute_javascript"),
+        ("php", "execute_php"),
+        ("ruby", "execute_ruby"),
+        ("go", "execute_go"),
     ],
 )
 def test_language_dispatch(monkeypatch, language, executor_name):
@@ -60,8 +64,8 @@ def test_language_is_case_insensitive(monkeypatch):
 
 def test_unsupported_language():
     request = ExecutionRequest(
-        language="javascript",
-        source_code="console.log('Hello')",
+        language="rust",
+        source_code='fn main() { println!("Hello"); }',
     )
 
     with pytest.raises(Exception) as error:
