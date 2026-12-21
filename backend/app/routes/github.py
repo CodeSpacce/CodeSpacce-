@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import AfterValidator
 
 from app.integrations.backend_contracts import (
     Developer4Settings,
@@ -16,6 +17,9 @@ from app.integrations.backend_contracts import (
     get_workspace_store,
 )
 from app.schemas.github import (
+    GitHubBranchCreateRequest,
+    GitHubBranchCreateResponse,
+    GitHubBranchDeleteResponse,
     GitHubBranchSummary,
     GitHubConnectionStatusResponse,
     GitHubConnectResponse,
@@ -28,8 +32,23 @@ from app.schemas.github import (
     GitHubRepoListResponse,
     GitHubRepoSummary,
     GitHubSyncStatusResponse,
+    validate_github_branch_name,
 )
-from app.services import github_import_service, github_oauth_service, github_sync_service
+from app.services import (
+    github_branch_service,
+    github_import_service,
+    github_oauth_service,
+    github_sync_service,
+)
+from app.services.d4_exceptions import (
+    ConfigurationError,
+    PermissionDeniedError,
+    RateLimitExceededError,
+    ResourceConflictError,
+    UnauthorizedError,
+    UpstreamServiceError,
+    ValidationFailedError,
+)
 from app.services.github_client import GitHubClient
 
 router = APIRouter(tags=["github"])
@@ -41,27 +60,65 @@ def get_github_client(
     return GitHubClient(settings)
 
 
-@router.get("/github/connect", response_model=GitHubConnectResponse)
-def connect_github(
+def _oauth_cookie_samesite(settings: Developer4Settings) -> str:
+    # Top-level GET redirects from github.com require SameSite=Lax (or None with Secure=True).
+    if settings.cookie_samesite == "none" and settings.cookie_secure:
+        return "none"
+    return "lax"
+
+
+def _set_github_state_cookie(
     response: Response,
-    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
-    redirect_to: str | None = Query(default=None),
-) -> GitHubConnectResponse:
-    """Initiate GitHub OAuth linking for the currently authenticated user."""
-    auth_url, state_cookie_token = github_oauth_service.initiate_github_connect(
-        user_id=current_user.id,
-        settings=settings,
-        redirect_to=redirect_to,
-    )
+    *,
+    state_cookie_token: str,
+    settings: Developer4Settings,
+) -> None:
     response.set_cookie(
         key=settings.github_oauth_state_cookie_name,
         value=state_cookie_token,
         max_age=settings.github_oauth_state_expire_minutes * 60,
         httponly=True,
         secure=settings.cookie_secure,
-        samesite="lax",
+        samesite=_oauth_cookie_samesite(settings),
+        domain=settings.cookie_domain,
         path="/github/callback",
+    )
+
+
+def _clear_github_state_cookie(
+    response: Response,
+    *,
+    settings: Developer4Settings,
+) -> None:
+    response.delete_cookie(
+        key=settings.github_oauth_state_cookie_name,
+        path="/github/callback",
+        domain=settings.cookie_domain,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite=_oauth_cookie_samesite(settings),
+    )
+
+
+@router.get("/github/connect", response_model=GitHubConnectResponse)
+def connect_github(
+    response: Response,
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    redirect_to: str | None = Query(default=None),
+) -> GitHubConnectResponse:
+    """Initiate GitHub OAuth linking for the currently authenticated user."""
+    auth_url, state_cookie_token = github_oauth_service.initiate_github_connect(
+        store,
+        user_id=current_user.id,
+        settings=settings,
+        redirect_to=redirect_to,
+    )
+    _set_github_state_cookie(
+        response,
+        state_cookie_token=state_cookie_token,
+        settings=settings,
     )
     return GitHubConnectResponse(authorization_url=auth_url)
 
@@ -69,34 +126,56 @@ def connect_github(
 @router.get("/github/callback")
 def github_callback(
     request: Request,
-    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
     settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
     code: str | None = Query(default=None),
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
-) -> RedirectResponse:
-    """Validate OAuth state, encrypt GitHub token, and redirect back to frontend."""
+) -> Response:
+    """Validate OAuth state cookie + PKCE transaction, store encrypted token, and redirect."""
     state_cookie = request.cookies.get(settings.github_oauth_state_cookie_name)
-    _conn, redirect_url = github_oauth_service.complete_github_callback(
-        store,
-        client,
-        settings,
-        current_user_id=current_user.id,
-        code=code,
-        state=state,
-        state_cookie_token=state_cookie,
-        error=error,
-    )
+    try:
+        _conn, redirect_url = github_oauth_service.complete_github_callback(
+            store,
+            client,
+            settings,
+            code=code,
+            state=state,
+            state_cookie_token=state_cookie,
+            error=error,
+        )
+    except (
+        ValidationFailedError,
+        UnauthorizedError,
+        PermissionDeniedError,
+        ResourceConflictError,
+        RateLimitExceededError,
+        UpstreamServiceError,
+        ConfigurationError,
+    ) as exc:
+        status_map = {
+            ValidationFailedError: status.HTTP_400_BAD_REQUEST,
+            UnauthorizedError: status.HTTP_401_UNAUTHORIZED,
+            PermissionDeniedError: status.HTTP_403_FORBIDDEN,
+            ResourceConflictError: status.HTTP_409_CONFLICT,
+            RateLimitExceededError: status.HTTP_429_TOO_MANY_REQUESTS,
+            UpstreamServiceError: status.HTTP_502_BAD_GATEWAY,
+            ConfigurationError: status.HTTP_503_SERVICE_UNAVAILABLE,
+        }
+        status_code = status_map[type(exc)]
+        body: dict[str, object] = {"detail": str(exc)}
+        headers: dict[str, str] = {}
+        if isinstance(exc, ResourceConflictError) and exc.details is not None:
+            body["conflict"] = exc.details
+        if isinstance(exc, RateLimitExceededError) and exc.retry_after is not None:
+            headers["Retry-After"] = str(exc.retry_after)
+        err_response = JSONResponse(status_code=status_code, content=body, headers=headers)
+        _clear_github_state_cookie(err_response, settings=settings)
+        return err_response
+
     redirect = RedirectResponse(url=redirect_url, status_code=status.HTTP_302_FOUND)
-    redirect.delete_cookie(
-        key=settings.github_oauth_state_cookie_name,
-        path="/github/callback",
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="lax",
-    )
+    _clear_github_state_cookie(redirect, settings=settings)
     return redirect
 
 
@@ -188,6 +267,70 @@ def list_github_branches(
         GitHubBranchSummary(name=b.name, commit_sha=b.commit_sha, protected=b.protected)
         for b in branches
     ]
+
+
+@router.post(
+    "/github/repositories/{owner}/{repo}/branches",
+    response_model=GitHubBranchCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_github_branch(
+    owner: str,
+    repo: str,
+    payload: GitHubBranchCreateRequest,
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    client: Annotated[GitHubClient, Depends(get_github_client)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+) -> GitHubBranchCreateResponse:
+    """Create a new branch in an authorized GitHub repository."""
+    created = github_branch_service.create_repository_branch(
+        store,
+        client,
+        settings,
+        user_id=current_user.id,
+        owner=owner,
+        repo=repo,
+        branch=payload.branch,
+        source_branch=payload.source_branch,
+        source_sha=payload.source_sha,
+    )
+    return GitHubBranchCreateResponse(
+        name=created.name,
+        ref=f"refs/heads/{created.name}",
+        commit_sha=created.commit_sha,
+        protected=created.protected,
+    )
+
+
+@router.delete(
+    "/github/repositories/{owner}/{repo}/branches/{branch:path}",
+    response_model=GitHubBranchDeleteResponse,
+)
+def delete_github_branch(
+    owner: str,
+    repo: str,
+    branch: Annotated[str, AfterValidator(validate_github_branch_name)],
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    client: Annotated[GitHubClient, Depends(get_github_client)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+) -> GitHubBranchDeleteResponse:
+    """Delete a non-default, non-protected branch in an authorized GitHub repository."""
+    repo_full_name, deleted_branch = github_branch_service.delete_repository_branch(
+        store,
+        client,
+        settings,
+        user_id=current_user.id,
+        owner=owner,
+        repo=repo,
+        branch=branch,
+    )
+    return GitHubBranchDeleteResponse(
+        deleted=True,
+        branch=deleted_branch,
+        repository_full_name=repo_full_name,
+    )
 
 
 @router.post("/projects/github/import", response_model=GitHubImportResponse, status_code=status.HTTP_201_CREATED)

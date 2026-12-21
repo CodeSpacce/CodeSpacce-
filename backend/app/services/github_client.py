@@ -17,6 +17,7 @@ import httpx
 
 from app.integrations.backend_contracts import Developer4Settings
 from app.services.d4_exceptions import (
+    ConfigurationError,
     PermissionDeniedError,
     RateLimitExceededError,
     ResourceConflictError,
@@ -52,6 +53,7 @@ class GitHubRepository:
     default_branch: str
     html_url: str
     description: str | None
+    permissions: dict[str, bool] | None = None
 
 
 @dataclass(slots=True)
@@ -192,7 +194,12 @@ class GitHubClient:
         redirect_uri: str,
         code_verifier: str,
     ) -> GitHubTokenPayload:
-        client_id, client_secret, _default_redirect = self._settings.require_github_oauth()
+        if not code.strip() or not code_verifier.strip():
+            raise ValidationFailedError("Missing GitHub authorization code or PKCE verifier.")
+        try:
+            client_id, client_secret, _default_redirect = self._settings.require_github_oauth()
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
         payload, _headers = self._request_json(
             "POST",
             "/login/oauth/access_token",
@@ -206,13 +213,25 @@ class GitHubClient:
             },
             extra_headers={"Accept": "application/json"},
         )
-        if not isinstance(payload, dict) or "access_token" not in payload:
+        access_token = (
+            str(payload.get("access_token") or "").strip()
+            if isinstance(payload, dict)
+            else ""
+        )
+        if not access_token:
             error_desc = payload.get("error_description") if isinstance(payload, dict) else None
-            raise UnauthorizedError(error_desc or "GitHub OAuth token exchange failed.")
+            error_code = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(error_desc, str) and error_desc.strip():
+                raise UnauthorizedError(error_desc.strip()[:200])
+            if isinstance(error_code, str) and error_code.strip():
+                raise UnauthorizedError(
+                    f"GitHub OAuth token exchange failed ({error_code.strip()[:60]})."
+                )
+            raise UnauthorizedError("GitHub OAuth token exchange failed.")
         raw_scope = payload.get("scope", "")
         scopes = [s.strip() for s in str(raw_scope).replace(",", " ").split() if s.strip()]
         return GitHubTokenPayload(
-            access_token=str(payload["access_token"]),
+            access_token=access_token,
             token_type=str(payload.get("token_type", "bearer")),
             scopes=scopes,
         )
@@ -271,6 +290,12 @@ class GitHubClient:
     def get_repository(self, token: str, owner: str, repo: str) -> GitHubRepository:
         o, r = _validate_owner_repo(owner, repo)
         item, _headers = self._request_json("GET", f"/repos/{o}/{r}", token=token)
+        raw_perms = item.get("permissions")
+        permissions = (
+            {str(k): bool(v) for k, v in raw_perms.items()}
+            if isinstance(raw_perms, dict)
+            else None
+        )
         return GitHubRepository(
             id=int(item["id"]),
             name=str(item["name"]),
@@ -280,6 +305,7 @@ class GitHubClient:
             default_branch=str(item.get("default_branch", "main")),
             html_url=str(item.get("html_url", "")),
             description=item.get("description"),
+            permissions=permissions,
         )
 
     def list_branches(
@@ -307,7 +333,7 @@ class GitHubClient:
             for item in payload
         ]
 
-    def get_branch_head_sha(self, token: str, owner: str, repo: str, branch: str) -> str:
+    def get_branch(self, token: str, owner: str, repo: str, branch: str) -> GitHubBranch:
         o, r = _validate_owner_repo(owner, repo)
         encoded_branch = quote(branch, safe="/")
         payload, _headers = self._request_json(
@@ -315,7 +341,65 @@ class GitHubClient:
             f"/repos/{o}/{r}/branches/{encoded_branch}",
             token=token,
         )
-        return str(payload["commit"]["sha"])
+        return GitHubBranch(
+            name=str(payload.get("name") or branch),
+            commit_sha=str(payload["commit"]["sha"]),
+            protected=bool(payload.get("protected", False)),
+        )
+
+    def get_branch_head_sha(self, token: str, owner: str, repo: str, branch: str) -> str:
+        return self.get_branch(token, owner, repo, branch).commit_sha
+
+    def get_commit_sha(self, token: str, owner: str, repo: str, commit_sha: str) -> str:
+        o, r = _validate_owner_repo(owner, repo)
+        try:
+            payload, _headers = self._request_json(
+                "GET",
+                f"/repos/{o}/{r}/commits/{quote(commit_sha, safe='')}",
+                token=token,
+            )
+        except ResourceConflictError as exc:
+            raise ResourceNotFoundError("GitHub source commit not found.") from exc
+        return str(payload["sha"])
+
+    def create_branch(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        *,
+        branch: str,
+        sha: str,
+    ) -> GitHubBranch:
+        o, r = _validate_owner_repo(owner, repo)
+        payload, _headers = self._request_json(
+            "POST",
+            f"/repos/{o}/{r}/git/refs",
+            token=token,
+            json_body={"ref": f"refs/heads/{branch}", "sha": sha},
+        )
+        obj = payload.get("object", {}) if isinstance(payload, dict) else {}
+        return GitHubBranch(
+            name=branch,
+            commit_sha=str(obj.get("sha") or sha),
+            protected=False,
+        )
+
+    def delete_branch(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        *,
+        branch: str,
+    ) -> None:
+        o, r = _validate_owner_repo(owner, repo)
+        encoded_branch = quote(branch, safe="/")
+        self._request_json(
+            "DELETE",
+            f"/repos/{o}/{r}/git/refs/heads/{encoded_branch}",
+            token=token,
+        )
 
     def get_tree(
         self,

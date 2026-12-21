@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 import base64
 import json
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
 import httpx
+import jwt
 import pytest
 
-from app.integrations.backend_contracts import ProjectRole
+from app.database.config import Settings
+from app.integrations.backend_contracts import Developer4Settings, ProjectRole
 from app.routes.github import get_github_client, router as github_router
 from app.services.github_client import GitHubClient
+from app.services.token_crypto import TokenCrypto
 from tests.d4_fixtures import InMemoryWorkspaceStore, build_d4_test_app, make_test_settings
 
 
@@ -32,6 +37,11 @@ def _make_mock_app(handler):
     return store, owner, other, user_box, settings, client
 
 
+def _set_state_cookie(client: TestClient, name: str, value: str) -> None:
+    client.cookies.clear()
+    client.cookies.set(name, value, path="/github/callback")
+
+
 def _connect_owner_github(client: TestClient) -> None:
     res = client.get("/github/connect")
     assert res.status_code == 200
@@ -42,9 +52,15 @@ def _connect_owner_github(client: TestClient) -> None:
     assert cb.status_code == 302
 
 
-def test_github_oauth_connect_csrf_isolation_and_disconnect() -> None:
+def test_github_oauth_connect_csrf_isolation_and_disconnect(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token_exchange_calls = 0
+
     def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal token_exchange_calls
         if request.url.path == "/login/oauth/access_token":
+            token_exchange_calls += 1
             return httpx.Response(
                 200,
                 json={"access_token": "gho_secret_123", "token_type": "bearer", "scope": "read:user repo"},
@@ -54,32 +70,74 @@ def test_github_oauth_connect_csrf_isolation_and_disconnect() -> None:
             return httpx.Response(200, json={"id": 42, "login": "octo-dev4"})
         return httpx.Response(404)
 
-    store, owner, other, user_box, _settings, client = _make_mock_app(handler)
+    store, owner, other, user_box, settings, client = _make_mock_app(handler)
 
     # Open redirect rejected
     assert client.get("/github/connect?redirect_to=https://evil.example/steal").status_code == 400
 
-    # Initiate connect
-    conn_res = client.get("/github/connect")
+    # Relative safe redirect accepted; initiate connect as authenticated owner
+    conn_res = client.get("/github/connect?redirect_to=/workspace")
     assert conn_res.status_code == 200
-    state = conn_res.json()["authorization_url"].split("state=")[1].split("&")[0]
+    state = parse_qs(urlparse(conn_res.json()["authorization_url"]).query)["state"][0]
+    saved_cookie = conn_res.cookies.get(settings.github_oauth_state_cookie_name)
+    assert saved_cookie is not None
 
-    # Tampered state rejected
-    assert client.get("/github/callback?code=abc&state=wrong-state", follow_redirects=False).status_code == 400
+    # Invalid JWT signature on cookie rejected and cookie cleared
+    tampered_sig = f"{saved_cookie[:-4]}XXXX"
+    _set_state_cookie(client, settings.github_oauth_state_cookie_name, tampered_sig)
+    bad_sig_res = client.get(f"/github/callback?code=abc&state={state}", follow_redirects=False)
+    assert bad_sig_res.status_code == 400
+    assert "Max-Age=0" in bad_sig_res.headers.get("set-cookie", "")
+    assert token_exchange_calls == 0
 
-    # Cross-user state hijack blocked (403)
+    # Tampered state rejected and cookie cleared (cross-user CSRF defense)
+    _set_state_cookie(client, settings.github_oauth_state_cookie_name, saved_cookie)
+    mismatch_res = client.get("/github/callback?code=abc&state=wrong-state", follow_redirects=False)
+    assert mismatch_res.status_code == 400
+    assert "Max-Age=0" in mismatch_res.headers.get("set-cookie", "")
+    assert token_exchange_calls == 0
+
+    # Fresh connect for owner; cross-user attacker state rejected against owner's cookie
+    client.cookies.clear()
+    owner_conn = client.get("/github/connect?redirect_to=/workspace")
+    owner_state = parse_qs(urlparse(owner_conn.json()["authorization_url"]).query)["state"][0]
+    owner_cookie = owner_conn.cookies.get(settings.github_oauth_state_cookie_name)
+    assert owner_cookie is not None
+
     user_box["user"] = other
-    assert (
-        client.get(f"/github/callback?code=abc&state={state}", follow_redirects=False).status_code
-        == 403
-    )
+    other_conn = client.get("/github/connect")
+    other_state = parse_qs(urlparse(other_conn.json()["authorization_url"]).query)["state"][0]
 
-    # Valid owner callback
-    user_box["user"] = owner
-    cb = client.get(f"/github/callback?code=valid-code&state={state}", follow_redirects=False)
+    # Victim browser has owner_cookie, attacker tricks victim into visiting callback with other_state
+    _set_state_cookie(client, settings.github_oauth_state_cookie_name, owner_cookie)
+    csrf_res = client.get(f"/github/callback?code=abc&state={other_state}", follow_redirects=False)
+    assert csrf_res.status_code == 400
+    assert "Max-Age=0" in csrf_res.headers.get("set-cookie", "")
+
+    # Valid owner callback succeeds WITHOUT Bearer authentication (top-level browser redirect)
+    _set_state_cookie(client, settings.github_oauth_state_cookie_name, owner_cookie)
+    user_box["user"] = None
+    cb = client.get(f"/github/callback?code=valid-code&state={owner_state}", follow_redirects=False)
     assert cb.status_code == 302
+    assert cb.headers["location"] == "http://localhost:5173/workspace"
+    assert "Max-Age=0" in cb.headers.get("set-cookie", "")
+    assert "gho_secret_123" not in cb.headers["location"]
+    assert token_exchange_calls == 1
 
-    # Status never leaks access token
+    # Replayed OAuth transaction rejected even if cookie is re-submitted manually
+    _set_state_cookie(client, settings.github_oauth_state_cookie_name, owner_cookie)
+    replay_res = client.get(
+        f"/github/callback?code=valid-code&state={owner_state}",
+        follow_redirects=False,
+    )
+    assert replay_res.status_code == 400
+    assert "consumed" in replay_res.json()["detail"].lower()
+    assert "Max-Age=0" in replay_res.headers.get("set-cookie", "")
+    assert token_exchange_calls == 1
+    client.cookies.clear()
+
+    # Re-authenticated status never leaks access token
+    user_box["user"] = owner
     status_res = client.get("/github/connection")
     assert status_res.status_code == 200
     body = status_res.json()
@@ -88,11 +146,367 @@ def test_github_oauth_connect_csrf_isolation_and_disconnect() -> None:
     assert "gho_secret_123" not in json.dumps(body)
     assert store.get_github_connection(owner.id).access_token_encrypted != "gho_secret_123"
 
+    # Logs must never contain sensitive secrets or tokens
+    assert "gho_secret_123" not in caplog.text
+    assert settings.github_client_secret not in caplog.text
+    assert "valid-code" not in caplog.text
+
     # Disconnect
     del_res = client.delete("/github/connection")
     assert del_res.status_code == 200
     assert del_res.json()["disconnected"] is True
     assert client.get("/github/connection").json()["connected"] is False
+
+
+def test_github_oauth_url_default_callback_and_settings_bridge() -> None:
+    app_settings = Settings(
+        _env_file=None,
+        postgres_password="local_dev_password",
+        github_client_id="gh-app-client-id",
+        github_client_secret="gh-app-client-secret",
+        github_token_encryption_key=TokenCrypto.generate_key(),
+        jwt_secret_key="a-very-strong-jwt-secret-key-at-least-32-chars",
+        cookie_samesite="strict",
+    )
+    assert app_settings.github_redirect_uri == "http://localhost:8000/github/callback"
+    assert app_settings.github_oauth_scopes == "read:user repo"
+
+    d4_settings = Developer4Settings.from_app_settings(app_settings)
+    assert d4_settings.github_redirect_uri == "http://localhost:8000/github/callback"
+    assert d4_settings.github_client_id == "gh-app-client-id"
+
+    with pytest.raises(ValueError, match="fragment"):
+        Settings(
+            _env_file=None,
+            postgres_password="local_dev_password",
+            github_client_id="id",
+            github_client_secret="sec",
+            github_redirect_uri="http://localhost:8000/github/callback#frag",
+        ).require_github_oauth_config()
+
+    captured_exchange_body: dict[str, list[str]] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/oauth/access_token":
+            captured_exchange_body.update(parse_qs(request.content.decode("utf-8")))
+            return httpx.Response(
+                200,
+                json={"access_token": "gho_pkce_verified", "token_type": "bearer", "scope": "read:user,repo"},
+            )
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"id": 9001, "login": "pkce-user"})
+        return httpx.Response(404)
+
+    store = InMemoryWorkspaceStore(rbac_active=True)
+    owner = store.seed_user(name="Owner", email="owner@example.com")
+    user_box = {"user": owner}
+    app = build_d4_test_app(store, user_box, d4_settings, github_router)
+    app.dependency_overrides[get_github_client] = lambda: GitHubClient(
+        d4_settings, transport=httpx.MockTransport(handler)
+    )
+    client = TestClient(app)
+
+    # Unauthenticated access rejected on connect, status, and disconnect
+    user_box["user"] = None
+    assert client.get("/github/connect").status_code == 401
+    assert client.get("/github/connection").status_code == 401
+    assert client.delete("/github/connection").status_code == 401
+
+    user_box["user"] = owner
+    assert client.get("/github/connection").json()["connected"] is False
+
+    conn_res = client.get("/github/connect")
+    assert conn_res.status_code == 200
+    auth_url = conn_res.json()["authorization_url"]
+    parsed = urlparse(auth_url)
+    assert f"{parsed.scheme}://{parsed.netloc}{parsed.path}" == "https://github.com/login/oauth/authorize"
+    query = parse_qs(parsed.query)
+    assert query["client_id"] == ["gh-app-client-id"]
+    assert query["redirect_uri"] == ["http://localhost:8000/github/callback"]
+    assert query["scope"] == ["read:user repo"]
+    assert query["code_challenge_method"] == ["S256"]
+    assert len(query["code_challenge"][0]) >= 43
+    assert len(query["state"][0]) >= 32
+
+    # PKCE verifier must never be exposed to frontend JSON or state cookie JWT
+    raw_cookie = client.cookies.get(d4_settings.github_oauth_state_cookie_name)
+    assert raw_cookie is not None
+    cookie_claims = jwt.decode(
+        raw_cookie,
+        d4_settings.require_jwt_secret(),
+        algorithms=[d4_settings.jwt_algorithm],
+    )
+    assert "code_verifier" not in cookie_claims
+    assert "code_verifier" not in conn_res.text
+
+    tx = store.get_github_oauth_transaction(cookie_claims["jti"])
+    assert tx is not None
+    assert "[REDACTED]" in repr(tx)
+    assert tx.code_verifier not in repr(tx)
+
+    set_cookie = conn_res.headers.get("set-cookie", "")
+    assert "github_oauth_state=" in set_cookie
+    assert "HttpOnly" in set_cookie
+    assert "Path=/github/callback" in set_cookie
+    # Top-level GET callback must keep SameSite=Lax even if cookie_samesite='strict'
+    assert "samesite=lax" in set_cookie.lower()
+
+    # Complete callback without Bearer token
+    state = query["state"][0]
+    user_box["user"] = None
+    cb = client.get(f"/github/callback?code=gh-code-123&state={state}", follow_redirects=False)
+    assert cb.status_code == 302
+    assert cb.headers["location"] == "http://localhost:5173/dashboard"
+    assert "Max-Age=0" in cb.headers.get("set-cookie", "")
+    assert captured_exchange_body["client_id"] == ["gh-app-client-id"]
+    assert captured_exchange_body["client_secret"] == ["gh-app-client-secret"]
+    assert captured_exchange_body["code"] == ["gh-code-123"]
+    assert captured_exchange_body["redirect_uri"] == ["http://localhost:8000/github/callback"]
+    assert captured_exchange_body["code_verifier"] == [tx.code_verifier]
+
+    # Idempotent disconnect + subsequent repo access rejected
+    user_box["user"] = owner
+    assert client.delete("/github/connection").json() == {"disconnected": True}
+    assert client.delete("/github/connection").json() == {"disconnected": False}
+    assert client.get("/github/repositories").status_code == 401
+
+
+def test_github_oauth_invalid_pkce_verifier_rejected_before_token_exchange() -> None:
+    github_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal github_calls
+        github_calls += 1
+        return httpx.Response(500)
+
+    store, owner, _other, _user_box, settings, client = _make_mock_app(handler)
+    conn_res = client.get("/github/connect")
+    assert conn_res.status_code == 200
+    state = parse_qs(urlparse(conn_res.json()["authorization_url"]).query)["state"][0]
+    raw_cookie = client.cookies.get(settings.github_oauth_state_cookie_name)
+    assert raw_cookie is not None
+    claims = jwt.decode(
+        raw_cookie,
+        settings.require_jwt_secret(),
+        algorithms=[settings.jwt_algorithm],
+    )
+    tx = store.get_github_oauth_transaction(claims["jti"])
+    assert tx is not None
+
+    # Corrupt stored PKCE verifier -> rejected cleanly with cookie cleanup and zero GitHub calls
+    tx.code_verifier = "tampered-short-verifier"
+    res = client.get(f"/github/callback?code=c1&state={state}", follow_redirects=False)
+    assert res.status_code == 400
+    assert "pkce" in res.json()["detail"].lower()
+    assert "Max-Age=0" in res.headers.get("set-cookie", "")
+    assert github_calls == 0
+
+    # Also reject well-formed verifier that mismatches code_challenge
+    conn_res2 = client.get("/github/connect")
+    state2 = parse_qs(urlparse(conn_res2.json()["authorization_url"]).query)["state"][0]
+    raw_cookie2 = client.cookies.get(settings.github_oauth_state_cookie_name)
+    assert raw_cookie2 is not None
+    claims2 = jwt.decode(
+        raw_cookie2,
+        settings.require_jwt_secret(),
+        algorithms=[settings.jwt_algorithm],
+    )
+    tx2 = store.get_github_oauth_transaction(claims2["jti"])
+    assert tx2 is not None
+    tx2.code_verifier = "A" * 64
+    res2 = client.get(f"/github/callback?code=c2&state={state2}", follow_redirects=False)
+    assert res2.status_code == 400
+    assert "pkce" in res2.json()["detail"].lower()
+    assert "Max-Age=0" in res2.headers.get("set-cookie", "")
+    assert github_calls == 0
+
+
+def test_github_oauth_missing_config_expired_state_failures_and_redaction() -> None:
+    github_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal github_calls
+        github_calls += 1
+        if request.url.path == "/login/oauth/access_token":
+            return httpx.Response(
+                200,
+                json={
+                    "error": "bad_verification_code",
+                    "error_description": "The code passed is incorrect or expired.",
+                },
+            )
+        return httpx.Response(502, json={"message": "upstream failure"})
+
+    # 1. Missing OAuth credentials / encryption key / JWT secret -> 503 without calling GitHub
+    for bad_overrides in (
+        {"github_client_id": None},
+        {"github_client_secret": None},
+        {"github_token_encryption_key": None},
+        {"github_token_encryption_key": "invalid-fernet-key"},
+        {"jwt_secret_key": "too-short"},
+    ):
+        store = InMemoryWorkspaceStore(rbac_active=True)
+        owner = store.seed_user(name="Owner", email="owner@example.com")
+        bad_settings = make_test_settings(**bad_overrides)
+        bad_app = build_d4_test_app(store, {"user": owner}, bad_settings, github_router)
+        bad_app.dependency_overrides[get_github_client] = lambda s=bad_settings: GitHubClient(
+            s, transport=httpx.MockTransport(handler)
+        )
+        bad_client = TestClient(bad_app)
+        res = bad_client.get("/github/connect")
+        assert res.status_code == 503
+        assert "test-gh-client-secret" not in res.text
+        assert github_calls == 0
+
+    # 2. Expired / missing / declined / failed callback clears state cookie cleanly
+    store = InMemoryWorkspaceStore(rbac_active=True)
+    owner = store.seed_user(name="Owner", email="owner@example.com")
+    other = store.seed_user(name="Other", email="other@example.com")
+    user_box = {"user": owner}
+    settings = make_test_settings()
+    app = build_d4_test_app(store, user_box, settings, github_router)
+    app.dependency_overrides[get_github_client] = lambda: GitHubClient(
+        settings, transport=httpx.MockTransport(handler)
+    )
+    client = TestClient(app)
+
+    # Missing state cookie
+    missing_cookie_res = client.get("/github/callback?code=c1&state=s1", follow_redirects=False)
+    assert missing_cookie_res.status_code == 400
+    assert "Max-Age=0" in missing_cookie_res.headers.get("set-cookie", "")
+
+    # Declined authorization on GitHub (?error=access_denied) clears cookie and invalidates tx
+    conn_res = client.get("/github/connect")
+    assert conn_res.status_code == 200
+    declined_state = parse_qs(urlparse(conn_res.json()["authorization_url"]).query)["state"][0]
+    declined_cookie = conn_res.cookies.get(settings.github_oauth_state_cookie_name)
+    assert declined_cookie is not None
+    denied_res = client.get("/github/callback?error=access_denied", follow_redirects=False)
+    assert denied_res.status_code == 400
+    assert "Max-Age=0" in denied_res.headers.get("set-cookie", "")
+    assert github_calls == 0
+
+    # Declined transaction cannot be replayed afterward
+    _set_state_cookie(client, settings.github_oauth_state_cookie_name, declined_cookie)
+    replay_declined = client.get(
+        f"/github/callback?code=c1&state={declined_state}",
+        follow_redirects=False,
+    )
+    assert replay_declined.status_code == 400
+    assert "consumed" in replay_declined.json()["detail"].lower()
+    assert github_calls == 0
+    client.cookies.clear()
+
+    # Expired state JWT rejected (400) and cookie cleared
+    expired_jwt = jwt.encode(
+        {
+            "sub": str(owner.id),
+            "jti": "expired-jti",
+            "state": "expected-state",
+            "code_challenge": "challenge-value",
+            "redirect_to": "http://localhost:5173/dashboard",
+            "type": "github_oauth_state",
+            "iat": datetime.now(UTC) - timedelta(minutes=20),
+            "exp": datetime.now(UTC) - timedelta(minutes=5),
+        },
+        settings.require_jwt_secret(),
+        algorithm=settings.jwt_algorithm,
+    )
+    client.cookies.set(
+        settings.github_oauth_state_cookie_name,
+        expired_jwt,
+        path="/github/callback",
+    )
+    expired_res = client.get(
+        "/github/callback?code=c1&state=expected-state",
+        follow_redirects=False,
+    )
+    assert expired_res.status_code == 400
+    assert "expired" in expired_res.json()["detail"].lower()
+    assert "Max-Age=0" in expired_res.headers.get("set-cookie", "")
+    client.cookies.clear()
+
+    # Failed GitHub code exchange -> 401 without exposing client_secret or code
+    conn_res2 = client.get("/github/connect")
+    state2 = parse_qs(urlparse(conn_res2.json()["authorization_url"]).query)["state"][0]
+    bad_code_res = client.get(
+        f"/github/callback?code=bad-code-secret&state={state2}",
+        follow_redirects=False,
+    )
+    assert bad_code_res.status_code == 401
+    assert "Max-Age=0" in bad_code_res.headers.get("set-cookie", "")
+    assert settings.github_client_secret not in bad_code_res.text
+    assert "bad-code-secret" not in bad_code_res.text
+
+    # Corrupted / wrong-key stored token returns 401 without leaking ciphertext
+    store.upsert_github_connection(
+        user_id=owner.id,
+        github_user_id=555,
+        github_login="broken-key-user",
+        access_token_encrypted="gAAAAABcorruptedciphertextpayload",
+        scopes=["read:user"],
+    )
+    decrypt_fail_res = client.get("/github/repositories")
+    assert decrypt_fail_res.status_code == 401
+    assert "corruptedciphertextpayload" not in decrypt_fail_res.text
+
+    # Duplicate github_user_id across distinct CodeSpace users returns 409 Conflict & clears cookie
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "gho_other", "scope": "read:user"})
+        if request.url.path == "/user":
+            return httpx.Response(200, json={"id": 555, "login": "broken-key-user"})
+        return httpx.Response(404)
+
+    app.dependency_overrides[get_github_client] = lambda: GitHubClient(
+        settings, transport=httpx.MockTransport(ok_handler)
+    )
+    user_box["user"] = other
+    other_conn = client.get("/github/connect")
+    other_state = parse_qs(urlparse(other_conn.json()["authorization_url"]).query)["state"][0]
+    conflict_res = client.get(
+        f"/github/callback?code=c2&state={other_state}",
+        follow_redirects=False,
+    )
+    assert conflict_res.status_code == 409
+    assert "Max-Age=0" in conflict_res.headers.get("set-cookie", "")
+    assert "gho_other" not in conflict_res.text
+
+    # Upstream network error on token exchange returns 502 and clears state cookie
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("timed out", request=request)
+
+    app.dependency_overrides[get_github_client] = lambda: GitHubClient(
+        settings, transport=httpx.MockTransport(timeout_handler)
+    )
+    timeout_conn = client.get("/github/connect")
+    timeout_state = parse_qs(urlparse(timeout_conn.json()["authorization_url"]).query)["state"][0]
+    timeout_res = client.get(
+        f"/github/callback?code=secret-auth-code&state={timeout_state}",
+        follow_redirects=False,
+    )
+    assert timeout_res.status_code == 502
+    assert "Max-Age=0" in timeout_res.headers.get("set-cookie", "")
+    assert "secret-auth-code" not in timeout_res.text
+    assert settings.github_client_secret not in timeout_res.text
+
+
+def test_env_example_contains_placeholder_github_oauth_variables() -> None:
+    from pathlib import Path
+
+    env_example = (Path(__file__).resolve().parents[1] / ".env.example").read_text(encoding="utf-8")
+    for key in (
+        "GITHUB_CLIENT_ID=",
+        "GITHUB_CLIENT_SECRET=",
+        "GITHUB_REDIRECT_URI=http://localhost:8000/github/callback",
+        "GITHUB_OAUTH_SCOPES=read:user repo",
+        "GITHUB_TOKEN_ENCRYPTION_KEY=",
+        "JWT_SECRET_KEY=",
+        "FRONTEND_URL=http://localhost:5173",
+    ):
+        assert key in env_example
+    for forbidden_prefix in ("ghp_", "gho_", "github_pat_", "gAAAA"):
+        assert forbidden_prefix not in env_example
 
 
 def test_github_discovery_pagination_rate_limit_and_retries() -> None:
@@ -364,3 +778,376 @@ def test_github_push_and_pull_sync_and_conflict_handling() -> None:
     assert pull_repeat.status_code == 200
     assert pull_repeat.json()["added_files"] == 0
     assert pull_repeat.json()["updated_files"] == 0
+
+
+def test_github_branch_creation_and_error_cases(caplog: pytest.LogCaptureFixture) -> None:
+    sha_main = "a" * 40
+    sha_dev = "b" * 40
+    sha_commit = "c" * 40
+    sha_missing = "d" * 40
+
+    branches: dict[str, dict[str, Any]] = {
+        "main": {"sha": sha_main, "protected": True},
+        "develop": {"sha": sha_dev, "protected": False},
+    }
+    repo_permissions: dict[str, bool] = {"admin": False, "maintain": False, "push": True, "pull": True}
+    created_refs: list[dict[str, str]] = []
+    upstream_mode: dict[str, str | None] = {"force": None}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if upstream_mode["force"] == "timeout":
+            raise httpx.ConnectTimeout("timed out", request=request)
+        if upstream_mode["force"] == "rate_limit":
+            return httpx.Response(429, headers={"Retry-After": "45"}, json={"message": "rate limit"})
+        if upstream_mode["force"] == "forbidden":
+            return httpx.Response(403, json={"message": "Resource not accessible by integration"})
+
+        path = request.url.path
+        if path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "gho_branch_tok", "scope": "read:user repo"})
+        if path == "/user":
+            return httpx.Response(200, json={"id": 101, "login": "branch-dev"})
+        if path == "/repos/octo/demo" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 401,
+                    "name": "demo",
+                    "full_name": "octo/demo",
+                    "owner": {"login": "octo"},
+                    "private": True,
+                    "default_branch": "main",
+                    "html_url": "https://github.com/octo/demo",
+                    "permissions": dict(repo_permissions),
+                },
+            )
+        if path == "/repos/octo/readonly" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 402,
+                    "name": "readonly",
+                    "full_name": "octo/readonly",
+                    "owner": {"login": "octo"},
+                    "private": False,
+                    "default_branch": "main",
+                    "html_url": "https://github.com/octo/readonly",
+                    "permissions": {"admin": False, "push": False, "pull": True},
+                },
+            )
+        if path.startswith("/repos/octo/demo/branches/") and request.method == "GET":
+            branch_name = path.split("/repos/octo/demo/branches/", 1)[1]
+            info = branches.get(branch_name)
+            if info is None:
+                return httpx.Response(404, json={"message": "Branch not found"})
+            return httpx.Response(
+                200,
+                json={"name": branch_name, "commit": {"sha": info["sha"]}, "protected": info["protected"]},
+            )
+        if path == f"/repos/octo/demo/commits/{sha_commit}" and request.method == "GET":
+            return httpx.Response(200, json={"sha": sha_commit})
+        if path == f"/repos/octo/demo/commits/{sha_missing}" and request.method == "GET":
+            return httpx.Response(422, json={"message": f"No commit found for SHA: {sha_missing}"})
+        if path == "/repos/octo/demo/git/refs" and request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            created_refs.append(body)
+            ref = body["ref"]
+            branch_name = ref.removeprefix("refs/heads/")
+            if branch_name in branches:
+                return httpx.Response(422, json={"message": "Reference already exists"})
+            branches[branch_name] = {"sha": body["sha"], "protected": False}
+            return httpx.Response(201, json={"ref": ref, "object": {"sha": body["sha"], "type": "commit"}})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    store, owner, other, user_box, settings, client = _make_mock_app(handler)
+
+    # Unauthenticated CodeSpace user -> 401
+    user_box["user"] = None
+    assert (
+        client.post("/github/repositories/octo/demo/branches", json={"branch": "feature/unauth"}).status_code
+        == 401
+    )
+
+    # Authenticated user without GitHub connection -> 401
+    user_box["user"] = owner
+    assert (
+        client.post("/github/repositories/octo/demo/branches", json={"branch": "feature/no-conn"}).status_code
+        == 401
+    )
+
+    # Connect owner's GitHub
+    _connect_owner_github(client)
+
+    # Other CodeSpace user cannot use owner's GitHub connection -> 401
+    user_box["user"] = other
+    assert (
+        client.post("/github/repositories/octo/demo/branches", json={"branch": "feature/stolen"}).status_code
+        == 401
+    )
+    user_box["user"] = owner
+
+    # Invalid branch names and conflicting source parameters -> 422
+    for invalid_payload in (
+        {"branch": ""},
+        {"branch": "   "},
+        {"branch": "feature with space"},
+        {"branch": "feature/../bad"},
+        {"branch": "refs/heads/already-prefixed"},
+        {"branch": "feature.lock"},
+        {"branch": "-leading-dash"},
+        {"branch": "feature//double"},
+        {"branch": "HEAD"},
+        {"branch": "valid-branch", "source_branch": "main", "source_sha": sha_commit},
+        {"branch": "valid-branch", "source_sha": "not-a-hex-sha"},
+    ):
+        res = client.post("/github/repositories/octo/demo/branches", json=invalid_payload)
+        assert res.status_code == 422
+
+    # 1. Create branch from explicit source_branch
+    res_from_branch = client.post(
+        "/github/repositories/octo/demo/branches",
+        json={"branch": "feature/from-develop", "source_branch": "develop"},
+    )
+    assert res_from_branch.status_code == 201
+    assert res_from_branch.json() == {
+        "name": "feature/from-develop",
+        "ref": "refs/heads/feature/from-develop",
+        "commit_sha": sha_dev,
+        "protected": False,
+    }
+    assert created_refs[-1] == {"ref": "refs/heads/feature/from-develop", "sha": sha_dev}
+
+    # 2. Create branch defaulting to repository default_branch when source omitted
+    res_default = client.post(
+        "/github/repositories/octo/demo/branches",
+        json={"branch": "feature/from-default"},
+    )
+    assert res_default.status_code == 201
+    assert res_default.json()["commit_sha"] == sha_main
+
+    # 3. Create branch from valid source_sha
+    res_from_sha = client.post(
+        "/github/repositories/octo/demo/branches",
+        json={"branch": "feature/from-sha", "source_sha": sha_commit.upper()},
+    )
+    assert res_from_sha.status_code == 201
+    assert res_from_sha.json()["commit_sha"] == sha_commit
+
+    # 4. Duplicate branch fails with 409 Conflict without overwriting existing SHA
+    dup_res = client.post(
+        "/github/repositories/octo/demo/branches",
+        json={"branch": "feature/from-develop", "source_sha": sha_commit},
+    )
+    assert dup_res.status_code == 409
+    assert branches["feature/from-develop"]["sha"] == sha_dev
+
+    # 5. Missing source branch -> 404
+    missing_src_branch = client.post(
+        "/github/repositories/octo/demo/branches",
+        json={"branch": "feature/new", "source_branch": "nonexistent"},
+    )
+    assert missing_src_branch.status_code == 404
+
+    # 6. Missing source commit SHA -> 404
+    missing_sha = client.post(
+        "/github/repositories/octo/demo/branches",
+        json={"branch": "feature/new", "source_sha": sha_missing},
+    )
+    assert missing_sha.status_code == 404
+
+    # 7. Insufficient GitHub permissions (repo permissions push=False and upstream 403) -> 403
+    readonly_res = client.post(
+        "/github/repositories/octo/readonly/branches",
+        json={"branch": "feature/nope"},
+    )
+    assert readonly_res.status_code == 403
+
+    upstream_mode["force"] = "forbidden"
+    forbidden_res = client.post(
+        "/github/repositories/octo/demo/branches",
+        json={"branch": "feature/forbidden"},
+    )
+    assert forbidden_res.status_code == 403
+
+    # 8. GitHub rate limit -> 429 with Retry-After
+    upstream_mode["force"] = "rate_limit"
+    rl_res = client.post(
+        "/github/repositories/octo/demo/branches",
+        json={"branch": "feature/ratelimit"},
+    )
+    assert rl_res.status_code == 429
+    assert rl_res.headers["retry-after"] == "45"
+
+    # 9. GitHub API timeout -> 502
+    upstream_mode["force"] = "timeout"
+    timeout_res = client.post(
+        "/github/repositories/octo/demo/branches",
+        json={"branch": "feature/timeout"},
+    )
+    assert timeout_res.status_code == 502
+    upstream_mode["force"] = None
+
+    assert "gho_branch_tok" not in caplog.text
+    assert settings.github_client_secret not in caplog.text
+
+
+def test_github_branch_deletion_and_security_cases(caplog: pytest.LogCaptureFixture) -> None:
+    branches: dict[str, dict[str, Any]] = {
+        "main": {"sha": "1" * 40, "protected": True},
+        "release/protected": {"sha": "2" * 40, "protected": True},
+        "topic-a": {"sha": "3" * 40, "protected": False},
+        "feature/slash-branch": {"sha": "4" * 40, "protected": False},
+        "feature/encoded-branch": {"sha": "5" * 40, "protected": False},
+        "upstream-protected": {"sha": "6" * 40, "protected": False},
+    }
+    delete_calls: list[str] = []
+    upstream_mode: dict[str, str | None] = {"force": None}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if upstream_mode["force"] == "timeout":
+            raise httpx.ConnectTimeout("timed out", request=request)
+        if upstream_mode["force"] == "rate_limit":
+            return httpx.Response(429, headers={"Retry-After": "30"}, json={"message": "rate limit"})
+
+        path = request.url.path
+        if path == "/login/oauth/access_token":
+            return httpx.Response(200, json={"access_token": "gho_del_tok", "scope": "read:user repo"})
+        if path == "/user":
+            return httpx.Response(200, json={"id": 202, "login": "del-dev"})
+        if path == "/repos/octo/demo" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 501,
+                    "name": "demo",
+                    "full_name": "octo/demo",
+                    "owner": {"login": "octo"},
+                    "private": True,
+                    "default_branch": "main",
+                    "html_url": "https://github.com/octo/demo",
+                    "permissions": {"admin": False, "push": True, "pull": True},
+                },
+            )
+        if path == "/repos/octo/readonly" and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 502,
+                    "name": "readonly",
+                    "full_name": "octo/readonly",
+                    "owner": {"login": "octo"},
+                    "private": False,
+                    "default_branch": "main",
+                    "html_url": "https://github.com/octo/readonly",
+                    "permissions": {"admin": False, "push": False, "pull": True},
+                },
+            )
+        if path.startswith("/repos/octo/demo/branches/") and request.method == "GET":
+            branch_name = path.split("/repos/octo/demo/branches/", 1)[1]
+            info = branches.get(branch_name)
+            if info is None:
+                return httpx.Response(404, json={"message": "Branch not found"})
+            return httpx.Response(
+                200,
+                json={"name": branch_name, "commit": {"sha": info["sha"]}, "protected": info["protected"]},
+            )
+        if path.startswith("/repos/octo/demo/git/refs/heads/") and request.method == "DELETE":
+            branch_name = path.split("/repos/octo/demo/git/refs/heads/", 1)[1]
+            delete_calls.append(branch_name)
+            if branch_name == "upstream-protected":
+                return httpx.Response(403, json={"message": "Cannot delete protected branch"})
+            if branch_name not in branches:
+                return httpx.Response(422, json={"message": "Reference does not exist"})
+            branches.pop(branch_name)
+            return httpx.Response(204)
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    store, owner, other, user_box, settings, client = _make_mock_app(handler)
+
+    # Unauthenticated CodeSpace user -> 401
+    user_box["user"] = None
+    assert client.delete("/github/repositories/octo/demo/branches/topic-a").status_code == 401
+
+    # Missing GitHub connection -> 401
+    user_box["user"] = owner
+    assert client.delete("/github/repositories/octo/demo/branches/topic-a").status_code == 401
+
+    _connect_owner_github(client)
+
+    # Other CodeSpace user cannot delete using owner's GitHub connection -> 401
+    user_box["user"] = other
+    assert client.delete("/github/repositories/octo/demo/branches/topic-a").status_code == 401
+    user_box["user"] = owner
+
+    # Invalid branch names -> 422
+    for invalid_branch in (
+        "refs/heads/topic-a",
+        "foo..bar",
+        "feature%2F..%2Fescape",
+        "topic-a.lock",
+        "feature with space",
+        "-bad",
+    ):
+        assert (
+            client.delete(f"/github/repositories/octo/demo/branches/{invalid_branch}").status_code
+            == 422
+        )
+
+    # Default branch deletion prohibited -> 403 (never reaches GitHub DELETE)
+    default_del = client.delete("/github/repositories/octo/demo/branches/main")
+    assert default_del.status_code == 403
+    assert "default branch" in default_del.json()["detail"].lower()
+    assert "main" in branches
+    assert delete_calls == []
+
+    # Protected branch blocked (pre-check protected=True and upstream 403) -> 403
+    prot_del = client.delete("/github/repositories/octo/demo/branches/release/protected")
+    assert prot_del.status_code == 403
+    assert "protected" in prot_del.json()["detail"].lower()
+    assert "release/protected" in branches
+    assert delete_calls == []
+
+    upstream_prot_del = client.delete("/github/repositories/octo/demo/branches/upstream-protected")
+    assert upstream_prot_del.status_code == 403
+    assert "upstream-protected" in branches
+
+    # Insufficient GitHub repo permissions -> 403
+    assert client.delete("/github/repositories/octo/readonly/branches/topic-a").status_code == 403
+
+    # Missing branch -> 404
+    assert client.delete("/github/repositories/octo/demo/branches/does-not-exist").status_code == 404
+
+    # Delete simple non-default branch
+    del_ok = client.delete("/github/repositories/octo/demo/branches/topic-a")
+    assert del_ok.status_code == 200
+    assert del_ok.json() == {
+        "deleted": True,
+        "branch": "topic-a",
+        "repository_full_name": "octo/demo",
+    }
+    assert "topic-a" not in branches
+
+    # Delete branch containing slashes (raw slash path and URL-encoded %2F)
+    del_slash = client.delete("/github/repositories/octo/demo/branches/feature/slash-branch")
+    assert del_slash.status_code == 200
+    assert del_slash.json()["branch"] == "feature/slash-branch"
+    assert "feature/slash-branch" not in branches
+
+    del_encoded = client.delete("/github/repositories/octo/demo/branches/feature%2Fencoded-branch")
+    assert del_encoded.status_code == 200
+    assert del_encoded.json()["branch"] == "feature/encoded-branch"
+    assert "feature/encoded-branch" not in branches
+
+    # Rate limit -> 429 and timeout -> 502
+    upstream_mode["force"] = "rate_limit"
+    rl_del = client.delete("/github/repositories/octo/demo/branches/any-branch")
+    assert rl_del.status_code == 429
+    assert rl_del.headers["retry-after"] == "30"
+
+    upstream_mode["force"] = "timeout"
+    timeout_del = client.delete("/github/repositories/octo/demo/branches/any-branch")
+    assert timeout_del.status_code == 502
+    upstream_mode["force"] = None
+
+    assert "gho_del_tok" not in caplog.text
+    assert settings.github_client_secret not in caplog.text

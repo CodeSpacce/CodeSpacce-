@@ -18,6 +18,7 @@ from app.integrations.backend_contracts import (
     FileDTO,
     FolderDTO,
     GitHubConnectionDTO,
+    GitHubOAuthTransactionDTO,
     ProjectDTO,
     ProjectMemberDTO,
     ProjectRole,
@@ -47,6 +48,7 @@ class InMemoryWorkspaceStore:
         self.files: dict[int, FileDTO] = {}
         self.members: dict[tuple[int, int], ProjectMemberDTO] = {}
         self.share_links: dict[int, ShareLinkDTO] = {}
+        self.github_oauth_transactions: dict[str, GitHubOAuthTransactionDTO] = {}
         self.github_connections: dict[int, GitHubConnectionDTO] = {}
         self.repository_links: dict[int, RepositoryLinkDTO] = {}
 
@@ -65,6 +67,7 @@ class InMemoryWorkspaceStore:
                 self.files,
                 self.members,
                 self.share_links,
+                self.github_oauth_transactions,
                 self.github_connections,
                 self.repository_links,
             )
@@ -80,6 +83,7 @@ class InMemoryWorkspaceStore:
                 self.files,
                 self.members,
                 self.share_links,
+                self.github_oauth_transactions,
                 self.github_connections,
                 self.repository_links,
             ) = snapshot
@@ -356,6 +360,42 @@ class InMemoryWorkspaceStore:
         if link is not None:
             link.redeemed_at = redeemed_at
 
+    def create_github_oauth_transaction(
+        self,
+        *,
+        jti: str,
+        user_id: int,
+        state_hash: str,
+        code_verifier: str,
+        code_challenge: str,
+        redirect_uri: str,
+        redirect_to: str,
+        expires_at: datetime,
+    ) -> GitHubOAuthTransactionDTO:
+        tx = GitHubOAuthTransactionDTO(
+            jti=jti,
+            user_id=user_id,
+            state_hash=state_hash,
+            code_verifier=code_verifier,
+            code_challenge=code_challenge,
+            redirect_uri=redirect_uri,
+            redirect_to=redirect_to,
+            expires_at=expires_at,
+            created_at=datetime.now(UTC),
+        )
+        self.github_oauth_transactions[jti] = tx
+        return tx
+
+    def get_github_oauth_transaction(self, jti: str) -> GitHubOAuthTransactionDTO | None:
+        return self.github_oauth_transactions.get(jti)
+
+    def mark_github_oauth_transaction_consumed(self, jti: str, *, consumed_at: datetime) -> bool:
+        tx = self.github_oauth_transactions.get(jti)
+        if tx is None or tx.consumed_at is not None:
+            return False
+        tx.consumed_at = consumed_at
+        return True
+
     def get_github_connection(self, user_id: int) -> GitHubConnectionDTO | None:
         return self.github_connections.get(user_id)
 
@@ -370,6 +410,11 @@ class InMemoryWorkspaceStore:
         refresh_token_encrypted: str | None = None,
         token_expires_at: datetime | None = None,
     ) -> GitHubConnectionDTO:
+        for existing_uid, existing_conn in self.github_connections.items():
+            if existing_uid != user_id and existing_conn.github_user_id == github_user_id:
+                raise ResourceConflictError(
+                    "This GitHub account is already connected to another CodeSpace user."
+                )
         now = datetime.now(UTC)
         existing = self.github_connections.get(user_id)
         cid = existing.id if existing else self._next_id()
