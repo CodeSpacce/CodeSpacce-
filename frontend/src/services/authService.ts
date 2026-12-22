@@ -1,7 +1,15 @@
-import { apiRequest } from '../api/client';
+import { apiRequest, getApiBaseUrl, isApiConfigured } from '../api/client';
 import { API_ENDPOINTS } from '../api/endpoints';
-import type { ApiResponse } from '../types/api';
-import type { OtpVerificationResult, RegistrationFormData } from '../types/auth';
+import type {
+  AuthUser,
+  BackendLogoutResponse,
+  BackendRegisterResponse,
+  BackendResendOtpResponse,
+  BackendTokenResponse,
+  BackendUserResponse,
+  GoogleAuthIntent,
+  RegistrationFormData,
+} from '../types/auth';
 
 export interface LoginRequestPayload {
   email: string;
@@ -13,36 +21,154 @@ export interface VerifyOtpRequestPayload {
   code: string;
 }
 
+export function mapBackendUser(user: BackendUserResponse): AuthUser {
+  return {
+    id: user.id,
+    fullName: user.name,
+    email: user.email,
+    authProvider: user.auth_provider,
+    emailVerified: user.email_verified,
+    profileImage: user.profile_image ?? null,
+    createdAt: user.created_at,
+    updatedAt: user.updated_at,
+    source: 'backend',
+  };
+}
+
 /**
- * Service contract prepared for backend authentication integration.
- * Not wired to fake APIs; requires VITE_API_BASE_URL to be configured.
+ * Frontend authentication service wrapping FastAPI endpoints in backend/app/routes/auth.py.
+ * Never fabricates authentication tokens or fake email deliveries.
  */
 export const authService = {
-  login(payload: LoginRequestPayload) {
-    return apiRequest<ApiResponse<{ token?: string }>>(API_ENDPOINTS.auth.login, {
+  isBackendConfigured(): boolean {
+    return isApiConfigured();
+  },
+
+  /**
+   * Verified backend Google OAuth redirect URL (GET /auth/google/login?intent=...).
+   * Returns null when VITE_API_BASE_URL is not configured.
+   */
+  getGoogleLoginUrl(intent: GoogleAuthIntent = 'login'): string | null {
+    const baseUrl = getApiBaseUrl();
+    if (!baseUrl) return null;
+    return `${baseUrl}${API_ENDPOINTS.auth.googleLogin}?intent=${encodeURIComponent(intent)}`;
+  },
+
+  /**
+   * Verified backend endpoint: POST /auth/refresh (uses HttpOnly refresh cookie).
+   */
+  refreshSession(): Promise<BackendTokenResponse> {
+    return apiRequest<BackendTokenResponse>(API_ENDPOINTS.auth.refresh, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      credentials: 'include',
     });
   },
 
-  register(payload: RegistrationFormData) {
-    return apiRequest<ApiResponse<{ email: string }>>(API_ENDPOINTS.auth.register, {
-      method: 'POST',
-      body: JSON.stringify(payload),
+  /**
+   * Verified backend endpoint: GET /auth/me (requires Bearer JWT).
+   */
+  getCurrentUser(accessToken: string): Promise<BackendUserResponse> {
+    return apiRequest<BackendUserResponse>(API_ENDPOINTS.auth.me, {
+      method: 'GET',
+      credentials: 'include',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
     });
   },
 
-  verifyOtp(payload: VerifyOtpRequestPayload) {
-    return apiRequest<OtpVerificationResult>(API_ENDPOINTS.auth.verifyOtp, {
+  /**
+   * Verified backend endpoint: POST /auth/logout (revokes refresh session cookie).
+   */
+  logout(): Promise<BackendLogoutResponse> {
+    return apiRequest<BackendLogoutResponse>(API_ENDPOINTS.auth.logout, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      credentials: 'include',
     });
   },
 
-  resendOtp(email: string) {
-    return apiRequest<ApiResponse<{ sent: boolean }>>(API_ENDPOINTS.auth.resendOtp, {
+  /**
+   * Verified backend endpoint: POST /auth/login (email/password provider only).
+   */
+  login(payload: LoginRequestPayload): Promise<BackendTokenResponse> {
+    return apiRequest<BackendTokenResponse>(API_ENDPOINTS.auth.login, {
+      method: 'POST',
+      credentials: 'include',
+      body: JSON.stringify({
+        email: payload.email.trim(),
+        password: payload.password,
+      }),
+    });
+  },
+
+  /**
+   * Verified backend endpoint: POST /auth/register (creates unverified email account & sends OTP).
+   */
+  register(payload: RegistrationFormData): Promise<BackendRegisterResponse> {
+    return apiRequest<BackendRegisterResponse>(API_ENDPOINTS.auth.register, {
+      method: 'POST',
+      credentials: 'include',
+      body: JSON.stringify({
+        name: payload.fullName.trim(),
+        email: payload.email.trim(),
+        password: payload.password,
+      }),
+    });
+  },
+
+  /**
+   * Verified backend endpoint: POST /auth/verify-otp (marks account verified & sets refresh cookie).
+   */
+  verifyOtp(payload: VerifyOtpRequestPayload): Promise<BackendTokenResponse> {
+    return apiRequest<BackendTokenResponse>(API_ENDPOINTS.auth.verifyOtp, {
+      method: 'POST',
+      credentials: 'include',
+      body: JSON.stringify({
+        email: payload.email.trim(),
+        code: payload.code.trim(),
+      }),
+    });
+  },
+
+  /**
+   * Verified backend endpoint: POST /auth/resend-otp (resends 4-digit OTP subject to rate limit).
+   */
+  resendOtp(email: string): Promise<BackendResendOtpResponse> {
+    return apiRequest<BackendResendOtpResponse>(API_ENDPOINTS.auth.resendOtp, {
+      method: 'POST',
+      credentials: 'include',
+      body: JSON.stringify({ email: email.trim() }),
+    });
+  },
+
+  /**
+   * Verified backend endpoint: POST /auth/forgot-password.
+   */
+  forgotPassword(email: string) {
+    return apiRequest<{ message: string }>(API_ENDPOINTS.auth.forgotPassword, {
       method: 'POST',
       body: JSON.stringify({ email }),
     });
+  },
+
+  /**
+   * Verified backend endpoint: POST /auth/reset-password.
+   */
+  resetPassword(payload: { token: string; new_password: string }) {
+    return apiRequest<{ message: string }>(API_ENDPOINTS.auth.resetPassword, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  isPasswordResetSupported(): boolean {
+    return isApiConfigured();
+  },
+
+  /**
+   * Profile update backend API (PATCH /auth/me) is not defined in backend/app/routes/auth.py.
+   */
+  isProfileUpdateSupported(): boolean {
+    return false;
   },
 };

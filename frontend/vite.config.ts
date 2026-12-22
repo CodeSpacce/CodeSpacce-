@@ -1,9 +1,29 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+const require = createRequire(import.meta.url);
+const monacoEditorApiPath = require.resolve('monaco-editor/editor/editor.api');
+const monacoVsRoot = path.resolve(path.dirname(monacoEditorApiPath), '..');
+const repoRoot = path.resolve(monacoVsRoot, '../../../..');
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  server: {
+    fs: {
+      allow: [repoRoot],
+    },
+  },
+  optimizeDeps: {
+    exclude: ['monaco-editor'],
+  },
+  resolve: {
+    alias: {
+      '@monaco-codicon': path.join(monacoVsRoot, 'base/browser/ui/codicons/codicon'),
+    },
+  },
   build: {
     chunkSizeWarningLimit: 1800,
     rollupOptions: {

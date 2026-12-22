@@ -608,13 +608,17 @@ def _build_docker_command(
         "--tmpfs", tmpfs_spec,
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
-        "--user", f"{os.getuid()}:{os.getgid()}",
+    ]
+    if hasattr(os, "getuid") and hasattr(os, "getgid"):
+        docker_cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
+    docker_cmd.extend([
         "--mount", f"type=bind,src={workdir},dst=/workspace",
         "--workdir", "/workspace",
         *env_flags,
         image,
         *command,
-    ]
+    ])
+    return docker_cmd
 
 
 def _kill_container_best_effort(container_name, timeout=3.0):

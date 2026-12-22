@@ -1,68 +1,559 @@
-import { ArrowRight, Code2, LogIn, UserPlus } from 'lucide-react';
-import { Link, useLocation } from 'react-router-dom';
-import { CodeSpaceMark } from '../components/AuthShell';
+import {
+  ArrowRight,
+  Clock,
+  Code2,
+  FolderKanban,
+  FolderPlus,
+  LayoutGrid,
+  List,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Button, Card, EmptyState, Spinner, useToast } from '../components/ui';
+import { useAuth } from '../contexts/AuthContext';
+import CreateProjectModal from '../components/dashboard/CreateProjectModal';
+import DashboardHeader from '../components/dashboard/DashboardHeader';
+import {
+  DeleteProjectModal,
+  ProjectCard,
+  ProjectListRow,
+} from '../components/dashboard/ProjectViews';
+import RecentActivityPanel from '../components/dashboard/RecentActivityPanel';
+import LanguageIcon from '../components/workspace/LanguageIcon';
+import {
+  dashboardService,
+  formatRelativeTime,
+} from '../services/dashboardService';
 import type { RegisterLocationState } from '../types/auth';
+import type {
+  CreateProjectInput,
+  DashboardActivityItem,
+  DashboardNotification,
+  DashboardProject,
+  ProjectViewMode,
+} from '../types/dashboard';
+import { getLanguageById } from '../utils/languages';
 
 export default function Dashboard() {
-  const { state } = useLocation();
-  const routeState = state as RegisterLocationState | null;
-  const userDraft = routeState?.registration;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { notify } = useToast();
+  const { user, logout } = useAuth();
+
+  const state = location.state as RegisterLocationState | null;
+  const sessionUser =
+    state?.registration ??
+    (user
+      ? { fullName: user.fullName, email: user.email, github: user.github }
+      : undefined);
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [projects, setProjects] = useState<DashboardProject[]>([]);
+  const [activities, setActivities] = useState<DashboardActivityItem[]>([]);
+  const [notifications, setNotifications] = useState<DashboardNotification[]>([]);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [viewMode, setViewMode] = useState<ProjectViewMode>(() =>
+    dashboardService.loadViewMode()
+  );
+
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DashboardProject | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setIsLoading(true);
+    setLoadError(null);
+
+    dashboardService
+      .loadDashboardSnapshot()
+      .then((snapshot) => {
+        if (!active) return;
+        setProjects(snapshot.projects);
+        setActivities(snapshot.activities);
+        setNotifications(snapshot.notifications);
+      })
+      .catch((error) => {
+        if (!active) return;
+        setLoadError(
+          error instanceof Error ? error.message : 'Failed to load local dashboard workspace.'
+        );
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const recentProjects = useMemo(
+    () =>
+      [...projects]
+        .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt)
+        .slice(0, 3),
+    [projects]
+  );
+
+  const filteredProjects = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    const sorted = [...projects].sort((a, b) => b.updatedAt - a.updatedAt);
+    if (!query) return sorted;
+    return sorted.filter((project) => {
+      const langName = getLanguageById(project.languageId).name.toLowerCase();
+      return (
+        project.name.toLowerCase().includes(query) ||
+        langName.includes(query) ||
+        (project.description?.toLowerCase().includes(query) ?? false)
+      );
+    });
+  }, [projects, searchQuery]);
+
+  const activeLanguageCount = useMemo(
+    () => new Set(projects.map((project) => project.languageId)).size,
+    [projects]
+  );
+
+  const totalFilesCount = useMemo(
+    () => projects.reduce((sum, project) => sum + project.fileCount, 0),
+    [projects]
+  );
+
+  const handleChangeViewMode = (mode: ProjectViewMode) => {
+    setViewMode(mode);
+    dashboardService.saveViewMode(mode);
+  };
+
+  const handleCreateProject = async (input: CreateProjectInput) => {
+    setIsCreating(true);
+    try {
+      const { project, activity, notification } = await dashboardService.createProject(input);
+      setProjects((prev) => [project, ...prev]);
+      setActivities((prev) => [activity, ...prev]);
+      setNotifications((prev) => [notification, ...prev]);
+      notify({
+        variant: 'success',
+        title: 'Project Created',
+        message: `"${project.name}" added to your local workspace.`,
+      });
+    } finally {
+      setIsCreating(false);
+    }
+  };
+
+  const handleOpenProject = (project: DashboardProject) => {
+    dashboardService.touchProjectOpened(project.id, project.name, project.languageId);
+    navigate(`/workspace?project=${encodeURIComponent(project.id)}`, {
+      state: {
+        ...state,
+        project,
+      },
+    });
+  };
+
+  const handleConfirmDeleteProject = (project: DashboardProject) => {
+    const { remaining, activity } = dashboardService.deleteProject(project.id);
+    setProjects(remaining);
+    if (activity) {
+      setActivities((prev) => [activity, ...prev]);
+    }
+    notify({
+      variant: 'info',
+      message: `Deleted "${project.name}" from local dashboard.`,
+    });
+  };
+
+  const handleMarkNotificationRead = (id: string) => {
+    setNotifications((prev) => {
+      const next = prev.map((item) => (item.id === id ? { ...item, read: true } : item));
+      dashboardService.saveNotifications(next);
+      return next;
+    });
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    setNotifications((prev) => {
+      const next = prev.map((item) => ({ ...item, read: true }));
+      dashboardService.saveNotifications(next);
+      return next;
+    });
+  };
+
+  const handleClearNotifications = () => {
+    setNotifications([]);
+    dashboardService.saveNotifications([]);
+  };
+
+  const handleExitSession = async () => {
+    const hadSession = Boolean(sessionUser?.fullName || sessionUser?.email || user);
+    const result = await logout();
+    if (!result.ok && result.error) {
+      notify({ variant: 'error', message: result.error });
+    } else if (hadSession) {
+      notify({
+        variant: 'info',
+        message: result.backendRevoked
+          ? 'Signed out successfully.'
+          : 'Cleared local frontend session.',
+      });
+    }
+    navigate('/login', { replace: true });
+  };
 
   return (
-    <div className="flex w-full flex-col items-center">
-      <CodeSpaceMark className="cs-mark cs-rise h-12 w-12 sm:h-16 sm:w-16" />
+    <div className="cs-auth-shell min-h-screen justify-start">
+      <a
+        href="#dashboard-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-50 focus:rounded-xl focus:border focus:border-[var(--cs-border)] focus:bg-[var(--cs-surface-solid)] focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-[var(--cs-navy)] focus:outline-2 focus:outline-[var(--cs-coral)]"
+      >
+        Skip to dashboard content
+      </a>
 
-      <h1 className="cs-rise cs-delay-1 mt-4 mb-2 text-[30px] font-bold leading-[1.08] tracking-[-0.03em] text-[var(--cs-navy)] sm:text-[40px]">
-        Dashboard
-      </h1>
+      <DashboardHeader
+        sessionUser={sessionUser}
+        notifications={notifications}
+        viewMode={viewMode}
+        onChangeViewMode={handleChangeViewMode}
+        onNewProject={() => setIsCreateModalOpen(true)}
+        onOpenIde={() => navigate('/workspace', { state })}
+        onMarkNotificationRead={handleMarkNotificationRead}
+        onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+        onClearNotifications={handleClearNotifications}
+        onExitSession={handleExitSession}
+      />
 
-      <p className="cs-rise cs-delay-2 mb-6 max-w-lg text-[14.5px] leading-relaxed text-[var(--cs-muted)] sm:mb-8 sm:text-[16px]">
-        Project overview and account activity — launch the IDE workspace to write and test code.
-      </p>
+      <main
+        id="dashboard-main"
+        tabIndex={-1}
+        className="relative z-10 mx-auto w-full max-w-7xl flex-1 px-4 py-6 outline-none sm:px-6 sm:py-8 lg:px-8"
+      >
+        {/* Welcome Banner + Overview */}
+        <section
+          aria-label="Dashboard overview"
+          className="mb-7 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between"
+        >
+          <div className="space-y-2 text-left">
+            <div className="inline-flex items-center gap-2 rounded-full border border-[var(--cs-border)] bg-[var(--cs-surface)] px-3 py-1 text-xs font-medium text-[var(--cs-muted)]">
+              <Sparkles className="h-3.5 w-3.5 text-[var(--cs-logo-emerald)]" aria-hidden="true" />
+              <span>
+                {dashboardService.isRemoteDashboardAvailable()
+                  ? 'API Configured'
+                  : 'Local Demo Workspace • Backend API pending'}
+              </span>
+            </div>
 
-      <div className="cs-rise cs-delay-3 cs-glass-card w-full rounded-[22px] p-5 text-left sm:p-8">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--cs-border)] pb-4">
-          <div className="min-w-0">
-            <h2 className="text-base font-semibold text-[var(--cs-navy)] sm:text-lg">
-              Workspace Status
-            </h2>
-            <p className="mt-0.5 truncate text-xs text-[var(--cs-muted)] sm:text-sm">
-              {userDraft?.email
-                ? `Session: ${userDraft.fullName ? `${userDraft.fullName} (${userDraft.email})` : userDraft.email}`
-                : 'Local frontend session'}
+            <h1 className="text-2xl font-bold tracking-[-0.03em] text-[var(--cs-navy)] sm:text-3xl">
+              {sessionUser?.fullName
+                ? `Welcome back, ${sessionUser.fullName}`
+                : 'Developer Dashboard'}
+            </h1>
+            <p className="max-w-2xl text-sm leading-relaxed text-[var(--cs-muted)]">
+              Manage your coding projects, pick up where you left off in Monaco Editor, or launch a
+              fresh multi-language workspace.
             </p>
           </div>
 
-          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--cs-emerald)]/15 px-3 py-1 text-xs font-medium text-[var(--cs-logo-emerald)]">
-            <span className="h-2 w-2 rounded-full bg-[var(--cs-emerald)]" aria-hidden="true" />
-            IDE Available
-          </span>
-        </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              variant="primary"
+              size="md"
+              onClick={() => setIsCreateModalOpen(true)}
+              leftIcon={<FolderPlus className="h-4 w-4" aria-hidden="true" />}
+            >
+              New Project
+            </Button>
 
-        <p className="mt-4 text-sm leading-relaxed text-[var(--cs-muted)] sm:text-[15px]">
-          The CodeSpacce IDE workspace is ready at <code className="font-mono">/workspace</code>.
-          Project overview modules remain separate from the coding environment.
-        </p>
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={() => navigate('/workspace', { state })}
+              leftIcon={<Code2 className="h-4 w-4 text-[var(--cs-logo-emerald)]" aria-hidden="true" />}
+            >
+              Quick Scratchpad IDE
+            </Button>
 
-        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
-          <Link to="/workspace" state={state} className="cs-primary sm:flex-1">
-            <Code2 className="h-[18px] w-[18px]" aria-hidden="true" />
-            <span>Open IDE Workspace</span>
-            <ArrowRight className="cs-arrow" aria-hidden="true" />
-          </Link>
-
-          <div className="flex items-center justify-center gap-2 sm:justify-end">
-            <Link to="/login" className="cs-pill-link">
-              <LogIn className="h-4 w-4 text-[var(--cs-logo-emerald)]" aria-hidden="true" />
-              <span>Sign in</span>
-            </Link>
-            <Link to="/register" className="cs-pill-link">
-              <UserPlus className="h-4 w-4 text-[var(--cs-logo-emerald)]" aria-hidden="true" />
-              <span>Register</span>
-            </Link>
+            {!sessionUser?.email ? (
+              <Link
+                to="/login"
+                className="inline-flex h-11 items-center gap-1.5 rounded-[14px] border border-[var(--cs-border)] bg-[var(--cs-surface)] px-4 text-sm font-medium text-[var(--cs-navy)] transition-colors hover:border-[var(--cs-border-hover)] hover:text-[var(--cs-logo-emerald)]"
+              >
+                <span>Sign In</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            ) : null}
           </div>
-        </div>
-      </div>
+        </section>
+
+        {/* Compact Summary Strip */}
+        <section
+          aria-label="Workspace summary"
+          className="mb-7 grid grid-cols-1 gap-3.5 sm:grid-cols-3"
+        >
+          <Card padding="sm" className="rounded-[16px]">
+            <p className="text-xs font-medium text-[var(--cs-muted)]">Total Projects</p>
+            <p className="mt-1 text-2xl font-bold tracking-tight text-[var(--cs-navy)]">
+              {projects.length}
+            </p>
+          </Card>
+
+          <Card padding="sm" className="rounded-[16px]">
+            <p className="text-xs font-medium text-[var(--cs-muted)]">Languages Used</p>
+            <p className="mt-1 text-2xl font-bold tracking-tight text-[var(--cs-navy)]">
+              {activeLanguageCount}{' '}
+              <span className="text-xs font-normal text-[var(--cs-muted)]">/ 7 supported</span>
+            </p>
+          </Card>
+
+          <Card padding="sm" className="rounded-[16px]">
+            <p className="text-xs font-medium text-[var(--cs-muted)]">Tracked Project Files</p>
+            <p className="mt-1 text-2xl font-bold tracking-tight text-[var(--cs-navy)]">
+              {totalFilesCount}
+            </p>
+          </Card>
+        </section>
+
+        {isLoading ? (
+          <Card padding="lg" className="flex items-center justify-center py-16">
+            <Spinner size="lg" label="Loading dashboard projects" />
+          </Card>
+        ) : loadError ? (
+          <EmptyState
+            icon={<FolderKanban className="h-6 w-6" />}
+            title="Unable to load dashboard"
+            description={loadError}
+            action={
+              <Button variant="primary" size="sm" onClick={() => window.location.reload()}>
+                Retry
+              </Button>
+            }
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Left / Main Column: Recent Projects + Searchable Project Browser */}
+            <div className="space-y-7 lg:col-span-8">
+              {/* Recent Projects */}
+              {recentProjects.length > 0 ? (
+                <section aria-label="Recent projects">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold tracking-wide text-[var(--cs-navy)] uppercase">
+                      Recent Projects
+                    </h2>
+                    <span className="text-xs text-[var(--cs-muted)]">Recently opened</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {recentProjects.map((project) => {
+                      const lang = getLanguageById(project.languageId);
+                      return (
+                        <button
+                          key={project.id}
+                          type="button"
+                          onClick={() => handleOpenProject(project)}
+                          className="cs-glass-card group flex flex-col justify-between gap-3 rounded-[16px] p-4 text-left transition-colors hover:border-[var(--cs-border-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--cs-border)] bg-[var(--cs-surface-solid)]">
+                              <LanguageIcon languageId={project.languageId} className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-semibold text-[var(--cs-navy)] group-hover:text-[var(--cs-logo-emerald)]">
+                                {project.name}
+                              </p>
+                              <p className="text-[11px] font-medium text-[var(--cs-muted)]">
+                                {lang.name}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px] text-[var(--cs-muted)]">
+                            <span className="inline-flex items-center gap-1">
+                              <Clock className="h-3 w-3" aria-hidden="true" />
+                              <span>{formatRelativeTime(project.lastOpenedAt)}</span>
+                            </span>
+                            <span className="font-medium text-[var(--cs-logo-emerald)]">
+                              Open →
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : null}
+
+              {/* All Projects Browser (Search + Grid/List Toggle) */}
+              <section aria-label="All projects">
+                <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 className="text-base font-semibold text-[var(--cs-navy)]">
+                      Your Projects ({filteredProjects.length})
+                    </h2>
+                    <p className="text-xs text-[var(--cs-muted)]">
+                      Select any project to launch it in the Monaco coding workspace.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {/* Search Input */}
+                    <div className="cs-field h-10 w-full px-3 sm:w-64">
+                      <Search
+                        className="h-4 w-4 shrink-0 text-[var(--cs-muted)]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Search projects..."
+                        aria-label="Search projects"
+                        className="h-full w-full min-w-0 bg-transparent text-xs text-[var(--cs-navy)] placeholder:text-[var(--cs-placeholder)] focus:outline-none sm:text-sm"
+                      />
+                      {searchQuery ? (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          aria-label="Clear project search"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--cs-muted)] hover:text-[var(--cs-navy)]"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {/* Grid / List View Switcher */}
+                    <div
+                      role="group"
+                      aria-label="Project view layout"
+                      className="inline-flex items-center rounded-xl border border-[var(--cs-border)] bg-[var(--cs-surface)] p-1"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleChangeViewMode('grid')}
+                        aria-label="Grid view"
+                        aria-pressed={viewMode === 'grid'}
+                        title="Grid view"
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                          viewMode === 'grid'
+                            ? 'bg-[var(--cs-emerald)] text-white'
+                            : 'text-[var(--cs-muted)] hover:text-[var(--cs-navy)]'
+                        }`}
+                      >
+                        <LayoutGrid className="h-4 w-4" aria-hidden="true" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleChangeViewMode('list')}
+                        aria-label="List view"
+                        aria-pressed={viewMode === 'list'}
+                        title="List view"
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                          viewMode === 'list'
+                            ? 'bg-[var(--cs-emerald)] text-white'
+                            : 'text-[var(--cs-muted)] hover:text-[var(--cs-navy)]'
+                        }`}
+                      >
+                        <List className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {projects.length === 0 ? (
+                  <EmptyState
+                    icon={<FolderKanban className="h-6 w-6" />}
+                    title="No projects yet"
+                    description="Create your first multi-language coding project to get started."
+                    action={
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => setIsCreateModalOpen(true)}
+                        leftIcon={<FolderPlus className="h-4 w-4" aria-hidden="true" />}
+                      >
+                        Create New Project
+                      </Button>
+                    }
+                  />
+                ) : filteredProjects.length === 0 ? (
+                  <EmptyState
+                    icon={<Search className="h-6 w-6" />}
+                    title="No matching projects"
+                    description={`No projects matched "${searchQuery.trim()}". Try another search term or clear the filter.`}
+                    action={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => setSearchQuery('')}
+                      >
+                        Clear Search
+                      </Button>
+                    }
+                  />
+                ) : viewMode === 'grid' ? (
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    {filteredProjects.map((project) => (
+                      <ProjectCard
+                        key={project.id}
+                        project={project}
+                        onOpen={handleOpenProject}
+                        onRequestDelete={setDeleteTarget}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredProjects.map((project) => (
+                      <ProjectListRow
+                        key={project.id}
+                        project={project}
+                        onOpen={handleOpenProject}
+                        onRequestDelete={setDeleteTarget}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            {/* Right Column: Recent Activity */}
+            <aside className="lg:col-span-4" aria-label="Activity sidebar">
+              <RecentActivityPanel
+                activities={activities}
+                onSelectProject={(projectId) => {
+                  const found = projects.find((p) => p.id === projectId);
+                  if (found) handleOpenProject(found);
+                }}
+              />
+            </aside>
+          </div>
+        )}
+      </main>
+
+      <footer className="relative z-10 mx-auto flex w-full max-w-7xl flex-col items-center justify-between gap-1.5 border-t border-[var(--cs-border)] px-4 py-4 text-xs text-[var(--cs-muted)] sm:flex-row sm:px-6 lg:px-8">
+        <span>CodeSpacce — Local Development Dashboard</span>
+        <span>Frontend Demo Persistence Active</span>
+      </footer>
+
+      <CreateProjectModal
+        open={isCreateModalOpen}
+        existingProjects={projects}
+        isSubmitting={isCreating}
+        onClose={() => setIsCreateModalOpen(false)}
+        onCreate={handleCreateProject}
+      />
+
+      <DeleteProjectModal
+        project={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onConfirmDelete={handleConfirmDeleteProject}
+      />
     </div>
   );
 }

@@ -41,6 +41,7 @@ function roundTwo(value: number): number {
 interface QuartoOtpInputProps {
   email?: string;
   demoCode?: string;
+  isBackendMode?: boolean;
   checkMs?: number;
   onVerify: (code: string) => Promise<OtpVerificationResult> | OtpVerificationResult;
   onVerifiedComplete?: (code: string) => void;
@@ -50,6 +51,7 @@ interface QuartoOtpInputProps {
 export default function QuartoOtpInput({
   email,
   demoCode = '8402',
+  isBackendMode = false,
   checkMs = 450,
   onVerify,
   onVerifiedComplete,
@@ -529,7 +531,10 @@ export default function QuartoOtpInput({
       if (!result.valid) {
         updateStatus('error');
         const msg =
-          result.error || `That code didn't match. Enter demo code ${demoCode} to test verification.`;
+          result.error ||
+          (isBackendMode
+            ? 'Invalid verification code. Please check the code and try again.'
+            : `That code didn't match. Enter demo code ${demoCode} to test verification.`);
         setErrorMessage(msg);
         announce(msg);
         return;
@@ -541,7 +546,7 @@ export default function QuartoOtpInput({
       }
 
       updateStatus('ok');
-      announce('Demo verification complete.');
+      announce(isBackendMode ? 'Email verification complete.' : 'Demo verification complete.');
       if (!reducedMotion) {
         emitBurstMotes();
       }
@@ -558,6 +563,7 @@ export default function QuartoOtpInput({
       checkMs,
       demoCode,
       emitBurstMotes,
+      isBackendMode,
       onVerifiedComplete,
       onVerify,
       playFoldSequence,
@@ -762,15 +768,25 @@ export default function QuartoOtpInput({
         <p className="qo-sub">
           <span className="qo-swap qo-swap--idle">
             {email ? (
-              <>
-                A 4-digit verification code is required for <b>{email}</b>.
-              </>
+              isBackendMode ? (
+                <>
+                  Enter the 4-digit verification code sent to <b>{email}</b>.
+                </>
+              ) : (
+                <>
+                  A 4-digit verification code is required for <b>{email}</b>.
+                </>
+              )
+            ) : isBackendMode ? (
+              <>Enter the 4-digit verification code sent to your email address.</>
             ) : (
               <>A 4-digit verification code is required to complete your demo setup.</>
             )}
           </span>
           <span className="qo-swap qo-swap--ok" aria-hidden={status !== 'ok'}>
-            Demo verification complete. Redirecting to dashboard...
+            {isBackendMode
+              ? 'Email verified. Redirecting to dashboard...'
+              : 'Demo verification complete. Redirecting to dashboard...'}
           </span>
         </p>
 
@@ -905,11 +921,17 @@ export default function QuartoOtpInput({
         <div className="qo-actions">
           <div className="qo-foot" id={helpId} aria-hidden={status === 'ok'}>
             <p className="text-xs text-[var(--qo-muted)]">
-              <span className="sr-only">
-                Four digits. You can paste the whole code into any box.{' '}
-              </span>
-              Frontend demo only — use code <b className="tracking-wider">{demoCode}</b> (no email
-              sent)
+              {isBackendMode ? (
+                'Four digits. You can paste the whole code into any box.'
+              ) : (
+                <>
+                  <span className="sr-only">
+                    Four digits. You can paste the whole code into any box.{' '}
+                  </span>
+                  Frontend demo only — use code <b className="tracking-wider">{demoCode}</b> (no email
+                  sent)
+                </>
+              )}
             </p>
 
             <button
@@ -929,7 +951,7 @@ export default function QuartoOtpInput({
           <div className="qo-done" inert={status !== 'ok'}>
             <span className="qo-secure">
               <Lock className="h-4 w-4" aria-hidden="true" strokeWidth={2} />
-              Demo verification complete
+              {isBackendMode ? 'Email verified securely' : 'Demo verification complete'}
             </span>
 
             <button

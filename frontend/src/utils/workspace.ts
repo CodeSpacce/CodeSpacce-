@@ -9,8 +9,17 @@ import { getLanguageById } from './languages';
 export const WORKSPACE_PREFS_STORAGE_KEY = 'codespacce-workspace-prefs';
 export const WORKSPACE_FILES_STORAGE_KEY = 'codespacce-workspace-files';
 
+export const MIN_EDITOR_FONT_SIZE = 10;
+export const MAX_EDITOR_FONT_SIZE = 28;
+export const DEFAULT_EDITOR_FONT_SIZE = 14;
+
+export function clampEditorFontSize(fontSize: number): number {
+  if (!Number.isFinite(fontSize)) return DEFAULT_EDITOR_FONT_SIZE;
+  return Math.max(MIN_EDITOR_FONT_SIZE, Math.min(MAX_EDITOR_FONT_SIZE, Math.round(fontSize)));
+}
+
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
-  fontSize: 14,
+  fontSize: DEFAULT_EDITOR_FONT_SIZE,
   tabSize: 4,
   wordWrap: false,
   lineNumbers: true,
@@ -63,6 +72,9 @@ export function loadWorkspacePreferences(): WorkspacePreferences {
       editorSettings: {
         ...DEFAULT_EDITOR_SETTINGS,
         ...(parsed.editorSettings ?? {}),
+        fontSize: clampEditorFontSize(
+          parsed.editorSettings?.fontSize ?? DEFAULT_EDITOR_FONT_SIZE
+        ),
       },
     };
   } catch {
@@ -92,12 +104,19 @@ export function loadWorkspaceFiles(): WorkspaceFile[] | null {
   }
 }
 
-export function saveWorkspaceFiles(files: WorkspaceFile[]): void {
-  if (typeof window === 'undefined') return;
+export function saveWorkspaceFiles(files: WorkspaceFile[]): { ok: boolean; error?: string } {
+  if (typeof window === 'undefined') return { ok: true };
   try {
     window.localStorage.setItem(WORKSPACE_FILES_STORAGE_KEY, JSON.stringify(files));
-  } catch {
-    // Ignore storage quota errors
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : 'Unable to persist files in browser storage (quota exceeded).',
+    };
   }
 }
 

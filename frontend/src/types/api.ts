@@ -6,6 +6,7 @@ export type ApiErrorCode =
   | 'NOT_FOUND'
   | 'VALIDATION_ERROR'
   | 'SERVER_ERROR'
+  | 'INVALID_RESPONSE'
   | 'NOT_CONFIGURED'
   | 'UNKNOWN';
 

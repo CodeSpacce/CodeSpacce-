@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../contexts/AuthContext';
+import { dashboardService } from '../services/dashboardService';
 import { workspaceService } from '../services/workspaceService';
 import type { LanguageId, SaveStatus, WorkspaceFile } from '../types/workspace';
 import { getLanguageById, inferLanguageFromFileName } from '../utils/languages';
@@ -11,14 +13,93 @@ export interface PendingDiscardAction {
 }
 
 interface UseWorkspaceFilesOptions {
+  projectId?: string;
+  projectName?: string;
+  initialLanguageId?: LanguageId;
   onLog?: (level: 'info' | 'warn' | 'error', source: string, message: string) => void;
   onNotify?: (variant: 'info' | 'success' | 'warning' | 'error', message: string) => void;
 }
 
-export function useWorkspaceFiles({ onLog, onNotify }: UseWorkspaceFilesOptions = {}) {
+function createProjectStarterFile(languageId: LanguageId): WorkspaceFile[] {
+  const lang = getLanguageById(languageId);
+  const now = Date.now();
+  return [
+    {
+      id: `file-${languageId}-${now}`,
+      name: lang.defaultFileName,
+      languageId,
+      content: lang.starterCode,
+      savedContent: lang.starterCode,
+      compilerVersion: lang.defaultCompiler,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
+function loadScopedProject(projectId: string): {
+  files: WorkspaceFile[] | null;
+  activeFileId: string | null;
+  openTabIds: string[] | null;
+} {
+  if (typeof window === 'undefined') return { files: null, activeFileId: null, openTabIds: null };
+  try {
+    const rawFiles = window.localStorage.getItem(`codespacce-project-files-${projectId}`);
+    if (!rawFiles) return { files: null, activeFileId: null, openTabIds: null };
+    const parsedFiles = JSON.parse(rawFiles) as WorkspaceFile[];
+    if (!Array.isArray(parsedFiles) || parsedFiles.length === 0) {
+      return { files: null, activeFileId: null, openTabIds: null };
+    }
+    const activeId = window.localStorage.getItem(`codespacce-project-active-${projectId}`);
+    const rawTabs = window.localStorage.getItem(`codespacce-project-tabs-${projectId}`);
+    const openTabIds = rawTabs ? (JSON.parse(rawTabs) as string[]) : null;
+    return { files: parsedFiles, activeFileId: activeId, openTabIds };
+  } catch {
+    return { files: null, activeFileId: null, openTabIds: null };
+  }
+}
+
+function saveScopedProject(
+  projectId: string,
+  files: WorkspaceFile[],
+  activeFileId: string | null,
+  openTabIds: string[]
+): { ok: boolean; error?: string } {
+  if (typeof window === 'undefined') return { ok: true };
+  try {
+    window.localStorage.setItem(`codespacce-project-files-${projectId}`, JSON.stringify(files));
+    if (activeFileId) {
+      window.localStorage.setItem(`codespacce-project-active-${projectId}`, activeFileId);
+    } else {
+      window.localStorage.removeItem(`codespacce-project-active-${projectId}`);
+    }
+    window.localStorage.setItem(`codespacce-project-tabs-${projectId}`, JSON.stringify(openTabIds));
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Unable to persist project files locally.',
+    };
+  }
+}
+
+export function useWorkspaceFiles({
+  projectId,
+  projectName,
+  initialLanguageId,
+  onLog,
+  onNotify,
+}: UseWorkspaceFilesOptions = {}) {
+  const { accessToken } = useAuth();
   const initialSnapshot = useMemo(() => {
-    const local = workspaceService.loadLocalProject();
-    const files = local.files ?? createInitialWorkspaceFiles();
+    const local = projectId
+      ? loadScopedProject(projectId)
+      : workspaceService.loadLocalProject();
+    const files =
+      local.files ??
+      (projectId && initialLanguageId
+        ? createProjectStarterFile(initialLanguageId)
+        : createInitialWorkspaceFiles());
     const validIds = new Set(files.map((f) => f.id));
     const openTabIds =
       local.openTabIds && local.openTabIds.filter((id) => validIds.has(id)).length > 0
@@ -30,7 +111,7 @@ export function useWorkspaceFiles({ onLog, onNotify }: UseWorkspaceFilesOptions 
         : openTabIds[0] ?? files[0]?.id ?? null;
 
     return { files, openTabIds, activeFileId };
-  }, []);
+  }, [projectId, initialLanguageId]);
 
   const [files, setFiles] = useState<WorkspaceFile[]>(initialSnapshot.files);
   const [openTabIds, setOpenTabIds] = useState<string[]>(initialSnapshot.openTabIds);
@@ -42,6 +123,8 @@ export function useWorkspaceFiles({ onLog, onNotify }: UseWorkspaceFilesOptions 
   });
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const [pendingDiscard, setPendingDiscard] = useState<PendingDiscardAction | null>(null);
+  const inFlightSavesRef = useRef<Set<string>>(new Set());
+  const recentSavesRef = useRef<Map<string, { content: string; at: number }>>(new Map());
 
   const openTabs = useMemo(
     () =>
@@ -63,8 +146,13 @@ export function useWorkspaceFiles({ onLog, onNotify }: UseWorkspaceFilesOptions 
 
   // Persist local snapshot cleanly
   useEffect(() => {
-    workspaceService.saveLocalProject(files, activeFileId, openTabIds);
-  }, [files, activeFileId, openTabIds]);
+    if (projectId) {
+      saveScopedProject(projectId, files, activeFileId, openTabIds);
+      dashboardService.syncProjectStats(projectId, files.length);
+    } else {
+      workspaceService.saveLocalProject(files, activeFileId, openTabIds);
+    }
+  }, [projectId, files, activeFileId, openTabIds]);
 
   // Track saveStatus for active file
   useEffect(() => {
@@ -217,45 +305,92 @@ export function useWorkspaceFiles({ onLog, onNotify }: UseWorkspaceFilesOptions 
       const target = fileToSave ?? activeFile;
       if (!target) return;
 
+      // Prevent duplicate concurrent or rapid-repeat save requests (e.g. double Ctrl+S)
+      if (inFlightSavesRef.current.has(target.id)) {
+        return;
+      }
+      const recentSave = recentSavesRef.current.get(target.id);
+      if (
+        recentSave &&
+        recentSave.content === target.content &&
+        Date.now() - recentSave.at < 1500
+      ) {
+        return;
+      }
+      inFlightSavesRef.current.add(target.id);
       setSaveStatus('saving');
 
-      if (workspaceService.isRemotePersistenceAvailable()) {
-        try {
+      try {
+        const canSaveRemotely = workspaceService.isRemotePersistenceAvailable(
+          projectId,
+          target.id,
+          accessToken
+        );
+        if (canSaveRemotely) {
           await workspaceService.saveRemoteFile(target);
-        } catch (error) {
-          setSaveStatus('error');
-          const message =
-            error instanceof Error ? error.message : 'Failed to save file to remote workspace.';
-          onLog?.('error', 'save', message);
-          onNotify?.('error', message);
-          return;
-        }
-      } else {
-        await new Promise((resolve) => window.setTimeout(resolve, 140));
-      }
+        } else {
+          await new Promise((resolve) => window.setTimeout(resolve, 120));
+          const persist = projectId
+            ? saveScopedProject(projectId, files, activeFileId, openTabIds)
+            : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
 
-      setFiles((prev) =>
-        prev.map((f) =>
-          f.id === target.id
-            ? { ...f, savedContent: f.content, updatedAt: Date.now() }
-            : f
-        )
-      );
-      setSaveStatus('saved');
-      onLog?.('info', 'file', `Saved ${target.name} locally.`);
-      onNotify?.('success', `Saved ${target.name}`);
+          if (persist.error) {
+            throw new Error(persist.error);
+          }
+        }
+
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === target.id
+              ? { ...f, savedContent: f.content, updatedAt: Date.now() }
+              : f
+          )
+        );
+        recentSavesRef.current.set(target.id, {
+          content: target.content,
+          at: Date.now(),
+        });
+        setSaveStatus('saved');
+        if (projectId) {
+          dashboardService.appendActivity({
+            type: 'file_saved',
+            projectId,
+            projectName: projectName ?? target.name,
+            languageId: target.languageId,
+            summary: `Saved ${target.name} locally`,
+          });
+        }
+        const labelSuffix = canSaveRemotely ? '' : ' locally';
+        onLog?.('info', 'file', `Saved ${target.name}${labelSuffix}.`);
+        onNotify?.('success', `Saved ${target.name}${labelSuffix}`);
+      } catch (error) {
+        setSaveStatus('error');
+        const message =
+          error instanceof Error ? error.message : `Failed to save ${target.name}.`;
+        onLog?.('error', 'save', message);
+        onNotify?.('error', message);
+      } finally {
+        inFlightSavesRef.current.delete(target.id);
+      }
     },
-    [activeFile, onLog, onNotify]
+    [activeFile, files, activeFileId, openTabIds, projectId, projectName, accessToken, onLog, onNotify]
   );
 
   const saveAllFiles = useCallback(async () => {
     if (files.length === 0) return;
     setSaveStatus('saving');
 
-    if (workspaceService.isRemotePersistenceAvailable()) {
+    const canSaveAllRemotely = Boolean(
+      projectId &&
+        /^\d+$/.test(projectId) &&
+        accessToken &&
+        files.every((f) => workspaceService.isRemotePersistenceAvailable(projectId, f.id, accessToken))
+    );
+
+    if (canSaveAllRemotely) {
       try {
         await workspaceService.saveRemoteProject({
-          projectId: 'local-default',
+          projectId: projectId ?? 'local-default',
           activeFileId,
           openTabIds,
           files: files.map((f) => ({
@@ -276,6 +411,16 @@ export function useWorkspaceFiles({ onLog, onNotify }: UseWorkspaceFilesOptions 
         onNotify?.('error', message);
         return;
       }
+    } else {
+      const persist = projectId
+        ? saveScopedProject(projectId, files, activeFileId, openTabIds)
+        : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
+      if (persist.error) {
+        setSaveStatus('error');
+        onLog?.('error', 'save', persist.error);
+        onNotify?.('error', persist.error);
+        return;
+      }
     }
 
     setFiles((prev) =>
@@ -284,7 +429,7 @@ export function useWorkspaceFiles({ onLog, onNotify }: UseWorkspaceFilesOptions 
     setSaveStatus('saved');
     onLog?.('info', 'file', `Saved all ${files.length} workspace file(s) locally.`);
     onNotify?.('success', 'All files saved');
-  }, [files, activeFileId, openTabIds, onLog, onNotify]);
+  }, [files, activeFileId, openTabIds, projectId, accessToken, onLog, onNotify]);
 
   const saveAsFile = useCallback(
     (newName: string) => {

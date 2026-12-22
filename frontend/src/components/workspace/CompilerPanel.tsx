@@ -2,6 +2,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  Cpu,
   Info,
   PanelRightClose,
   Play,
@@ -9,9 +10,36 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useId, useState } from 'react';
-import type { CompilerRunResult, CompilerTab, WorkspaceFile } from '../../types/workspace';
+import { compilerService } from '../../services/compilerService';
+import type {
+  CompilerExecutionStatus,
+  CompilerRunResult,
+  CompilerTab,
+  WorkspaceFile,
+} from '../../types/workspace';
 import { getLanguageById } from '../../utils/languages';
 import { Spinner } from '../ui';
+
+const EXECUTION_STATUS_LABELS: Record<CompilerExecutionStatus, string> = {
+  idle: 'Ready',
+  accepted: 'Accepted',
+  compilation_error: 'Compilation Error',
+  runtime_error: 'Runtime Error',
+  time_limit_exceeded: 'Time Limit Exceeded',
+  docker_unavailable: 'Docker Unavailable',
+  service_unavailable: 'Service Unavailable',
+  validation_error: 'Validation Error',
+  timeout: 'Request Timeout',
+  invalid_response: 'Invalid Response',
+  internal_error: 'Execution Failed',
+};
+
+function formatMemoryValue(memoryKb: number): string {
+  if (memoryKb >= 1024) {
+    return `${(memoryKb / 1024).toFixed(1)} MB`;
+  }
+  return `${memoryKb} KB`;
+}
 
 interface CompilerPanelProps {
   activeFile: WorkspaceFile | null;
@@ -47,7 +75,11 @@ export default function CompilerPanel({
   const selectId = useId();
   const [showAdapterInfo, setShowAdapterInfo] = useState(false);
   const language = activeFile ? getLanguageById(activeFile.languageId) : null;
-  const errorCount = result?.problems.length ?? (result?.stderr ? 1 : 0);
+  const errorCount =
+    result?.problems.length ||
+    (result?.compileOutput?.trim() ? 1 : 0) + (result?.stderr?.trim() ? 1 : 0);
+  const isCompilerConfigured = compilerService.isCompilerEngineConfigured();
+  const compilerEngineUrl = compilerService.getCompilerEngineUrl();
 
   return (
     <section
@@ -92,9 +124,21 @@ export default function CompilerPanel({
 
       {showAdapterInfo ? (
         <div className="border-b border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-3 py-2 text-[11px] leading-relaxed text-[var(--ide-muted)]">
-          Backend compiler API is not connected. Execution runs through a clearly labeled{' '}
-          <strong className="text-[var(--ide-text)]">local mock execution adapter</strong> (with
-          sandboxed iframe preview for HTML/CSS).
+          {isCompilerConfigured ? (
+            <>
+              C, C++, Python, and Java execute on the isolated Compiler Engine (
+              <code className="font-mono text-[10.5px] text-[var(--ide-text)]">
+                {compilerEngineUrl}
+              </code>
+              ). HTML/CSS and Browser JS run directly in your browser.
+            </>
+          ) : (
+            <>
+              Compiler API is not configured (<code>VITE_COMPILER_API_BASE_URL</code> unset).
+              Compiled languages use the local mock adapter; HTML/CSS and Browser JS run in your
+              browser.
+            </>
+          )}
         </div>
       ) : null}
 
@@ -224,7 +268,7 @@ export default function CompilerPanel({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {/* Mock Banner + Execution Status */}
+              {/* Execution Status + Timing + Memory (when supplied) */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-2.5 py-2 text-[11px]">
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   {result.status === 'success' ? (
@@ -245,19 +289,34 @@ export default function CompilerPanel({
                         : 'text-[var(--ide-danger)]'
                     }
                   >
-                    {result.status === 'success' ? 'Completed' : 'Execution Failed'}
+                    {EXECUTION_STATUS_LABELS[result.executionStatus]}
                   </span>
                 </span>
 
-                <span className="inline-flex items-center gap-1 text-[var(--ide-muted)]">
-                  <Clock className="h-3 w-3" aria-hidden="true" />
-                  <span>{result.durationMs} ms</span>
-                </span>
+                <div className="flex items-center gap-2.5 text-[var(--ide-muted)]">
+                  {result.durationMs !== null ? (
+                    <span className="inline-flex items-center gap-1" title="Execution duration">
+                      <Clock className="h-3 w-3" aria-hidden="true" />
+                      <span>{result.durationMs} ms</span>
+                    </span>
+                  ) : null}
+
+                  {typeof result.memoryKb === 'number' ? (
+                    <span className="inline-flex items-center gap-1" title="Memory usage">
+                      <Cpu className="h-3 w-3" aria-hidden="true" />
+                      <span>{formatMemoryValue(result.memoryKb)}</span>
+                    </span>
+                  ) : null}
+                </div>
               </div>
 
-              {result.isMock ? (
+              {result.executionSource === 'mock-adapter' ? (
                 <div className="rounded-md border border-[var(--ide-warn)]/35 bg-[var(--ide-warn-soft)] px-2.5 py-1.5 text-[11px] text-[var(--ide-warn)]">
-                  Mock execution adapter output — backend compiler API is not connected.
+                  Offline mock execution adapter — compiler engine URL is not configured.
+                </div>
+              ) : result.executionSource === 'browser-runtime' ? (
+                <div className="rounded-md border border-[var(--ide-accent-border)] bg-[var(--ide-accent-soft)] px-2.5 py-1.5 text-[11px] text-[var(--ide-accent-bright)]">
+                  Browser runtime execution — evaluated directly in your browser.
                 </div>
               ) : null}
 
@@ -273,7 +332,10 @@ export default function CompilerPanel({
               ) : null}
 
               <pre className="cs-ide-scroll overflow-x-auto rounded-md border border-[var(--ide-border)] bg-[var(--ide-terminal-bg)] p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-[var(--ide-terminal-text)]">
-                {result.stdout || (result.stderr ? 'See Errors tab for details.' : '(No output)')}
+                {result.stdout ||
+                  (result.compileOutput || result.stderr
+                    ? 'See Errors tab for details.'
+                    : '(No output)')}
               </pre>
             </div>
           )
@@ -312,7 +374,7 @@ export default function CompilerPanel({
         ) : null}
 
         {activeTab === 'errors' ? (
-          !result || (!result.stderr && result.problems.length === 0) ? (
+          !result || (!result.stderr && !result.compileOutput && result.problems.length === 0) ? (
             <div className="flex h-full min-h-[180px] flex-col items-center justify-center px-4 text-center">
               <CheckCircle2
                 className="mb-2 h-6 w-6 text-[var(--ide-accent-bright)]"
@@ -324,11 +386,52 @@ export default function CompilerPanel({
               </p>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-2.5 py-1.5 text-[11px]">
+                <span className="font-semibold text-[var(--ide-danger)]">
+                  {EXECUTION_STATUS_LABELS[result.executionStatus]}
+                </span>
+                <div className="flex items-center gap-2 text-[var(--ide-muted)]">
+                  {result.durationMs !== null ? <span>{result.durationMs} ms</span> : null}
+                  {typeof result.memoryKb === 'number' ? (
+                    <span>{formatMemoryValue(result.memoryKb)}</span>
+                  ) : null}
+                </div>
+              </div>
+
+              {result.compileOutput ? (
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold tracking-wide text-[var(--ide-muted)] uppercase">
+                    Compilation Output
+                  </p>
+                  <pre className="cs-ide-scroll overflow-x-auto rounded-md border border-[var(--ide-danger)]/40 bg-[var(--ide-danger-soft)] p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-[var(--ide-danger)]">
+                    {result.compileOutput}
+                  </pre>
+                </div>
+              ) : null}
+
               {result.stderr ? (
-                <pre className="cs-ide-scroll overflow-x-auto rounded-md border border-[var(--ide-danger)]/40 bg-[var(--ide-danger-soft)] p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-[var(--ide-danger)]">
-                  {result.stderr}
-                </pre>
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold tracking-wide text-[var(--ide-muted)] uppercase">
+                    Runtime Error / Diagnostics
+                  </p>
+                  <pre className="cs-ide-scroll overflow-x-auto rounded-md border border-[var(--ide-danger)]/40 bg-[var(--ide-danger-soft)] p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-[var(--ide-danger)]">
+                    {result.stderr}
+                  </pre>
+                </div>
+              ) : null}
+
+              {!result.compileOutput && !result.stderr && result.problems.length > 0 ? (
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold tracking-wide text-[var(--ide-muted)] uppercase">
+                    Diagnostics
+                  </p>
+                  <pre className="cs-ide-scroll overflow-x-auto rounded-md border border-[var(--ide-danger)]/40 bg-[var(--ide-danger-soft)] p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-[var(--ide-danger)]">
+                    {result.problems
+                      .map((p) => `${p.fileName}:${p.line}:${p.column}: ${p.message}`)
+                      .join('\n')}
+                  </pre>
+                </div>
               ) : null}
             </div>
           )

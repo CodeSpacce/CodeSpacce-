@@ -16,6 +16,7 @@ export interface MonacoCodeEditorHandle {
   triggerReplace: () => void;
   triggerSuggest: () => void;
   formatDocument: () => Promise<boolean>;
+  applyFormattedContent: (nextContent: string) => boolean;
   getSelectedText: () => string;
 }
 
@@ -29,6 +30,10 @@ interface MonacoCodeEditorProps {
   onCursorChange: (line: number, column: number) => void;
   onSaveShortcut?: () => void;
   onRunShortcut?: () => void;
+  onFormatShortcut?: () => void;
+  onZoomInShortcut?: () => void;
+  onZoomOutShortcut?: () => void;
+  onResetZoomShortcut?: () => void;
   onCommandPaletteShortcut?: () => void;
   onEditorReady?: () => void;
 }
@@ -45,6 +50,10 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
       onCursorChange,
       onSaveShortcut,
       onRunShortcut,
+      onFormatShortcut,
+      onZoomInShortcut,
+      onZoomOutShortcut,
+      onResetZoomShortcut,
       onCommandPaletteShortcut,
       onEditorReady,
     },
@@ -63,6 +72,7 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
       triggerReplace,
       triggerSuggest,
       formatDocument,
+      applyFormattedContent,
       focus,
       revealPosition,
       getSelectedText,
@@ -70,6 +80,10 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
       onCursorChange,
       onSaveShortcut,
       onRunShortcut,
+      onFormatShortcut,
+      onZoomInShortcut,
+      onZoomOutShortcut,
+      onResetZoomShortcut,
       onCommandPaletteShortcut,
       onReady: onEditorReady,
     });
@@ -85,6 +99,7 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
         triggerReplace,
         triggerSuggest,
         formatDocument,
+        applyFormattedContent,
         getSelectedText,
       }),
       [
@@ -96,6 +111,7 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
         triggerReplace,
         triggerSuggest,
         formatDocument,
+        applyFormattedContent,
         getSelectedText,
       ]
     );

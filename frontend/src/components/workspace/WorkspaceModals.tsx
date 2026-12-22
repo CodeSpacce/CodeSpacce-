@@ -309,12 +309,19 @@ export function EditorSettingsModal({
           value={String(settings.fontSize)}
           onChange={(val) => onChange({ ...settings, fontSize: Number(val) })}
           options={[
+            { value: '10', label: '10 px (Micro)' },
+            { value: '11', label: '11 px' },
             { value: '12', label: '12 px (Compact)' },
             { value: '13', label: '13 px' },
             { value: '14', label: '14 px (Default)' },
             { value: '15', label: '15 px' },
             { value: '16', label: '16 px (Large)' },
+            { value: '17', label: '17 px' },
             { value: '18', label: '18 px (Extra Large)' },
+            { value: '20', label: '20 px' },
+            { value: '22', label: '22 px' },
+            { value: '24', label: '24 px' },
+            { value: '28', label: '28 px (Max)' },
           ]}
         />
 
@@ -412,9 +419,11 @@ export function EditorSettingsModal({
 }
 
 const SHORTCUTS = [
-  { keys: 'Ctrl + S', action: 'Save active file' },
+  { keys: 'Ctrl + S', action: 'Save active file locally (or remotely when configured)' },
   { keys: 'Ctrl + Enter', action: 'Run code in Compiler panel' },
-  { keys: 'Ctrl + Space', action: 'Trigger IntelliSense suggestions' },
+  { keys: 'Ctrl + Space', action: 'Trigger IntelliSense / language completions' },
+  { keys: 'Shift + Alt + F', action: 'Format active document' },
+  { keys: 'Ctrl + = / Ctrl + - / Ctrl + 0', action: 'Zoom In / Zoom Out / Reset Editor Zoom' },
   { keys: 'Ctrl + F / Ctrl + H', action: 'Find / Replace in Monaco editor' },
   { keys: 'Ctrl + Z / Ctrl + Shift + Z', action: 'Undo / Redo in Monaco editor' },
   { keys: 'Ctrl + Alt + N', action: 'Open New File dialog' },

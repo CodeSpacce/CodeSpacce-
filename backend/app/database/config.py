@@ -47,12 +47,29 @@ class Settings(BaseSettings):
     # Frontend, CORS & Cookies
     frontend_url: str = "http://localhost:5173"
     frontend_auth_redirect_path: str = "/dashboard"
+    frontend_reset_password_path: str = "/reset-password"
     cookie_secure: bool = False
     cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     cookie_domain: str | None = None
     refresh_cookie_name: str = "refresh_token"
     oauth_state_cookie_name: str = "oauth_state"
     oauth_state_expire_minutes: int = 10
+
+    # SMTP Email & Password Reset / Registration OTP
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_from_email: str | None = None
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
+    smtp_timeout_seconds: float = 10.0
+    password_reset_expire_minutes: int = 30
+    otp_expire_minutes: int = 10
+    otp_resend_cooldown_seconds: int = 30
+    otp_max_attempts: int = 5
+    otp_resend_window_minutes: int = 15
+    otp_max_resends_per_window: int = 5
 
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",
@@ -62,11 +79,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_cookie_security(self) -> "Settings":
-        """Reject insecure SameSite=None cookie configuration."""
+        """Reject insecure SameSite=None cookie configuration and invalid SMTP TLS flags."""
         if self.cookie_samesite == "none" and not self.cookie_secure:
             raise ValueError(
                 "COOKIE_SECURE must be true when COOKIE_SAMESITE is set to 'none'."
             )
+        if self.smtp_use_tls and self.smtp_use_ssl:
+            raise ValueError("SMTP_USE_TLS and SMTP_USE_SSL cannot both be true.")
+        if self.password_reset_expire_minutes < 1:
+            raise ValueError("PASSWORD_RESET_EXPIRE_MINUTES must be at least 1.")
         return self
 
     @property
@@ -138,6 +159,23 @@ class Settings(BaseSettings):
                 "GITHUB_REDIRECT_URI must be a valid HTTP/HTTPS URL without a fragment."
             )
         return client_id, client_secret, redirect_uri
+
+    def require_smtp_config(self) -> tuple[str, int, str]:
+        """Return (host, port, from_email) or fail explicitly."""
+        if not self.smtp_host or not self.smtp_from_email:
+            raise ValueError(
+                "SMTP email configuration is missing "
+                "(set SMTP_HOST and SMTP_FROM_EMAIL)."
+            )
+        return self.smtp_host.strip(), self.smtp_port, self.smtp_from_email.strip()
+
+    def build_password_reset_url(self, raw_token: str) -> str:
+        """Build the frontend password-reset URL carrying the raw single-use token."""
+        base = self.frontend_url.rstrip("/")
+        path = self.frontend_reset_password_path
+        if not path.startswith("/"):
+            path = f"/{path}"
+        return f"{base}{path}?token={quote_plus(raw_token)}"
 
 
 @lru_cache

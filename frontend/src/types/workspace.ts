@@ -63,12 +63,35 @@ export interface ConsoleLogEntry {
   message: string;
 }
 
+export type CompilerExecutionStatus =
+  | 'idle'
+  | 'accepted'
+  | 'compilation_error'
+  | 'runtime_error'
+  | 'time_limit_exceeded'
+  | 'docker_unavailable'
+  | 'service_unavailable'
+  | 'validation_error'
+  | 'timeout'
+  | 'invalid_response'
+  | 'internal_error';
+
+export type CompilerExecutionSource =
+  | 'compiler-api'
+  | 'browser-runtime'
+  | 'mock-adapter'
+  | 'error';
+
 export interface CompilerRunResult {
   isMock: boolean;
+  executionSource: CompilerExecutionSource;
   status: 'idle' | 'success' | 'error';
+  executionStatus: CompilerExecutionStatus;
   stdout: string;
   stderr: string;
-  durationMs: number;
+  compileOutput?: string;
+  durationMs: number | null;
+  memoryKb?: number | null;
   compilerVersion: string;
   problems: WorkspaceProblem[];
   previewHtml?: string;

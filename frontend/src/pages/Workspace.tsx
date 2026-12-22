@@ -22,7 +22,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, EmptyState, useToast } from '../components/ui';
 import ActivityRail from '../components/workspace/ActivityRail';
 import AIAssistant, { AIAssistantTrigger } from '../components/workspace/AIAssistant';
@@ -51,9 +51,11 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useMonacoDiagnostics } from '../hooks/useMonacoDiagnostics';
 import { useTheme } from '../hooks/useTheme';
 import { useWorkspaceFiles } from '../hooks/useWorkspaceFiles';
-import { compilerService } from '../services/compilerService';
+import { compilerService, mapCompilerClientError } from '../services/compilerService';
+import { dashboardService } from '../services/dashboardService';
 import '../styles/workspace.css';
 import type { RegisterLocationState } from '../types/auth';
+import type { DashboardProject } from '../types/dashboard';
 import type {
   ActivitySectionId,
   BottomDockTab,
@@ -68,11 +70,13 @@ import type {
 } from '../types/workspace';
 import { getLanguageById } from '../utils/languages';
 import {
+  DEFAULT_EDITOR_FONT_SIZE,
   DEFAULT_WORKSPACE_PREFERENCES,
-  formatCodeBasic,
+  clampEditorFontSize,
   loadWorkspacePreferences,
   saveWorkspacePreferences,
 } from '../utils/workspace';
+import { formatWithLocalFormatter } from '../utils/codeFormatter';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -86,14 +90,47 @@ function nowTimeLabel(): string {
   });
 }
 
+type WorkspaceLocationState = RegisterLocationState & {
+  project?: DashboardProject;
+};
+
 export default function Workspace() {
-  const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
+  const routeState = location.state as WorkspaceLocationState | null;
+  const projectIdParam = searchParams.get('project')?.trim() || undefined;
+
+  const activeProject = useMemo(() => {
+    if (routeState?.project && (!projectIdParam || routeState.project.id === projectIdParam)) {
+      return routeState.project;
+    }
+    if (projectIdParam) {
+      return dashboardService.getProjectById(projectIdParam) ?? undefined;
+    }
+    return undefined;
+  }, [routeState?.project, projectIdParam]);
+
+  return (
+    <WorkspaceInner
+      key={activeProject?.id ?? projectIdParam ?? 'default'}
+      activeProject={activeProject}
+      routeState={routeState}
+    />
+  );
+}
+
+function WorkspaceInner({
+  activeProject,
+  routeState,
+}: {
+  activeProject?: DashboardProject;
+  routeState: WorkspaceLocationState | null;
+}) {
+  const navigate = useNavigate();
   const { notify } = useToast();
   const { toggleTheme } = useTheme();
   const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
 
-  const routeState = location.state as RegisterLocationState | null;
   const sessionUser = routeState?.registration;
 
   const [preferences, setPreferences] = useState<WorkspacePreferences>(loadWorkspacePreferences);
@@ -172,6 +209,9 @@ export default function Workspace() {
     openLocalFile,
     downloadActiveFile,
   } = useWorkspaceFiles({
+    projectId: activeProject?.id,
+    projectName: activeProject?.name,
+    initialLanguageId: activeProject?.languageId,
     onLog: appendConsoleLog,
     onNotify: notifyMessage,
   });
@@ -346,18 +386,49 @@ export default function Workspace() {
   };
 
   const handleFormatCode = useCallback(async () => {
-    if (!activeFile) return;
-    const formattedByMonaco = await editorRef.current?.formatDocument();
-    if (!formattedByMonaco) {
-      const formatted = formatCodeBasic(
+    if (!activeFile) {
+      notify({ variant: 'warning', message: 'Open a file before formatting.' });
+      return;
+    }
+
+    try {
+      const formattedByMonaco = await editorRef.current?.formatDocument();
+      if (formattedByMonaco) {
+        appendConsoleLog('info', 'editor', `Formatted ${activeFile.name} with Monaco formatter.`);
+        notify({ variant: 'success', message: `Formatted ${activeFile.name}` });
+        return;
+      }
+
+      const localOutcome = formatWithLocalFormatter(
         activeFile.content,
         activeFile.languageId,
         preferences.editorSettings.tabSize
       );
-      updateFileContent(formatted);
+
+      if (localOutcome.status === 'unsupported') {
+        appendConsoleLog('warn', 'editor', localOutcome.message);
+        notify({ variant: 'warning', message: localOutcome.message });
+        return;
+      }
+
+      if (localOutcome.changed) {
+        editorRef.current?.applyFormattedContent(localOutcome.content);
+      }
+
+      appendConsoleLog('info', 'editor', `${activeFile.name}: ${localOutcome.message}`);
+      notify({
+        variant: 'info',
+        message: localOutcome.changed
+          ? localOutcome.message
+          : `${activeFile.name} is already cleanly formatted.`,
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : `Unable to format ${activeFile.name}.`;
+      appendConsoleLog('error', 'editor', message);
+      notify({ variant: 'error', message });
     }
-    appendConsoleLog('info', 'editor', `Formatted ${activeFile.name}.`);
-  }, [activeFile, preferences.editorSettings.tabSize, updateFileContent, appendConsoleLog]);
+  }, [activeFile, preferences.editorSettings.tabSize, appendConsoleLog, notify]);
 
   const handleRunCode = useCallback(async () => {
     if (!activeFile || isRunning) return;
@@ -376,30 +447,25 @@ export default function Workspace() {
 
       if (result.status === 'error') {
         setCompilerTab('errors');
-        appendConsoleLog('error', 'compiler', result.stderr || 'Execution failed.');
+        const diagnostic =
+          result.compileOutput?.trim() || result.stderr.trim() || 'Execution failed.';
+        appendConsoleLog('error', 'compiler', diagnostic);
       } else {
         setCompilerTab('output');
+        const timingNote =
+          result.durationMs !== null ? ` in ${result.durationMs} ms` : '';
         appendConsoleLog(
           'info',
           'compiler',
-          `Execution finished in ${result.durationMs} ms (${result.isMock ? 'mock adapter' : 'remote'}).`
+          `Execution finished${timingNote} (${result.executionSource}).`
         );
       }
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Compiler execution encountered an error.';
-      syncCompilerProblems(activeFile.id, []);
-      setCompilerResult({
-        isMock: true,
-        status: 'error',
-        stdout: '',
-        stderr: message,
-        durationMs: 0,
-        compilerVersion: activeFile.compilerVersion,
-        problems: [],
-      });
+      const fallback = mapCompilerClientError(error, activeFile);
+      syncCompilerProblems(activeFile.id, fallback.problems);
+      setCompilerResult(fallback);
       setCompilerTab('errors');
-      appendConsoleLog('error', 'compiler', message);
+      appendConsoleLog('error', 'compiler', fallback.stderr || 'Compiler error.');
     } finally {
       setIsRunning(false);
     }
@@ -523,6 +589,36 @@ export default function Workspace() {
     }));
   }, []);
 
+  const zoomInEditor = useCallback(() => {
+    setPreferences((prev) => ({
+      ...prev,
+      editorSettings: {
+        ...prev.editorSettings,
+        fontSize: clampEditorFontSize(prev.editorSettings.fontSize + 1),
+      },
+    }));
+  }, []);
+
+  const zoomOutEditor = useCallback(() => {
+    setPreferences((prev) => ({
+      ...prev,
+      editorSettings: {
+        ...prev.editorSettings,
+        fontSize: clampEditorFontSize(prev.editorSettings.fontSize - 1),
+      },
+    }));
+  }, []);
+
+  const resetEditorZoom = useCallback(() => {
+    setPreferences((prev) => ({
+      ...prev,
+      editorSettings: {
+        ...prev.editorSettings,
+        fontSize: DEFAULT_EDITOR_FONT_SIZE,
+      },
+    }));
+  }, []);
+
   const resetLayout = useCallback(() => {
     setPreferences(DEFAULT_WORKSPACE_PREFERENCES);
     notify({ variant: 'info', message: 'Workspace layout reset to defaults.' });
@@ -550,7 +646,9 @@ export default function Workspace() {
         case 'workspace':
           break;
         case 'dashboard':
-          navigate('/dashboard', { state: routeState });
+          navigate('/dashboard', {
+            state: sessionUser ? { registration: sessionUser } : undefined,
+          });
           break;
         case 'settings':
           setIsSettingsOpen(true);
@@ -583,6 +681,30 @@ export default function Workspace() {
       if (isMod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 's') {
         event.preventDefault();
         void saveFile();
+        return;
+      }
+
+      if (!isMod && event.shiftKey && event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        void handleFormatCode();
+        return;
+      }
+
+      if (isMod && !event.altKey && (event.key === '=' || event.key === '+')) {
+        event.preventDefault();
+        zoomInEditor();
+        return;
+      }
+
+      if (isMod && !event.altKey && event.key === '-') {
+        event.preventDefault();
+        zoomOutEditor();
+        return;
+      }
+
+      if (isMod && !event.shiftKey && !event.altKey && event.key === '0') {
+        event.preventDefault();
+        resetEditorZoom();
         return;
       }
 
@@ -639,7 +761,18 @@ export default function Workspace() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [saveFile, handleRunCode, isCommandPaletteOpen, isAiOpen, isDesktopLayout, mobileView]);
+  }, [
+    saveFile,
+    handleRunCode,
+    handleFormatCode,
+    zoomInEditor,
+    zoomOutEditor,
+    resetEditorZoom,
+    isCommandPaletteOpen,
+    isAiOpen,
+    isDesktopLayout,
+    mobileView,
+  ]);
 
   const commandPaletteItems = useMemo<CommandItem[]>(
     () => [
@@ -710,8 +843,30 @@ export default function Workspace() {
         id: 'cmd-format',
         label: 'Format Document',
         category: 'Editor',
+        shortcut: 'Shift+Alt+F',
         icon: <Code2 className="h-3.5 w-3.5" />,
         action: () => void handleFormatCode(),
+      },
+      {
+        id: 'cmd-zoom-in',
+        label: 'Editor: Zoom In',
+        category: 'Editor',
+        shortcut: 'Ctrl+=',
+        action: zoomInEditor,
+      },
+      {
+        id: 'cmd-zoom-out',
+        label: 'Editor: Zoom Out',
+        category: 'Editor',
+        shortcut: 'Ctrl+-',
+        action: zoomOutEditor,
+      },
+      {
+        id: 'cmd-zoom-reset',
+        label: 'Editor: Reset Zoom (14px)',
+        category: 'Editor',
+        shortcut: 'Ctrl+0',
+        action: resetEditorZoom,
       },
       {
         id: 'cmd-minimap',
@@ -801,6 +956,9 @@ export default function Workspace() {
       mobileView,
       toggleAiPanel,
       toggleTheme,
+      zoomInEditor,
+      zoomOutEditor,
+      resetEditorZoom,
       resetLayout,
     ]
   );
@@ -825,6 +983,7 @@ export default function Workspace() {
 
       <EditorToolbar
         activeFile={activeFile}
+        fontSize={preferences.editorSettings.fontSize}
         isRunning={isRunning}
         isEditorExpanded={preferences.isEditorExpanded}
         isExplorerCollapsed={preferences.isExplorerCollapsed}
@@ -840,6 +999,9 @@ export default function Workspace() {
         onRedo={() => editorRef.current?.redo()}
         onFind={() => editorRef.current?.triggerFind()}
         onFormat={() => void handleFormatCode()}
+        onZoomIn={zoomInEditor}
+        onZoomOut={zoomOutEditor}
+        onResetZoom={resetEditorZoom}
         onToggleMinimap={toggleMinimap}
         onToggleSplitView={toggleSplitView}
         onOpenEditorSettings={() => setIsSettingsOpen(true)}
@@ -862,6 +1024,10 @@ export default function Workspace() {
                 onCursorChange={(line, column) => setCursorPosition({ line, column })}
                 onSaveShortcut={() => void saveFile()}
                 onRunShortcut={() => void handleRunCode()}
+                onFormatShortcut={() => void handleFormatCode()}
+                onZoomInShortcut={zoomInEditor}
+                onZoomOutShortcut={zoomOutEditor}
+                onResetZoomShortcut={resetEditorZoom}
                 onCommandPaletteShortcut={() => setIsCommandPaletteOpen(true)}
                 onEditorReady={flushPendingNavigation}
               />
@@ -938,6 +1104,7 @@ export default function Workspace() {
 
       {/* A. Top Navigation Bar */}
       <WorkspaceHeader
+        projectName={activeProject?.name}
         activeFileName={activeFile?.name ?? 'Untitled'}
         saveStatus={saveStatus}
         preferences={preferences}
@@ -945,6 +1112,11 @@ export default function Workspace() {
         notifications={notifications}
         userDisplayName={sessionUser?.fullName}
         userEmail={sessionUser?.email}
+        onOpenDashboard={() =>
+          navigate('/dashboard', {
+            state: sessionUser ? { registration: sessionUser } : undefined,
+          })
+        }
         onNewFile={() => setIsNewFileOpen(true)}
         onOpenLocalFile={() => fileInputRef.current?.click()}
         onSaveFile={() => void saveFile()}
@@ -969,6 +1141,32 @@ export default function Workspace() {
           setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
         }
       />
+
+      {/* Tablet & Mobile Active Project Bar (< lg) */}
+      {activeProject ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ide-border)] bg-[var(--ide-surface)] px-3 py-1.5 text-xs lg:hidden">
+          <div className="flex min-w-0 items-center gap-1.5 text-[var(--ide-muted)]">
+            <button
+              type="button"
+              onClick={() =>
+                navigate('/dashboard', {
+                  state: sessionUser ? { registration: sessionUser } : undefined,
+                })
+              }
+              className="shrink-0 font-medium text-[var(--ide-accent-bright)] hover:underline"
+            >
+              Dashboard
+            </button>
+            <span className="text-[var(--ide-subtle)]">/</span>
+            <span className="truncate font-semibold text-[var(--ide-text)]">
+              {activeProject.name}
+            </span>
+          </div>
+          <span className="shrink-0 rounded border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ide-muted)]">
+            {getLanguageById(activeProject.languageId).name}
+          </span>
+        </div>
+      ) : null}
 
       {/* Tablet & Mobile View Switcher (< lg) */}
       <div
@@ -1029,10 +1227,10 @@ export default function Workspace() {
               </span>
               <div className="text-left">
                 <h1 className="text-sm font-bold leading-tight text-[var(--ide-text)]">
-                  Workspace
+                  {activeProject?.name ?? 'Workspace'}
                 </h1>
                 <p className="text-[11px] text-[var(--ide-muted)]">
-                  Write, Compile and Run Code
+                  {activeProject?.description ?? 'Write, Compile and Run Code'}
                 </p>
               </div>
             </div>
