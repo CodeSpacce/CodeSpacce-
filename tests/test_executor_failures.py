@@ -128,6 +128,15 @@ def test_build_docker_command_security(memory):
 
     assert command[command.index("--name") + 1] == "compiler-test"
     assert_docker_security_flags(command, memory)
+    assert command[command.index("--mount") + 1] == "type=bind,src=/tmp/compiler-test,dst=/workspace"
+    assert command[command.index("--workdir") + 1] == "/workspace"
+    assert "gcc:14" in command
+    assert command[-2:] == ["gcc", "main.c"]
+    if hasattr(executor.os, "getuid") and hasattr(executor.os, "getgid"):
+        assert (
+            command[command.index("--user") + 1]
+            == f"{executor.os.getuid()}:{executor.os.getgid()}"
+        )
 
 
 @pytest.mark.parametrize(

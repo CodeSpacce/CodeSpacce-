@@ -595,7 +595,7 @@ def _build_docker_command(
     for key, value in env_vars:
         env_flags.extend(["-e", f"{key}={value}"])
 
-    return [
+    docker_cmd = [
         "docker", "run", "--rm", "--pull", "never", "-i",
         "--log-driver", "none",
         "--name", container_name,
