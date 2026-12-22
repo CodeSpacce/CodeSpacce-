@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import AfterValidator
 
 from app.integrations.backend_contracts import (
     Developer4Settings,
@@ -16,7 +17,16 @@ from app.integrations.backend_contracts import (
     get_workspace_store,
 )
 from app.schemas.github import (
+    GitHubBranchCreateRequest,
+    GitHubBranchCreateResponse,
+    GitHubBranchDeleteResponse,
     GitHubBranchSummary,
+    GitHubCommitDetailResponse,
+    GitHubCommitFileChange,
+    GitHubCommitListResponse,
+    GitHubCommitStats,
+    GitHubCommitSummary,
+    GitHubCommitUserSummary,
     GitHubConnectionStatusResponse,
     GitHubConnectResponse,
     GitHubDisconnectResponse,
@@ -28,9 +38,27 @@ from app.schemas.github import (
     GitHubRepoListResponse,
     GitHubRepoSummary,
     GitHubSyncStatusResponse,
+    validate_commit_path_filter,
+    validate_github_branch_name,
+    validate_github_commit_ref,
 )
-from app.services import github_import_service, github_oauth_service, github_sync_service
-from app.services.github_client import GitHubClient
+from app.services import (
+    github_branch_service,
+    github_commit_service,
+    github_import_service,
+    github_oauth_service,
+    github_sync_service,
+)
+from app.services.d4_exceptions import (
+    ConfigurationError,
+    PermissionDeniedError,
+    RateLimitExceededError,
+    ResourceConflictError,
+    UnauthorizedError,
+    UpstreamServiceError,
+    ValidationFailedError,
+)
+from app.services.github_client import GitHubClient, GitHubCommitEntry, GitHubCommitUserProfile
 
 router = APIRouter(tags=["github"])
 
@@ -41,27 +69,65 @@ def get_github_client(
     return GitHubClient(settings)
 
 
-@router.get("/github/connect", response_model=GitHubConnectResponse)
-def connect_github(
+def _oauth_cookie_samesite(settings: Developer4Settings) -> str:
+    # Top-level GET redirects from github.com require SameSite=Lax (or None with Secure=True).
+    if settings.cookie_samesite == "none" and settings.cookie_secure:
+        return "none"
+    return "lax"
+
+
+def _set_github_state_cookie(
     response: Response,
-    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
-    redirect_to: str | None = Query(default=None),
-) -> GitHubConnectResponse:
-    """Initiate GitHub OAuth linking for the currently authenticated user."""
-    auth_url, state_cookie_token = github_oauth_service.initiate_github_connect(
-        user_id=current_user.id,
-        settings=settings,
-        redirect_to=redirect_to,
-    )
+    *,
+    state_cookie_token: str,
+    settings: Developer4Settings,
+) -> None:
     response.set_cookie(
         key=settings.github_oauth_state_cookie_name,
         value=state_cookie_token,
         max_age=settings.github_oauth_state_expire_minutes * 60,
         httponly=True,
         secure=settings.cookie_secure,
-        samesite="lax",
+        samesite=_oauth_cookie_samesite(settings),
+        domain=settings.cookie_domain,
         path="/github/callback",
+    )
+
+
+def _clear_github_state_cookie(
+    response: Response,
+    *,
+    settings: Developer4Settings,
+) -> None:
+    response.delete_cookie(
+        key=settings.github_oauth_state_cookie_name,
+        path="/github/callback",
+        domain=settings.cookie_domain,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite=_oauth_cookie_samesite(settings),
+    )
+
+
+@router.get("/github/connect", response_model=GitHubConnectResponse)
+def connect_github(
+    response: Response,
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    redirect_to: str | None = Query(default=None),
+) -> GitHubConnectResponse:
+    """Initiate GitHub OAuth linking for the currently authenticated user."""
+    auth_url, state_cookie_token = github_oauth_service.initiate_github_connect(
+        store,
+        user_id=current_user.id,
+        settings=settings,
+        redirect_to=redirect_to,
+    )
+    _set_github_state_cookie(
+        response,
+        state_cookie_token=state_cookie_token,
+        settings=settings,
     )
     return GitHubConnectResponse(authorization_url=auth_url)
 
@@ -69,34 +135,56 @@ def connect_github(
 @router.get("/github/callback")
 def github_callback(
     request: Request,
-    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
     settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
     code: str | None = Query(default=None),
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
-) -> RedirectResponse:
-    """Validate OAuth state, encrypt GitHub token, and redirect back to frontend."""
+) -> Response:
+    """Validate OAuth state cookie + PKCE transaction, store encrypted token, and redirect."""
     state_cookie = request.cookies.get(settings.github_oauth_state_cookie_name)
-    _conn, redirect_url = github_oauth_service.complete_github_callback(
-        store,
-        client,
-        settings,
-        current_user_id=current_user.id,
-        code=code,
-        state=state,
-        state_cookie_token=state_cookie,
-        error=error,
-    )
+    try:
+        _conn, redirect_url = github_oauth_service.complete_github_callback(
+            store,
+            client,
+            settings,
+            code=code,
+            state=state,
+            state_cookie_token=state_cookie,
+            error=error,
+        )
+    except (
+        ValidationFailedError,
+        UnauthorizedError,
+        PermissionDeniedError,
+        ResourceConflictError,
+        RateLimitExceededError,
+        UpstreamServiceError,
+        ConfigurationError,
+    ) as exc:
+        status_map = {
+            ValidationFailedError: status.HTTP_400_BAD_REQUEST,
+            UnauthorizedError: status.HTTP_401_UNAUTHORIZED,
+            PermissionDeniedError: status.HTTP_403_FORBIDDEN,
+            ResourceConflictError: status.HTTP_409_CONFLICT,
+            RateLimitExceededError: status.HTTP_429_TOO_MANY_REQUESTS,
+            UpstreamServiceError: status.HTTP_502_BAD_GATEWAY,
+            ConfigurationError: status.HTTP_503_SERVICE_UNAVAILABLE,
+        }
+        status_code = status_map[type(exc)]
+        body: dict[str, object] = {"detail": str(exc)}
+        headers: dict[str, str] = {}
+        if isinstance(exc, ResourceConflictError) and exc.details is not None:
+            body["conflict"] = exc.details
+        if isinstance(exc, RateLimitExceededError) and exc.retry_after is not None:
+            headers["Retry-After"] = str(exc.retry_after)
+        err_response = JSONResponse(status_code=status_code, content=body, headers=headers)
+        _clear_github_state_cookie(err_response, settings=settings)
+        return err_response
+
     redirect = RedirectResponse(url=redirect_url, status_code=status.HTTP_302_FOUND)
-    redirect.delete_cookie(
-        key=settings.github_oauth_state_cookie_name,
-        path="/github/callback",
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite="lax",
-    )
+    _clear_github_state_cookie(redirect, settings=settings)
     return redirect
 
 
@@ -188,6 +276,204 @@ def list_github_branches(
         GitHubBranchSummary(name=b.name, commit_sha=b.commit_sha, protected=b.protected)
         for b in branches
     ]
+
+
+@router.post(
+    "/github/repositories/{owner}/{repo}/branches",
+    response_model=GitHubBranchCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_github_branch(
+    owner: str,
+    repo: str,
+    payload: GitHubBranchCreateRequest,
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    client: Annotated[GitHubClient, Depends(get_github_client)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+) -> GitHubBranchCreateResponse:
+    """Create a new branch in an authorized GitHub repository."""
+    created = github_branch_service.create_repository_branch(
+        store,
+        client,
+        settings,
+        user_id=current_user.id,
+        owner=owner,
+        repo=repo,
+        branch=payload.branch,
+        source_branch=payload.source_branch,
+        source_sha=payload.source_sha,
+    )
+    return GitHubBranchCreateResponse(
+        name=created.name,
+        ref=f"refs/heads/{created.name}",
+        commit_sha=created.commit_sha,
+        protected=created.protected,
+    )
+
+
+@router.delete(
+    "/github/repositories/{owner}/{repo}/branches/{branch:path}",
+    response_model=GitHubBranchDeleteResponse,
+)
+def delete_github_branch(
+    owner: str,
+    repo: str,
+    branch: Annotated[str, AfterValidator(validate_github_branch_name)],
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    client: Annotated[GitHubClient, Depends(get_github_client)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+) -> GitHubBranchDeleteResponse:
+    """Delete a non-default, non-protected branch in an authorized GitHub repository."""
+    repo_full_name, deleted_branch = github_branch_service.delete_repository_branch(
+        store,
+        client,
+        settings,
+        user_id=current_user.id,
+        owner=owner,
+        repo=repo,
+        branch=branch,
+    )
+    return GitHubBranchDeleteResponse(
+        deleted=True,
+        branch=deleted_branch,
+        repository_full_name=repo_full_name,
+    )
+
+
+def _commit_user_to_schema(
+    profile: GitHubCommitUserProfile | None,
+) -> GitHubCommitUserSummary | None:
+    if profile is None:
+        return None
+    return GitHubCommitUserSummary(
+        id=profile.id,
+        login=profile.login,
+        avatar_url=profile.avatar_url,
+        html_url=profile.html_url,
+    )
+
+
+def _commit_entry_to_schema(entry: GitHubCommitEntry) -> GitHubCommitSummary:
+    return GitHubCommitSummary(
+        sha=entry.sha,
+        short_sha=entry.short_sha,
+        message=entry.message,
+        author_name=entry.author_name,
+        author_email=entry.author_email,
+        author_date=entry.author_date,
+        author_profile=_commit_user_to_schema(entry.author_profile),
+        committer_name=entry.committer_name,
+        committer_email=entry.committer_email,
+        committer_date=entry.committer_date,
+        committer_profile=_commit_user_to_schema(entry.committer_profile),
+        html_url=entry.html_url,
+        parents=entry.parents,
+    )
+
+
+@router.get("/github/repositories/{owner}/{repo}/commits", response_model=GitHubCommitListResponse)
+def list_github_commits(
+    owner: str,
+    repo: str,
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    client: Annotated[GitHubClient, Depends(get_github_client)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    sha: Annotated[str, AfterValidator(validate_github_commit_ref)] | None = Query(
+        default=None, min_length=1, max_length=255
+    ),
+    path: Annotated[str, AfterValidator(validate_commit_path_filter)] | None = Query(
+        default=None, min_length=1, max_length=1024
+    ),
+    page: int = Query(default=1, ge=1, le=1000),
+    per_page: int = Query(default=20, ge=1, le=100),
+) -> GitHubCommitListResponse:
+    """List paginated commit history for an authorized GitHub repository."""
+    commits, has_next, has_previous = github_commit_service.list_repository_commits(
+        store,
+        client,
+        settings,
+        user_id=current_user.id,
+        owner=owner,
+        repo=repo,
+        sha=sha,
+        path=path,
+        page=page,
+        per_page=per_page,
+    )
+    return GitHubCommitListResponse(
+        items=[_commit_entry_to_schema(entry) for entry in commits],
+        page=page,
+        per_page=per_page,
+        has_next=has_next,
+        has_previous=has_previous,
+        next_page=page + 1 if has_next else None,
+        previous_page=page - 1 if has_previous and page > 1 else None,
+        sha=sha,
+        path=path,
+    )
+
+
+@router.get(
+    "/github/repositories/{owner}/{repo}/commits/{ref:path}",
+    response_model=GitHubCommitDetailResponse,
+)
+def get_github_commit_details(
+    owner: str,
+    repo: str,
+    ref: Annotated[str, AfterValidator(validate_github_commit_ref)],
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+    store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    client: Annotated[GitHubClient, Depends(get_github_client)],
+    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+) -> GitHubCommitDetailResponse:
+    """Retrieve individual commit details and bounded changed-file metadata."""
+    detail = github_commit_service.get_repository_commit_details(
+        store,
+        client,
+        settings,
+        user_id=current_user.id,
+        owner=owner,
+        repo=repo,
+        ref=ref,
+    )
+    entry = detail.commit
+    return GitHubCommitDetailResponse(
+        sha=entry.sha,
+        short_sha=entry.short_sha,
+        message=entry.message,
+        author_name=entry.author_name,
+        author_email=entry.author_email,
+        author_date=entry.author_date,
+        author_profile=_commit_user_to_schema(entry.author_profile),
+        committer_name=entry.committer_name,
+        committer_email=entry.committer_email,
+        committer_date=entry.committer_date,
+        committer_profile=_commit_user_to_schema(entry.committer_profile),
+        html_url=entry.html_url,
+        parents=entry.parents,
+        stats=GitHubCommitStats(
+            total=detail.total_changes,
+            additions=detail.additions,
+            deletions=detail.deletions,
+        ),
+        files=[
+            GitHubCommitFileChange(
+                filename=f.filename,
+                previous_filename=f.previous_filename,
+                status=f.status,
+                additions=f.additions,
+                deletions=f.deletions,
+                changes=f.changes,
+                sha=f.sha,
+                patch=f.patch,
+                patch_truncated=f.patch_truncated,
+            )
+            for f in detail.files
+        ],
+    )
 
 
 @router.post("/projects/github/import", response_model=GitHubImportResponse, status_code=status.HTTP_201_CREATED)

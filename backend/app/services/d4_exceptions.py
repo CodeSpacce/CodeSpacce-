@@ -10,6 +10,8 @@ from __future__ import annotations
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
 
+from app.services.token_crypto import MissingEncryptionKeyError, TokenDecryptionError
+
 
 class ResourceNotFoundError(Exception):
     """Raised when a requested resource does not exist in scope."""
@@ -51,6 +53,10 @@ class UpstreamServiceError(Exception):
     """Raised when an external service (e.g., GitHub) fails or times out (HTTP 502)."""
 
 
+class ConfigurationError(Exception):
+    """Raised when required server configuration or encryption keys are missing (HTTP 503)."""
+
+
 def register_developer4_exception_handlers(target_app: FastAPI) -> None:
     """Register consistent JSON error handlers compatible with CodingPlatform Backend."""
     status_map: dict[type[Exception], int] = {
@@ -60,6 +66,8 @@ def register_developer4_exception_handlers(target_app: FastAPI) -> None:
         PayloadTooLargeError: status.HTTP_413_CONTENT_TOO_LARGE,
         UnauthorizedError: status.HTTP_401_UNAUTHORIZED,
         UpstreamServiceError: status.HTTP_502_BAD_GATEWAY,
+        ConfigurationError: status.HTTP_503_SERVICE_UNAVAILABLE,
+        MissingEncryptionKeyError: status.HTTP_503_SERVICE_UNAVAILABLE,
     }
     for exc_type, http_status in status_map.items():
 
@@ -86,5 +94,14 @@ def register_developer4_exception_handlers(target_app: FastAPI) -> None:
             headers=headers,
         )
 
+    def _token_decryption_handler(_request: Request, _exc: TokenDecryptionError) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={
+                "detail": "Stored GitHub credentials could not be decrypted; please reconnect your GitHub account."
+            },
+        )
+
     target_app.add_exception_handler(ResourceConflictError, _conflict_handler)
     target_app.add_exception_handler(RateLimitExceededError, _rate_limit_handler)
+    target_app.add_exception_handler(TokenDecryptionError, _token_decryption_handler)

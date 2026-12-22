@@ -1,10 +1,9 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
-from urllib.parse import quote_plus
-
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from urllib.parse import quote_plus, urlparse
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
@@ -25,6 +24,19 @@ class Settings(BaseSettings):
     google_client_id: str | None = None
     google_client_secret: str | None = None
     google_redirect_uri: str = "http://localhost:8000/auth/google/callback"
+
+    # GitHub OAuth 2.0 & Token Encryption
+    github_client_id: str | None = None
+    github_client_secret: str | None = None
+    github_redirect_uri: str = "http://localhost:8000/github/callback"
+    github_oauth_scopes: str = "read:user repo"
+    github_token_encryption_key: str | None = None
+    github_api_base_url: str = "https://api.github.com"
+    github_oauth_base_url: str = "https://github.com"
+    github_api_timeout_seconds: float = Field(default=15.0, gt=0.5)
+    github_max_retries: int = Field(default=2, ge=0, le=5)
+    github_oauth_state_cookie_name: str = "github_oauth_state"
+    github_oauth_state_expire_minutes: int = Field(default=10, ge=1, le=60)
 
     # JWT & Refresh Sessions
     jwt_secret_key: str | None = None
@@ -109,6 +121,23 @@ class Settings(BaseSettings):
             self.google_client_secret,
             self.google_redirect_uri,
         )
+
+    def require_github_oauth_config(self) -> tuple[str, str, str]:
+        """Return (client_id, client_secret, redirect_uri) for GitHub OAuth or fail explicitly."""
+        client_id = (self.github_client_id or "").strip()
+        client_secret = (self.github_client_secret or "").strip()
+        redirect_uri = (self.github_redirect_uri or "").strip()
+        if not client_id or not client_secret:
+            raise ValueError(
+                "GitHub OAuth credentials are not configured "
+                "(set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)."
+            )
+        parsed = urlparse(redirect_uri)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc or parsed.fragment:
+            raise ValueError(
+                "GITHUB_REDIRECT_URI must be a valid HTTP/HTTPS URL without a fragment."
+            )
+        return client_id, client_secret, redirect_uri
 
 
 @lru_cache

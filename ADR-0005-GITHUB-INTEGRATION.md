@@ -17,8 +17,9 @@ Existing application authentication (`origin/Backend:backend/app/routes/auth.py`
 
 ### A. Strict Separation from CodeSpacce Login Identity
 - Google OAuth remains the sole CodeSpacce login identity provider.
-- GitHub OAuth requires an already-authenticated CodeSpacce user (`Depends(get_current_user)`).
-- The signed GitHub OAuth state JWT (`type="github_oauth_state"`) binds `user_id`, `state`, and `nonce`/`code_verifier` to an HttpOnly cookie so an attacker cannot complete an OAuth callback into another user's account (login-CSRF / account-hijack protection).
+- GitHub OAuth initiation (`GET /github/connect`) requires an already-authenticated CodeSpacce user (`Depends(get_current_user)`).
+- `GET /github/connect` persists a short-lived, single-use server-side `GitHubOAuthTransaction` (`jti`, `user_id`, `state_hash`, server-side PKCE `code_verifier`, `code_challenge`, `redirect_uri`, `redirect_to`, `expires_at`) and sets a signed `HttpOnly` `SameSite=Lax` state cookie JWT (`type="github_oauth_state"`, `sub=user_id`, `jti`, `state`, `code_challenge`, `redirect_to`, `exp`) scoped to `Path=/github/callback`.
+- Because GitHub redirects the user's browser directly to `GET /github/callback` via top-level `GET` without an `Authorization: Bearer` header, `GET /github/callback` authenticates the OAuth transaction using the signed `HttpOnly` state cookie, constant-time `state` verification, JWT expiration, verified `user_id`, PKCE `code_verifier`/`code_challenge` verification, and atomic one-time `jti` consumption—never accepting a `user_id` query parameter.
 
 ### B. OAuth App vs. GitHub App
 - **Recommended MVP choice:** **GitHub OAuth App** with least-privilege scopes (`read:user` + `repo` only when private repo push/pull is required, or `public_repo` for public-only workflows), while designing `GitHubConnection` columns (`refresh_token_encrypted`, `token_expires_at`, `installation_id`) to cleanly support upgrading to a **GitHub App** (fine-grained per-repo permissions + expiring user tokens) without breaking the model.
@@ -35,6 +36,8 @@ Existing application authentication (`origin/Backend:backend/app/routes/auth.py`
    - `id`, `user_id` (unique FK `users.id CASCADE`), `github_user_id` (unique), `github_login`, `access_token_encrypted` (`Text`), `refresh_token_encrypted` (`Text` nullable), `token_type`, `scopes`, `token_expires_at`, `connected_at`, `updated_at`.
 2. **`RepositoryLink`** (`repository_links`):
    - `id`, `project_id` (unique FK `projects.id CASCADE`), `github_connection_id` (FK `github_connections.id SET NULL` nullable), `repository_id`, `repository_full_name`, `default_branch`, `selected_branch`, `last_synced_sha`, `last_synced_at`, `sync_status`, `created_at`, `updated_at`.
+3. **`GitHubOAuthTransaction`** (`github_oauth_transactions`):
+   - `jti` (PK `String`), `user_id` (FK `users.id CASCADE`), `state_hash`, `code_verifier`, `code_challenge`, `redirect_uri`, `redirect_to`, `expires_at`, `created_at`, `consumed_at` (nullable, atomically set once to prevent replay).
 
 ### E. Safe Repository Operations
 - **No host code execution:** Never invoke `git` hooks, repo scripts, or build commands on the API server; use synchronous `httpx.Client` against GitHub REST & Git Data APIs (trees, blobs, commits, refs) inside synchronous FastAPI routes.
