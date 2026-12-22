@@ -56,8 +56,17 @@ function toPayload(file: WorkspaceFile): WorkspaceFilePayload {
 }
 
 export const workspaceService = {
-  isRemotePersistenceAvailable(): boolean {
-    return isApiConfigured();
+  /**
+   * Remote file saving requires a configured backend, an active backend session,
+   * and numeric backend project/file IDs matching PATCH /projects/{project_id}/files/{file_id}.
+   */
+  isRemotePersistenceAvailable(
+    projectId?: string | null,
+    fileId?: string | null,
+    accessToken?: string | null
+  ): boolean {
+    if (!isApiConfigured() || !accessToken) return false;
+    return Boolean(projectId && /^\d+$/.test(projectId) && fileId && /^\d+$/.test(fileId));
   },
 
   /**
@@ -88,7 +97,10 @@ export const workspaceService = {
     activeFileId: string | null,
     openTabIds: string[]
   ): WorkspacePersistenceResult {
-    saveWorkspaceFiles(files);
+    const fileSave = saveWorkspaceFiles(files);
+    if (!fileSave.ok) {
+      return { source: 'local', savedAt: Date.now(), error: fileSave.error };
+    }
     try {
       if (activeFileId) {
         window.localStorage.setItem('codespacce-active-file-id', activeFileId);
@@ -96,10 +108,14 @@ export const workspaceService = {
         window.localStorage.removeItem('codespacce-active-file-id');
       }
       window.localStorage.setItem('codespacce-open-tab-ids', JSON.stringify(openTabIds));
-    } catch {
-      // Ignore storage quota errors
+      return { source: 'local', savedAt: Date.now() };
+    } catch (error) {
+      return {
+        source: 'local',
+        savedAt: Date.now(),
+        error: error instanceof Error ? error.message : 'Unable to save workspace metadata locally.',
+      };
     }
-    return { source: 'local', savedAt: Date.now() };
   },
 
   /**

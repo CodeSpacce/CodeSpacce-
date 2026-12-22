@@ -2,12 +2,16 @@ import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { lazy, Suspense } from 'react';
 import { Link, Route, Routes, useLocation } from 'react-router-dom';
 import { Spinner } from './components/ui';
+import ProtectedRoute from './components/auth/ProtectedRoute';
 import AuthLayout from './layouts/AuthLayout';
 import Dashboard from './pages/Dashboard';
+import ForgotPassword from './pages/ForgotPassword';
 import Landing from './pages/Landing';
 import Login from './pages/Login';
 import NotFound from './pages/NotFound';
+import ProfileSetup from './pages/ProfileSetup';
 import Register from './pages/Register';
+import ResetPassword from './pages/ResetPassword';
 import VerifyOTP from './pages/VerifyOTP';
 
 const Workspace = lazy(() => import('./pages/Workspace'));
@@ -61,14 +65,38 @@ function getRouteShellConfig(pathname: string) {
           </Link>
         ),
       };
-    case '/dashboard':
+    case '/forgot-password':
       return {
-        maxWidthClass: 'max-w-[680px] lg:max-w-[760px]',
+        maxWidthClass: 'max-w-[430px] md:max-w-[470px]',
         showThemeToggle: true,
         headerAction: (
-          <Link to="/" className="cs-pill-link">
+          <Link to="/login" className="cs-pill-link">
             <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-            <span>Home</span>
+            <span className="sm:hidden">Login</span>
+            <span className="hidden sm:inline">Back to login</span>
+          </Link>
+        ),
+      };
+    case '/reset-password':
+      return {
+        maxWidthClass: 'max-w-[430px] md:max-w-[470px]',
+        showThemeToggle: true,
+        headerAction: (
+          <Link to="/login" className="cs-pill-link">
+            <ArrowLeft className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            <span className="sm:hidden">Login</span>
+            <span className="hidden sm:inline">Back to login</span>
+          </Link>
+        ),
+      };
+    case '/profile-setup':
+      return {
+        maxWidthClass: 'max-w-[450px] md:max-w-[500px]',
+        showThemeToggle: true,
+        headerAction: (
+          <Link to="/dashboard" className="cs-pill-link">
+            <span>Dashboard</span>
+            <ArrowRight className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
           </Link>
         ),
       };
@@ -88,8 +116,9 @@ function getRouteShellConfig(pathname: string) {
 
 export default function App() {
   const { pathname } = useLocation();
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
 
-  if (pathname.replace(/\/+$/, '') === '/workspace') {
+  if (normalizedPath === '/workspace') {
     return (
       <Suspense
         fallback={
@@ -102,6 +131,14 @@ export default function App() {
           <Route path="/workspace" element={<Workspace />} />
         </Routes>
       </Suspense>
+    );
+  }
+
+  if (normalizedPath === '/dashboard') {
+    return (
+      <Routes>
+        <Route path="/dashboard" element={<Dashboard />} />
+      </Routes>
     );
   }
 
@@ -118,7 +155,16 @@ export default function App() {
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/verify-otp" element={<VerifyOTP />} />
-        <Route path="/dashboard" element={<Dashboard />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route
+          path="/profile-setup"
+          element={
+            <ProtectedRoute allowRouteDemoState>
+              <ProfileSetup />
+            </ProtectedRoute>
+          }
+        />
         <Route path="*" element={<NotFound />} />
       </Routes>
     </AuthLayout>

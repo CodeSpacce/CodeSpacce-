@@ -12,6 +12,10 @@ interface UseMonacoEditorOptions {
   onCursorChange: (line: number, column: number) => void;
   onSaveShortcut?: () => void;
   onRunShortcut?: () => void;
+  onFormatShortcut?: () => void;
+  onZoomInShortcut?: () => void;
+  onZoomOutShortcut?: () => void;
+  onResetZoomShortcut?: () => void;
   onCommandPaletteShortcut?: () => void;
   onReady?: () => void;
 }
@@ -20,6 +24,10 @@ export function useMonacoEditor({
   onCursorChange,
   onSaveShortcut,
   onRunShortcut,
+  onFormatShortcut,
+  onZoomInShortcut,
+  onZoomOutShortcut,
+  onResetZoomShortcut,
   onCommandPaletteShortcut,
   onReady,
 }: UseMonacoEditorOptions) {
@@ -33,6 +41,14 @@ export function useMonacoEditor({
   onSaveRef.current = onSaveShortcut;
   const onRunRef = useRef(onRunShortcut);
   onRunRef.current = onRunShortcut;
+  const onFormatRef = useRef(onFormatShortcut);
+  onFormatRef.current = onFormatShortcut;
+  const onZoomInRef = useRef(onZoomInShortcut);
+  onZoomInRef.current = onZoomInShortcut;
+  const onZoomOutRef = useRef(onZoomOutShortcut);
+  onZoomOutRef.current = onZoomOutShortcut;
+  const onResetZoomRef = useRef(onResetZoomShortcut);
+  onResetZoomRef.current = onResetZoomShortcut;
   const onPaletteRef = useRef(onCommandPaletteShortcut);
   onPaletteRef.current = onCommandPaletteShortcut;
   const onReadyRef = useRef(onReady);
@@ -78,6 +94,15 @@ export function useMonacoEditor({
       disposablesRef.current.push(
         editor.onKeyDown((event) => {
           const isMod = event.ctrlKey || event.metaKey;
+
+          // Shift + Alt + F: Format Document
+          if (!isMod && event.shiftKey && event.altKey && event.keyCode === monacoInstance.KeyCode.KeyF) {
+            event.preventDefault();
+            event.stopPropagation();
+            onFormatRef.current?.();
+            return;
+          }
+
           if (!isMod || event.altKey) return;
 
           if (!event.shiftKey && event.keyCode === monacoInstance.KeyCode.KeyS) {
@@ -92,6 +117,28 @@ export function useMonacoEditor({
             event.preventDefault();
             event.stopPropagation();
             onRunRef.current?.();
+          } else if (
+            event.keyCode === monacoInstance.KeyCode.Equal ||
+            event.keyCode === monacoInstance.KeyCode.NumpadAdd
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            onZoomInRef.current?.();
+          } else if (
+            event.keyCode === monacoInstance.KeyCode.Minus ||
+            event.keyCode === monacoInstance.KeyCode.NumpadSubtract
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            onZoomOutRef.current?.();
+          } else if (
+            !event.shiftKey &&
+            (event.keyCode === monacoInstance.KeyCode.Digit0 ||
+              event.keyCode === monacoInstance.KeyCode.Numpad0)
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            onResetZoomRef.current?.();
           } else if (event.shiftKey && event.keyCode === monacoInstance.KeyCode.KeyP) {
             event.preventDefault();
             event.stopPropagation();
@@ -151,6 +198,34 @@ export function useMonacoEditor({
     return false;
   }, []);
 
+  const applyFormattedContent = useCallback((nextContent: string): boolean => {
+    const editor = editorRef.current;
+    const model = editor?.getModel();
+    if (!editor || !model) return false;
+
+    const currentValue = model.getValue();
+    if (currentValue === nextContent) return true;
+
+    const position = editor.getPosition();
+    editor.pushUndoStop();
+    const applied = editor.executeEdits('codespacce-format', [
+      {
+        range: model.getFullModelRange(),
+        text: nextContent,
+        forceMoveMarkers: true,
+      },
+    ]);
+    editor.pushUndoStop();
+
+    if (applied && position) {
+      const safeLine = Math.min(position.lineNumber, model.getLineCount());
+      const safeCol = Math.min(position.column, model.getLineMaxColumn(safeLine));
+      editor.setPosition({ lineNumber: safeLine, column: safeCol });
+    }
+    editor.focus();
+    return applied;
+  }, []);
+
   const focus = useCallback(() => {
     editorRef.current?.focus();
   }, []);
@@ -190,6 +265,7 @@ export function useMonacoEditor({
     triggerReplace,
     triggerSuggest,
     formatDocument,
+    applyFormattedContent,
     focus,
     revealPosition,
     getSelectedText,

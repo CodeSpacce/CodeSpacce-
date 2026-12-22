@@ -178,7 +178,7 @@ cleanup() {
 
 trap cleanup INT TERM EXIT
 
-echo "[Backend] Starting FastAPI backend on http://127.0.0.1:8000 ..."
+echo "[Backend] Starting FastAPI backend on http://localhost:8000 ..."
 (
   cd "$BACKEND_DIR"
   exec env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. \
@@ -187,7 +187,7 @@ echo "[Backend] Starting FastAPI backend on http://127.0.0.1:8000 ..."
 ) &
 PIDS+=($!)
 
-echo "[Compiler] Starting Compiler Engine on http://127.0.0.1:8001 ..."
+echo "[Compiler] Starting Compiler Engine on http://localhost:8001 ..."
 (
   cd "$ROOT_DIR"
   exec env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. \
@@ -196,11 +196,12 @@ echo "[Compiler] Starting Compiler Engine on http://127.0.0.1:8001 ..."
 ) &
 PIDS+=($!)
 
-echo "[Frontend] Starting Vite dev server on http://127.0.0.1:5173 ..."
+echo "[Frontend] Starting Vite dev server on http://localhost:5173 ..."
 (
   cd "$FRONTEND_DIR"
-  exec env VITE_API_BASE_URL="${VITE_API_BASE_URL:-http://127.0.0.1:8000}" \
-    npm run dev -- --host 127.0.0.1 --port 5173 \
+  exec env VITE_API_BASE_URL="${VITE_API_BASE_URL:-http://localhost:8000}" \
+    VITE_COMPILER_API_BASE_URL="${VITE_COMPILER_API_BASE_URL:-http://localhost:8001}" \
+    npm run dev -- --host localhost --port 5173 \
     >"$LOG_DIR/frontend.log" 2>&1
 ) &
 PIDS+=($!)
@@ -210,9 +211,9 @@ sleep 2
 echo ""
 echo "=========================================================="
 echo " CodeSpacce services are running:"
-echo "   Frontend : http://127.0.0.1:5173"
-echo "   Backend  : http://127.0.0.1:8000/docs"
-echo "   Compiler : http://127.0.0.1:8001/docs"
+echo "   Frontend : http://localhost:5173"
+echo "   Backend  : http://localhost:8000/docs"
+echo "   Compiler : http://localhost:8001/docs"
 echo " Logs:"
 echo "   $LOG_DIR/frontend.log"
 echo "   $LOG_DIR/backend.log"

@@ -27,6 +27,7 @@ import { type ReactNode, useCallback, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useDismiss } from '../../hooks/useDismiss';
 import { useTheme } from '../../hooks/useTheme';
+import { useAuth } from '../../contexts/AuthContext';
 import type {
   SaveStatus,
   WorkspaceNotification,
@@ -37,6 +38,7 @@ import { CodeSpacceMark } from '../CodeSpacceLogo';
 type OpenMenu = 'file' | 'options' | 'view' | 'notifications' | 'profile' | null;
 
 interface WorkspaceHeaderProps {
+  projectName?: string;
   activeFileName: string;
   saveStatus: SaveStatus;
   preferences: WorkspacePreferences;
@@ -44,6 +46,7 @@ interface WorkspaceHeaderProps {
   notifications: ReadonlyArray<WorkspaceNotification>;
   userDisplayName?: string;
   userEmail?: string;
+  onOpenDashboard?: () => void;
   onNewFile: () => void;
   onOpenLocalFile: () => void;
   onSaveFile: () => void;
@@ -101,6 +104,7 @@ function MenuItem({ icon, label, shortcut, checked, onClick }: MenuItemProps) {
 }
 
 export default function WorkspaceHeader({
+  projectName,
   activeFileName,
   saveStatus,
   preferences,
@@ -108,6 +112,7 @@ export default function WorkspaceHeader({
   notifications,
   userDisplayName,
   userEmail,
+  onOpenDashboard,
   onNewFile,
   onOpenLocalFile,
   onSaveFile,
@@ -130,6 +135,7 @@ export default function WorkspaceHeader({
 }: WorkspaceHeaderProps) {
   const navigate = useNavigate();
   const { isDark, toggleTheme } = useTheme();
+  const { user: authUser, logout } = useAuth();
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const headerRef = useRef<HTMLElement>(null);
 
@@ -140,11 +146,12 @@ export default function WorkspaceHeader({
     setOpenMenu((prev) => (prev === menu ? null : menu));
   };
 
+  const resolvedDisplayName = userDisplayName?.trim() || authUser?.fullName?.trim();
+  const resolvedEmail = userEmail?.trim() || authUser?.email?.trim();
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const displayName = userDisplayName?.trim() || 'Local Session';
-  const initials = userDisplayName?.trim()
-    ? userDisplayName
-        .trim()
+  const displayName = resolvedDisplayName || 'Local Session';
+  const initials = resolvedDisplayName
+    ? resolvedDisplayName
         .split(/\s+/)
         .slice(0, 2)
         .map((part) => part[0]?.toUpperCase() ?? '')
@@ -396,7 +403,21 @@ export default function WorkspaceHeader({
       <div className="hidden min-w-0 items-center gap-3 text-xs lg:flex">
         <div className="flex items-center gap-1.5 text-[var(--ide-muted)]">
           <Home className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>Workspace</span>
+          {projectName && onOpenDashboard ? (
+            <>
+              <button
+                type="button"
+                onClick={onOpenDashboard}
+                className="transition-colors hover:text-[var(--ide-text)] hover:underline"
+              >
+                Dashboard
+              </button>
+              <span className="text-[var(--ide-subtle)]">/</span>
+              <span className="max-w-[140px] truncate">{projectName}</span>
+            </>
+          ) : (
+            <span>Workspace</span>
+          )}
           <span className="text-[var(--ide-subtle)]">/</span>
           <span className="max-w-[160px] truncate font-medium text-[var(--ide-text)]">
             {activeFileName || 'Untitled'}
@@ -415,7 +436,7 @@ export default function WorkspaceHeader({
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         <button
           type="button"
-          onClick={() => navigate('/dashboard')}
+          onClick={() => (onOpenDashboard ? onOpenDashboard() : navigate('/dashboard'))}
           title="Go to Dashboard"
           aria-label="Go to Dashboard"
           className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] sm:h-8 sm:w-8 md:hidden"
@@ -561,7 +582,7 @@ export default function WorkspaceHeader({
               <div className="border-b border-[var(--ide-border)] px-2.5 py-2">
                 <p className="truncate text-xs font-semibold text-[var(--ide-text)]">{displayName}</p>
                 <p className="truncate text-[11px] text-[var(--ide-muted)]">
-                  {userEmail || 'Unauthenticated local session'}
+                  {resolvedEmail || 'Unauthenticated local session'}
                 </p>
               </div>
               <div className="pt-1">
@@ -582,13 +603,13 @@ export default function WorkspaceHeader({
                   }}
                 />
                 <div className="my-1 border-t border-[var(--ide-border)]" />
-                {userDisplayName ? (
+                {resolvedDisplayName ? (
                   <MenuItem
                     icon={<LogOut className="h-3.5 w-3.5" />}
                     label="Exit to Login"
                     onClick={() => {
                       closeMenu();
-                      navigate('/login');
+                      void logout().finally(() => navigate('/login', { replace: true }));
                     }}
                   />
                 ) : (

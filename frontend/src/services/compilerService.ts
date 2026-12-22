@@ -1,6 +1,12 @@
-import { apiRequest, isApiConfigured } from '../api/client';
+import {
+  ApiClientError,
+  compilerRequest,
+  getCompilerBaseUrl,
+  isCompilerApiConfigured,
+} from '../api/client';
 import { API_ENDPOINTS } from '../api/endpoints';
 import type {
+  CompilerExecutionStatus,
   CompilerRunResult,
   LanguageId,
   WorkspaceFile,
@@ -8,16 +14,29 @@ import type {
 } from '../types/workspace';
 
 export interface CompilerExecutePayload {
-  languageId: LanguageId;
-  compilerVersion: string;
-  fileName: string;
-  code: string;
+  language: Extract<LanguageId, 'c' | 'cpp' | 'python' | 'java'>;
+  source_code: string;
   stdin: string;
 }
 
-function checkBalancedDelimiters(
-  file: WorkspaceFile
-): WorkspaceProblem[] {
+export interface BackendExecutionResponse {
+  status: string;
+  stdout?: string;
+  stderr?: string;
+  compile_output?: string;
+  time?: number | null;
+  memory?: number | null;
+}
+
+const COMPILER_API_LANGUAGES = new Set<LanguageId>(['c', 'cpp', 'python', 'java']);
+
+function isRemoteCompiledLanguage(
+  languageId: LanguageId
+): languageId is CompilerExecutePayload['language'] {
+  return COMPILER_API_LANGUAGES.has(languageId);
+}
+
+function checkBalancedDelimiters(file: WorkspaceFile): WorkspaceProblem[] {
   const problems: WorkspaceProblem[] = [];
   const stack: Array<{ char: string; line: number; col: number }> = [];
   const pairs: Record<string, string> = { '(': ')', '{': '}', '[': ']' };
@@ -85,6 +104,71 @@ function checkBalancedDelimiters(
   return problems;
 }
 
+function parseDiagnosticProblems(
+  file: WorkspaceFile,
+  text: string,
+  severity: 'error' | 'warning' = 'error'
+): WorkspaceProblem[] {
+  if (!text.trim()) return [];
+  const problems: WorkspaceProblem[] = [];
+  const seen = new Set<string>();
+  const lines = text.split(/\r?\n/);
+
+  for (const rawLine of lines) {
+    // Matches GCC/Clang/Java lines like: main.c:4:12: error: expected ';'
+    // or Main.java:3: error: ';' expected
+    const cStyleMatch = rawLine.match(
+      /^(?:.*[/\\])?([^:\s]+):(\d+):(?:(\d+):)?\s*(?:(warning|error|note):\s*)?(.+)$/i
+    );
+    if (cStyleMatch) {
+      const line = Math.max(1, Number.parseInt(cStyleMatch[2], 10));
+      const column = cStyleMatch[3] ? Math.max(1, Number.parseInt(cStyleMatch[3], 10)) : 1;
+      const kind = (cStyleMatch[4] ?? '').toLowerCase();
+      const message = cStyleMatch[5].trim();
+      const mappedSeverity = kind === 'warning' || kind === 'note' ? 'warning' : severity;
+      const key = `${line}:${column}:${message}`;
+      if (!seen.has(key) && message) {
+        seen.add(key);
+        problems.push({
+          id: `prob-remote-${file.id}-${line}-${column}-${problems.length}`,
+          fileId: file.id,
+          fileName: file.name,
+          line,
+          column,
+          severity: mappedSeverity,
+          message,
+          origin: 'compiler',
+          sourceLabel: 'Compiler',
+        });
+      }
+      continue;
+    }
+
+    // Matches Python traceback lines like: File "main.py", line 2
+    const pyMatch = rawLine.match(/File\s+"[^"]+",\s+line\s+(\d+)/i);
+    if (pyMatch) {
+      const line = Math.max(1, Number.parseInt(pyMatch[1], 10));
+      const key = `${line}:1:py-trace`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        problems.push({
+          id: `prob-remote-${file.id}-${line}-1-${problems.length}`,
+          fileId: file.id,
+          fileName: file.name,
+          line,
+          column: 1,
+          severity,
+          message: rawLine.trim(),
+          origin: 'compiler',
+          sourceLabel: 'Compiler',
+        });
+      }
+    }
+  }
+
+  return problems;
+}
+
 function extractMockPrintedOutput(file: WorkspaceFile, stdin: string): string {
   const lines = file.content.split('\n');
   const outputs: string[] = [];
@@ -94,7 +178,6 @@ function extractMockPrintedOutput(file: WorkspaceFile, stdin: string): string {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#')) continue;
 
-    // Match string literals inside cout, printf, print, console.log, System.out.println
     if (
       trimmed.includes('cout') ||
       trimmed.includes('printf') ||
@@ -159,57 +242,28 @@ function executeLocalJavascript(file: WorkspaceFile): {
           severity: 'error',
           message,
           origin: 'compiler',
-          sourceLabel: 'Compiler',
+          sourceLabel: 'Browser JS',
         },
       ],
     };
   }
 }
 
-/**
- * Clearly separated mock execution adapter for Phase 2 UI development.
- * Never pretends to be a remote server compiler.
- */
-async function runMockCompilerAdapter(
-  file: WorkspaceFile,
-  stdin: string
-): Promise<CompilerRunResult> {
+function executeBrowserRuntime(file: WorkspaceFile): CompilerRunResult | null {
   const startedAt = performance.now();
-  await new Promise((resolve) => window.setTimeout(resolve, 420));
-
-  if (!file.content.trim()) {
-    const durationMs = Math.round(performance.now() - startedAt);
-    return {
-      isMock: true,
-      status: 'error',
-      stdout: '',
-      stderr: `${file.name}: Source file is empty. Write code before running.`,
-      durationMs,
-      compilerVersion: file.compilerVersion,
-      problems: [
-        {
-          id: `prob-empty-${file.id}`,
-          fileId: file.id,
-          fileName: file.name,
-          line: 1,
-          column: 1,
-          severity: 'warning',
-          message: 'Source file is empty.',
-          origin: 'compiler',
-          sourceLabel: 'Compiler',
-        },
-      ],
-    };
-  }
 
   if (file.languageId === 'html') {
     const durationMs = Math.round(performance.now() - startedAt);
     return {
-      isMock: true,
+      isMock: false,
+      executionSource: 'browser-runtime',
       status: 'success',
-      stdout: 'Rendered local HTML5 preview in sandboxed iframe.',
+      executionStatus: 'accepted',
+      stdout: 'Rendered HTML5 preview in sandboxed browser iframe.',
       stderr: '',
+      compileOutput: '',
       durationMs,
+      memoryKb: null,
       compilerVersion: file.compilerVersion,
       problems: [],
       previewHtml: file.content,
@@ -221,21 +275,32 @@ async function runMockCompilerAdapter(
     const durationMs = Math.round(performance.now() - startedAt);
     if (problems.length > 0) {
       return {
-        isMock: true,
+        isMock: false,
+        executionSource: 'browser-runtime',
         status: 'error',
+        executionStatus: 'compilation_error',
         stdout: '',
-        stderr: problems.map((p) => `${p.fileName}:${p.line}:${p.column}: ${p.message}`).join('\n'),
+        stderr: '',
+        compileOutput: problems
+          .map((p) => `${p.fileName}:${p.line}:${p.column}: ${p.message}`)
+          .join('\n'),
         durationMs,
+        memoryKb: null,
         compilerVersion: file.compilerVersion,
         problems,
       };
     }
+
     return {
-      isMock: true,
+      isMock: false,
+      executionSource: 'browser-runtime',
       status: 'success',
-      stdout: 'CSS syntax check passed (local preview mode).',
+      executionStatus: 'accepted',
+      stdout: 'CSS syntax check passed and rendered in browser preview iframe.',
       stderr: '',
+      compileOutput: '',
       durationMs,
+      memoryKb: null,
       compilerVersion: file.compilerVersion,
       problems: [],
       previewHtml: `<!doctype html><html><head><style>${file.content}</style></head><body style="padding:16px;font-family:system-ui,sans-serif;"><div class="workspace-card">CSS Preview Target (.workspace-card)</div></body></html>`,
@@ -246,15 +311,33 @@ async function runMockCompilerAdapter(
     const jsResult = executeLocalJavascript(file);
     const durationMs = Math.round(performance.now() - startedAt);
     return {
-      isMock: true,
+      isMock: false,
+      executionSource: 'browser-runtime',
       status: jsResult.stderr ? 'error' : 'success',
+      executionStatus: jsResult.stderr ? 'runtime_error' : 'accepted',
       stdout: jsResult.stdout,
       stderr: jsResult.stderr,
+      compileOutput: '',
       durationMs,
+      memoryKb: null,
       compilerVersion: file.compilerVersion,
       problems: jsResult.problems,
     };
   }
+
+  return null;
+}
+
+/**
+ * Offline fallback mock execution adapter used ONLY when VITE_COMPILER_API_BASE_URL
+ * is unconfigured (or when Node.js Simulated compiler option is explicitly chosen).
+ */
+async function runMockCompilerAdapter(
+  file: WorkspaceFile,
+  stdin: string
+): Promise<CompilerRunResult> {
+  const startedAt = performance.now();
+  await new Promise((resolve) => window.setTimeout(resolve, 260));
 
   const problems = checkBalancedDelimiters(file);
   const durationMs = Math.round(performance.now() - startedAt);
@@ -262,10 +345,16 @@ async function runMockCompilerAdapter(
   if (problems.length > 0) {
     return {
       isMock: true,
+      executionSource: 'mock-adapter',
       status: 'error',
+      executionStatus: 'compilation_error',
       stdout: '',
-      stderr: problems.map((p) => `${p.fileName}:${p.line}:${p.column}: ${p.message}`).join('\n'),
+      stderr: '',
+      compileOutput: problems
+        .map((p) => `${p.fileName}:${p.line}:${p.column}: ${p.message}`)
+        .join('\n'),
       durationMs,
+      memoryKb: null,
       compilerVersion: file.compilerVersion,
       problems,
     };
@@ -273,30 +362,235 @@ async function runMockCompilerAdapter(
 
   return {
     isMock: true,
+    executionSource: 'mock-adapter',
     status: 'success',
+    executionStatus: 'accepted',
     stdout: extractMockPrintedOutput(file, stdin),
     stderr: '',
+    compileOutput: '',
     durationMs,
+    memoryKb: null,
+    compilerVersion: file.compilerVersion,
+    problems: [],
+  };
+}
+
+const VALID_BACKEND_STATUSES = new Set<CompilerExecutionStatus>([
+  'accepted',
+  'compilation_error',
+  'runtime_error',
+  'time_limit_exceeded',
+  'docker_unavailable',
+  'internal_error',
+]);
+
+function normalizeBackendResponse(
+  raw: unknown,
+  file: WorkspaceFile
+): CompilerRunResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      isMock: false,
+      executionSource: 'error',
+      status: 'error',
+      executionStatus: 'invalid_response',
+      stdout: '',
+      stderr: 'Compiler service returned an invalid response payload.',
+      compileOutput: '',
+      durationMs: null,
+      memoryKb: null,
+      compilerVersion: file.compilerVersion,
+      problems: [],
+    };
+  }
+
+  const record = raw as Record<string, unknown>;
+  if (typeof record.status !== 'string' || !record.status.trim()) {
+    return {
+      isMock: false,
+      executionSource: 'error',
+      status: 'error',
+      executionStatus: 'invalid_response',
+      stdout: '',
+      stderr: 'Compiler service response is missing a valid execution status.',
+      compileOutput: '',
+      durationMs: null,
+      memoryKb: null,
+      compilerVersion: file.compilerVersion,
+      problems: [],
+    };
+  }
+
+  const rawStatus = record.status.trim().toLowerCase() as CompilerExecutionStatus;
+  const executionStatus: CompilerExecutionStatus = VALID_BACKEND_STATUSES.has(rawStatus)
+    ? rawStatus
+    : 'internal_error';
+
+  const stdout = typeof record.stdout === 'string' ? record.stdout : '';
+  const stderr = typeof record.stderr === 'string' ? record.stderr : '';
+  const compileOutput = typeof record.compile_output === 'string' ? record.compile_output : '';
+
+  const durationMs =
+    typeof record.time === 'number' && Number.isFinite(record.time) && record.time >= 0
+      ? Math.round(record.time * 1000)
+      : null;
+
+  const memoryKb =
+    typeof record.memory === 'number' && Number.isFinite(record.memory) && record.memory >= 0
+      ? Math.round(record.memory)
+      : null;
+
+  const isSuccess = executionStatus === 'accepted';
+  const problems = [
+    ...parseDiagnosticProblems(file, compileOutput, 'error'),
+    ...parseDiagnosticProblems(file, stderr, 'error'),
+  ];
+
+  return {
+    isMock: false,
+    executionSource: 'compiler-api',
+    status: isSuccess ? 'success' : 'error',
+    executionStatus,
+    stdout,
+    stderr,
+    compileOutput,
+    durationMs,
+    memoryKb,
+    compilerVersion: file.compilerVersion,
+    problems,
+  };
+}
+
+export function mapCompilerClientError(
+  error: unknown,
+  file: WorkspaceFile
+): CompilerRunResult {
+  if (error instanceof ApiClientError) {
+    let executionStatus: CompilerExecutionStatus = 'internal_error';
+    let message = error.message;
+
+    if (error.code === 'TIMEOUT') {
+      executionStatus = 'timeout';
+      message = 'Compiler request timed out before execution finished.';
+    } else if (error.code === 'NETWORK_ERROR') {
+      executionStatus = 'service_unavailable';
+      const url = getCompilerBaseUrl() || 'configured compiler service';
+      message = `Compiler execution service (${url}) is unavailable. Ensure the compiler engine is running on port 8001.`;
+    } else if (error.code === 'INVALID_RESPONSE') {
+      executionStatus = 'invalid_response';
+    } else if (error.code === 'VALIDATION_ERROR') {
+      executionStatus = 'validation_error';
+    } else if (error.code === 'NOT_FOUND') {
+      executionStatus = 'internal_error';
+      message = `Compiler endpoint (${API_ENDPOINTS.compiler.execute}) returned 404 Not Found. Verify VITE_COMPILER_API_BASE_URL points to the Compiler Engine (:8001).`;
+    }
+
+    return {
+      isMock: false,
+      executionSource: 'error',
+      status: 'error',
+      executionStatus,
+      stdout: '',
+      stderr: message,
+      compileOutput: '',
+      durationMs: null,
+      memoryKb: null,
+      compilerVersion: file.compilerVersion,
+      problems: [],
+    };
+  }
+
+  return {
+    isMock: false,
+    executionSource: 'error',
+    status: 'error',
+    executionStatus: 'internal_error',
+    stdout: '',
+    stderr:
+      error instanceof Error
+        ? error.message
+        : 'Compiler execution encountered an unexpected error.',
+    compileOutput: '',
+    durationMs: null,
+    memoryKb: null,
     compilerVersion: file.compilerVersion,
     problems: [],
   };
 }
 
 export const compilerService = {
+  isCompilerEngineConfigured(): boolean {
+    return isCompilerApiConfigured();
+  },
+
+  getCompilerEngineUrl(): string {
+    return getCompilerBaseUrl();
+  },
+
+  async checkHealth(): Promise<{ status: string; service?: string }> {
+    return compilerRequest<{ status: string; service?: string }>(
+      API_ENDPOINTS.compiler.health,
+      { method: 'GET' }
+    );
+  },
+
   async execute(file: WorkspaceFile, stdin: string): Promise<CompilerRunResult> {
-    if (isApiConfigured()) {
-      return apiRequest<CompilerRunResult>(API_ENDPOINTS.compiler.execute, {
-        method: 'POST',
-        body: JSON.stringify({
-          languageId: file.languageId,
-          compilerVersion: file.compilerVersion,
-          fileName: file.name,
-          code: file.content,
-          stdin,
-        } satisfies CompilerExecutePayload),
-      });
+    if (!file.content.trim()) {
+      return {
+        isMock: false,
+        executionSource: 'error',
+        status: 'error',
+        executionStatus: 'validation_error',
+        stdout: '',
+        stderr: `${file.name}: Source code cannot be empty or whitespace only.`,
+        compileOutput: '',
+        durationMs: null,
+        memoryKb: null,
+        compilerVersion: file.compilerVersion,
+        problems: [
+          {
+            id: `prob-empty-${file.id}`,
+            fileId: file.id,
+            fileName: file.name,
+            line: 1,
+            column: 1,
+            severity: 'warning',
+            message: 'Source file is empty.',
+            origin: 'compiler',
+            sourceLabel: 'Compiler',
+          },
+        ],
+      };
     }
 
+    // Preserve Browser JS and HTML/CSS live browser execution regardless of backend config
+    const browserResult = executeBrowserRuntime(file);
+    if (browserResult) {
+      return browserResult;
+    }
+
+    // Compiled & server-executed languages: C, C++, Python, Java
+    if (isRemoteCompiledLanguage(file.languageId) && isCompilerApiConfigured()) {
+      try {
+        const response = await compilerRequest<BackendExecutionResponse>(
+          API_ENDPOINTS.compiler.execute,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              language: file.languageId,
+              source_code: file.content,
+              stdin,
+            } satisfies CompilerExecutePayload),
+          }
+        );
+
+        return normalizeBackendResponse(response, file);
+      } catch (error) {
+        return mapCompilerClientError(error, file);
+      }
+    }
+
+    // Offline fallback only when no compiler URL is configured (or JS Node.js simulated mode)
     return runMockCompilerAdapter(file, stdin);
   },
 };

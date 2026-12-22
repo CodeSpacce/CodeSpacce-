@@ -11,12 +11,20 @@ import {
   Search,
   Settings,
   Undo2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type { WorkspaceFile } from '../../types/workspace';
 import { getLanguageById } from '../../utils/languages';
+import {
+  DEFAULT_EDITOR_FONT_SIZE,
+  MAX_EDITOR_FONT_SIZE,
+  MIN_EDITOR_FONT_SIZE,
+} from '../../utils/workspace';
 
 interface EditorToolbarProps {
   activeFile: WorkspaceFile | null;
+  fontSize: number;
   isRunning: boolean;
   isEditorExpanded: boolean;
   isExplorerCollapsed: boolean;
@@ -29,6 +37,9 @@ interface EditorToolbarProps {
   onRedo: () => void;
   onFind: () => void;
   onFormat: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onResetZoom: () => void;
   onToggleMinimap: () => void;
   onToggleSplitView: () => void;
   onOpenEditorSettings: () => void;
@@ -39,6 +50,7 @@ interface EditorToolbarProps {
 
 export default function EditorToolbar({
   activeFile,
+  fontSize,
   isRunning,
   isEditorExpanded,
   isExplorerCollapsed,
@@ -51,6 +63,9 @@ export default function EditorToolbar({
   onRedo,
   onFind,
   onFormat,
+  onZoomIn,
+  onZoomOut,
+  onResetZoom,
   onToggleMinimap,
   onToggleSplitView,
   onOpenEditorSettings,
@@ -59,6 +74,9 @@ export default function EditorToolbar({
   onToggleCompiler,
 }: EditorToolbarProps) {
   const language = activeFile ? getLanguageById(activeFile.languageId) : null;
+  const canZoomOut = fontSize > MIN_EDITOR_FONT_SIZE;
+  const canZoomIn = fontSize < MAX_EDITOR_FONT_SIZE;
+  const isDefaultZoom = fontSize === DEFAULT_EDITOR_FONT_SIZE;
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--ide-border)] bg-[var(--ide-surface)] px-2.5">
@@ -131,12 +149,49 @@ export default function EditorToolbar({
           type="button"
           disabled={!activeFile}
           onClick={onFormat}
-          title="Format Document"
+          title="Format Document (Shift+Alt+F)"
           aria-label="Format document"
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] disabled:cursor-not-allowed disabled:opacity-45"
         >
           <Braces className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
+
+        <span className="mx-0.5 h-4 w-[1px] shrink-0 bg-[var(--ide-border)]" aria-hidden="true" />
+
+        <button
+          type="button"
+          disabled={!canZoomOut}
+          onClick={onZoomOut}
+          title={`Zoom Out (Ctrl+-) — Min ${MIN_EDITOR_FONT_SIZE}px`}
+          aria-label="Zoom out editor"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          disabled={isDefaultZoom}
+          onClick={onResetZoom}
+          title="Reset Editor Zoom (Ctrl+0)"
+          aria-label={`Reset zoom (${fontSize}px)`}
+          className="inline-flex h-7 min-w-[34px] shrink-0 items-center justify-center rounded px-1 font-mono text-[11px] font-medium text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] disabled:cursor-default disabled:opacity-70"
+        >
+          {fontSize}px
+        </button>
+
+        <button
+          type="button"
+          disabled={!canZoomIn}
+          onClick={onZoomIn}
+          title={`Zoom In (Ctrl+=) — Max ${MAX_EDITOR_FONT_SIZE}px`}
+          aria-label="Zoom in editor"
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+
+        <span className="mx-0.5 h-4 w-[1px] shrink-0 bg-[var(--ide-border)]" aria-hidden="true" />
 
         <button
           type="button"

@@ -1,5 +1,5 @@
 import secrets
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -9,17 +9,45 @@ from sqlalchemy.orm import Session
 
 from app.database import Settings, get_db, get_settings
 from app.models.user import User
-from app.schemas.auth import LogoutResponse, TokenResponse, UserResponse
+from app.schemas.auth import (
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
+    LoginRequest,
+    LogoutResponse,
+    RegisterRequest,
+    RegisterResponse,
+    ResendOtpRequest,
+    ResendOtpResponse,
+    ResetPasswordRequest,
+    ResetPasswordResponse,
+    TokenResponse,
+    UserResponse,
+    VerifyOtpRequest,
+)
 from app.services.auth_service import (
-    AccountLinkingConflictError,
+    AccountAlreadyExistsError,
+    AccountMethodConflictError,
     AuthenticationError,
+    EmailNotVerifiedError,
+    GoogleAccountNotFoundError,
+    OtpExpiredError,
+    OtpRateLimitError,
+    OtpVerificationError,
     UnverifiedEmailError,
+    authenticate_google_user_with_intent,
+    authenticate_with_password,
     create_auth_session,
     get_authenticated_user,
-    get_or_create_google_user,
+    issue_password_login_session,
     logout_by_refresh_token,
+    register_email_user,
+    request_password_reset,
+    resend_email_otp,
+    reset_password_with_token,
     rotate_refresh_session,
+    verify_email_otp,
 )
+from app.services.email_service import EmailDeliveryError
 from app.services.google_oauth import (
     GoogleOAuthError,
     GoogleUnverifiedEmailError,
@@ -95,12 +123,23 @@ def _clear_oauth_state_cookie(response: Response, *, settings: Settings) -> None
     )
 
 
-def _raise_oauth_callback_error(
+def _handle_oauth_callback_error(
+    request: Request,
     *,
     status_code: int,
     detail: str,
+    oauth_error_code: str,
+    intent: Literal["login", "signup"] = "login",
     settings: Settings,
-) -> None:
+) -> RedirectResponse:
+    accept_header = request.headers.get("accept", "").lower()
+    if "text/html" in accept_header:
+        target_path = "/register" if intent == "signup" else "/login"
+        redirect_url = f"{settings.frontend_url.rstrip('/')}{target_path}?oauth_error={oauth_error_code}"
+        response = RedirectResponse(url=redirect_url, status_code=status.HTTP_302_FOUND)
+        _clear_oauth_state_cookie(response, settings=settings)
+        return response
+
     temp = Response()
     _clear_oauth_state_cookie(temp, settings=settings)
     raise HTTPException(
@@ -183,9 +222,27 @@ def get_current_user(
 
 @router.get("/google/login")
 def google_login(
+    request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
+    intent: Literal["login", "signup"] = Query(default="login"),
 ) -> RedirectResponse:
-    """Initiate Google OAuth 2.0 / OIDC login and redirect to Google consent."""
+    """Initiate Google OAuth 2.0 / OIDC flow with explicit signed intent and PKCE."""
+    parsed_redirect = urlparse(settings.google_redirect_uri)
+    redirect_host = (parsed_redirect.hostname or "").lower()
+    request_host = (request.url.hostname or "").lower()
+    loopback_hosts = {"localhost", "127.0.0.1"}
+    if (
+        request_host in loopback_hosts
+        and redirect_host in loopback_hosts
+        and request_host != redirect_host
+        and parsed_redirect.netloc
+    ):
+        canonical_url = (
+            f"{parsed_redirect.scheme}://{parsed_redirect.netloc}"
+            f"{request.url.path}?intent={intent}"
+        )
+        return RedirectResponse(url=canonical_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     code_verifier, code_challenge = generate_pkce_pair()
@@ -201,6 +258,7 @@ def google_login(
             state=state,
             nonce=nonce,
             code_verifier=code_verifier,
+            intent=intent,
             settings=settings,
         )
     except ValueError as exc:
@@ -223,48 +281,63 @@ def google_callback(
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
 ) -> RedirectResponse:
-    """Validate Google OAuth callback, create/link user, and set refresh cookie."""
+    """Validate Google OAuth callback, enforce intent/provider isolation, and issue session."""
     if error:
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Google authentication was cancelled or denied.",
+            oauth_error_code="google_cancelled",
             settings=settings,
         )
 
     if not code or not state:
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Missing OAuth authorization code or state.",
+            oauth_error_code="oauth_failed",
             settings=settings,
         )
 
     state_cookie = request.cookies.get(settings.oauth_state_cookie_name)
     if not state_cookie:
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Missing OAuth state cookie.",
+            oauth_error_code="oauth_failed",
             settings=settings,
         )
 
     try:
         state_payload = decode_oauth_state_token(state_cookie, settings)
     except ValueError as exc:
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
+            oauth_error_code="oauth_failed",
             settings=settings,
         )
     except TokenValidationError as exc:
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
+            oauth_error_code="oauth_failed",
             settings=settings,
         )
 
+    intent: Literal["login", "signup"] = state_payload["intent"]
+
     if not secrets.compare_digest(str(state_payload["state"]), state):
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid OAuth state parameter.",
+            oauth_error_code="oauth_failed",
+            intent=intent,
             settings=settings,
         )
 
@@ -276,36 +349,64 @@ def google_callback(
             settings=settings,
         )
     except ValueError as exc:
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
+            oauth_error_code="oauth_failed",
+            intent=intent,
             settings=settings,
         )
     except GoogleUnverifiedEmailError as exc:
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_403_FORBIDDEN,
             detail=str(exc),
+            oauth_error_code="unverified_email",
+            intent=intent,
             settings=settings,
         )
     except GoogleOAuthError as exc:
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
+            oauth_error_code="oauth_failed",
+            intent=intent,
             settings=settings,
         )
 
     try:
-        user = get_or_create_google_user(db, google_user)
+        user = authenticate_google_user_with_intent(
+            db,
+            google_user,
+            intent=intent,
+        )
     except UnverifiedEmailError as exc:
-        _raise_oauth_callback_error(
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_403_FORBIDDEN,
             detail=str(exc),
+            oauth_error_code="unverified_email",
+            intent=intent,
             settings=settings,
         )
-    except AccountLinkingConflictError as exc:
-        _raise_oauth_callback_error(
+    except AccountMethodConflictError as exc:
+        return _handle_oauth_callback_error(
+            request,
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
+            oauth_error_code="use_password",
+            intent=intent,
+            settings=settings,
+        )
+    except GoogleAccountNotFoundError as exc:
+        return _handle_oauth_callback_error(
+            request,
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+            oauth_error_code="account_not_found",
+            intent=intent,
             settings=settings,
         )
 
@@ -318,6 +419,188 @@ def google_callback(
     _clear_oauth_state_cookie(response, settings=settings)
     _set_refresh_cookie(response, refresh_token=refresh_token, settings=settings)
     return response
+
+
+@router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+def register_account(
+    payload: RegisterRequest,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RegisterResponse:
+    """Register an unverified email/password user and dispatch an email verification OTP."""
+    try:
+        user = register_email_user(
+            db,
+            name=payload.name,
+            email=payload.email,
+            password=payload.password,
+            settings=settings,
+        )
+    except AccountMethodConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except AccountAlreadyExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except OtpRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except (ValueError, EmailDeliveryError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    return RegisterResponse(
+        email=user.email,
+        requires_otp=True,
+        expires_in_seconds=settings.otp_expire_minutes * 60,
+        resend_cooldown_seconds=settings.otp_resend_cooldown_seconds,
+        message=f"Verification code sent to {user.email}.",
+    )
+
+
+@router.post("/verify-otp", response_model=TokenResponse)
+def verify_otp_code(
+    payload: VerifyOtpRequest,
+    response: Response,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> TokenResponse:
+    """Verify the email registration OTP, activate the user, and establish a session."""
+    try:
+        user, _session, refresh_token, access_token, expires_in = verify_email_otp(
+            db,
+            email=payload.email,
+            code=payload.code,
+            settings=settings,
+        )
+    except AccountMethodConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except OtpExpiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail=str(exc),
+        ) from exc
+    except OtpRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except OtpVerificationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    _set_refresh_cookie(response, refresh_token=refresh_token, settings=settings)
+    return TokenResponse(
+        access_token=access_token,
+        expires_in=expires_in,
+        user=UserResponse.model_validate(user),
+    )
+
+
+@router.post("/resend-otp", response_model=ResendOtpResponse)
+def resend_otp_code(
+    payload: ResendOtpRequest,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ResendOtpResponse:
+    """Resend an email verification OTP subject to cooldown and rate limits."""
+    try:
+        user = resend_email_otp(
+            db,
+            email=payload.email,
+            settings=settings,
+        )
+    except AccountMethodConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except OtpRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except OtpVerificationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except (ValueError, EmailDeliveryError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    return ResendOtpResponse(
+        sent=True,
+        cooldown_seconds=settings.otp_resend_cooldown_seconds,
+        message=f"Verification code resent to {user.email}.",
+    )
+
+
+@router.post("/login", response_model=TokenResponse)
+def login_with_password(
+    payload: LoginRequest,
+    response: Response,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> TokenResponse:
+    """Authenticate an email/password account, rejecting Google-only and unverified users."""
+    try:
+        user = authenticate_with_password(
+            db,
+            email=payload.email,
+            password=payload.password,
+        )
+        _session, refresh_token, access_token, expires_in = issue_password_login_session(
+            db,
+            user=user,
+            settings=settings,
+        )
+    except EmailNotVerifiedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+    except AuthenticationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(exc),
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    _set_refresh_cookie(response, refresh_token=refresh_token, settings=settings)
+    return TokenResponse(
+        access_token=access_token,
+        expires_in=expires_in,
+        user=UserResponse.model_validate(user),
+    )
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -388,3 +671,49 @@ def read_current_user(
 ) -> UserResponse:
     """Return the authenticated user's profile."""
     return UserResponse.model_validate(current_user)
+
+
+@router.post("/forgot-password", response_model=ForgotPasswordResponse)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ForgotPasswordResponse:
+    """Send password reset instructions only for verified email/password accounts."""
+    try:
+        request_password_reset(db, email=payload.email, settings=settings)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except EmailDeliveryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    return ForgotPasswordResponse(
+        message="If an account with that email exists, password reset instructions have been sent."
+    )
+
+
+@router.post("/reset-password", response_model=ResetPasswordResponse)
+def reset_password(
+    payload: ResetPasswordRequest,
+    db: Annotated[Session, Depends(get_db)],
+) -> ResetPasswordResponse:
+    """Validate a single-use reset token and update an email/password account's password."""
+    try:
+        reset_password_with_token(
+            db,
+            raw_token=payload.token,
+            new_password=payload.new_password,
+        )
+    except AuthenticationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    return ResetPasswordResponse(message="Password has been reset successfully.")

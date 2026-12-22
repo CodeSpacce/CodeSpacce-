@@ -161,23 +161,24 @@ if "%SKIP_DB%"=="0" (
     popd
 )
 
-if not defined VITE_API_BASE_URL set "VITE_API_BASE_URL=http://127.0.0.1:8000"
+if not defined VITE_API_BASE_URL set "VITE_API_BASE_URL=http://localhost:8000"
+if not defined VITE_COMPILER_API_BASE_URL set "VITE_COMPILER_API_BASE_URL=http://localhost:8001"
 
-echo [Backend] Launching FastAPI Backend on http://127.0.0.1:8000 ...
+echo [Backend] Launching FastAPI Backend on http://localhost:8000 ...
 start "CodeSpacce - Backend (:8000)" /D "%BACKEND_DIR%" cmd /k "set PYTHONDONTWRITEBYTECODE=1&& set PYTHONPATH=.&& .venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --reload"
 
-echo [Compiler] Launching Compiler Engine on http://127.0.0.1:8001 ...
+echo [Compiler] Launching Compiler Engine on http://localhost:8001 ...
 start "CodeSpacce - Compiler (:8001)" /D "%ROOT_DIR%" cmd /k "set PYTHONDONTWRITEBYTECODE=1&& set PYTHONPATH=.&& .venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8001 --reload"
 
-echo [Frontend] Launching Vite Frontend on http://127.0.0.1:5173 ...
-start "CodeSpacce - Frontend (:5173)" /D "%FRONTEND_DIR%" cmd /k "npm run dev -- --host 127.0.0.1 --port 5173"
+echo [Frontend] Launching Vite Frontend on http://localhost:5173 ...
+start "CodeSpacce - Frontend (:5173)" /D "%FRONTEND_DIR%" cmd /k "npm run dev -- --host localhost --port 5173"
 
 echo.
 echo ==========================================================
 echo  CodeSpacce services launched in separate windows:
-echo    Frontend : http://127.0.0.1:5173
-echo    Backend  : http://127.0.0.1:8000/docs
-echo    Compiler : http://127.0.0.1:8001/docs
+echo    Frontend : http://localhost:5173
+echo    Backend  : http://localhost:8000/docs
+echo    Compiler : http://localhost:8001/docs
 echo  Close the individual service windows or press Ctrl+C in each to stop.
 echo ==========================================================
 endlocal

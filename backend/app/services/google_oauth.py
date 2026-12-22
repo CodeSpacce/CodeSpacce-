@@ -120,6 +120,7 @@ def verify_google_id_token(
             algorithms=["RS256"],
             audience=client_id,
             issuer=list(GOOGLE_ISSUERS),
+            leeway=60,
             options={"require": ["sub", "email", "exp", "iat", "iss", "aud"]},
         )
     except InvalidTokenError as exc:

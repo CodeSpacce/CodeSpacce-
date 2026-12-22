@@ -1,23 +1,54 @@
 from typing import TYPE_CHECKING
 
-from sqlalchemy import String
+from sqlalchemy import Boolean, CheckConstraint, String, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.auth_session import AuthSession
+    from app.models.email_verification_otp import EmailVerificationOtp
+    from app.models.password_reset_token import PasswordResetToken
     from app.models.project import Project
 
 
 class User(TimestampMixin, Base):
-    """Registered platform user."""
+    """Registered platform user with explicit mutually exclusive auth_provider."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "auth_provider IN ('email', 'google')",
+            name="ck_users_auth_provider",
+        ),
+        CheckConstraint(
+            "(auth_provider = 'email' AND google_id IS NULL) "
+            "OR (auth_provider = 'google' AND google_id IS NOT NULL AND password_hash IS NULL)",
+            name="ck_users_provider_credentials",
+        ),
+    )
+
+    def __init__(self, **kwargs: object) -> None:
+        if "auth_provider" not in kwargs:
+            kwargs["auth_provider"] = "google" if kwargs.get("google_id") is not None else "email"
+        super().__init__(**kwargs)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    auth_provider: Mapped[str] = mapped_column(
+        String(20),
+        index=True,
+        nullable=False,
+        default="email",
+    )
+    email_verified: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=false(),
+    )
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     profile_image: Mapped[str | None] = mapped_column(String(512), nullable=True)
     google_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
 
@@ -29,6 +60,17 @@ class User(TimestampMixin, Base):
         back_populates="user",
         cascade="all, delete-orphan",
     )
+    password_reset_tokens: Mapped[list["PasswordResetToken"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    email_verification_otps: Mapped[list["EmailVerificationOtp"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
 
     def __repr__(self) -> str:
-        return f"User(id={self.id!r}, email={self.email!r})"
+        return (
+            f"User(id={self.id!r}, email={self.email!r}, "
+            f"auth_provider={self.auth_provider!r}, email_verified={self.email_verified!r})"
+        )

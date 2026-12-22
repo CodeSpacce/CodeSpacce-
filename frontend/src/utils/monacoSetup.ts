@@ -2,6 +2,8 @@ import { loader } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor/editor/editor.api';
 
 // Core standalone Monaco editor widget & interactive features (excluding diffEditor, gpu, and lsp-client)
+import '@monaco-codicon/codicon.css';
+import '@monaco-codicon/codicon-modifiers.css';
 import 'monaco-editor/editor/browser/widget/codeEditor/codeEditorWidget';
 import 'monaco-editor/editor/browser/coreCommands';
 import 'monaco-editor/editor/common/standaloneStrings';
@@ -75,180 +77,14 @@ import cssWorker from 'monaco-editor/language/css/css.worker?worker';
 import htmlWorker from 'monaco-editor/language/html/html.worker?worker';
 import tsWorker from 'monaco-editor/language/typescript/ts.worker?worker';
 import type { EditorThemePreference } from '../types/workspace';
+import {
+  buildStaticCompletions,
+  type CustomCompletionLanguageId,
+  extractDocumentSymbols,
+} from './editorCompletions';
 
 let monacoConfigured = false;
 let completionProvidersRegistered = false;
-
-interface SnippetCompletion {
-  label: string;
-  insertText: string;
-  detail: string;
-  documentation: string;
-  kind: monaco.languages.CompletionItemKind;
-  isSnippet?: boolean;
-}
-
-const LANGUAGE_COMPLETIONS: Record<'c' | 'cpp' | 'python' | 'java', ReadonlyArray<SnippetCompletion>> = {
-  c: [
-    {
-      label: 'printf',
-      insertText: 'printf("${1:%s}\\n"${2:, });',
-      detail: 'stdio.h',
-      documentation: 'Formatted output to stdout (basic snippet completion).',
-      kind: monaco.languages.CompletionItemKind.Function,
-      isSnippet: true,
-    },
-    {
-      label: 'scanf',
-      insertText: 'scanf("${1:%d}", &${2:var});',
-      detail: 'stdio.h',
-      documentation: 'Formatted input from stdin (basic snippet completion).',
-      kind: monaco.languages.CompletionItemKind.Function,
-      isSnippet: true,
-    },
-    {
-      label: 'main',
-      insertText: 'int main(void) {\n    ${1:// code}\n    return 0;\n}',
-      detail: 'Entry point',
-      documentation: 'Standard C main function template.',
-      kind: monaco.languages.CompletionItemKind.Snippet,
-      isSnippet: true,
-    },
-    {
-      label: '#include <stdio.h>',
-      insertText: '#include <stdio.h>',
-      detail: 'Header',
-      documentation: 'Standard I/O header.',
-      kind: monaco.languages.CompletionItemKind.Module,
-    },
-    {
-      label: 'for',
-      insertText: 'for (int ${1:i} = 0; ${1:i} < ${2:n}; ${1:i}++) {\n    ${3}\n}',
-      detail: 'Loop',
-      documentation: 'C for-loop snippet.',
-      kind: monaco.languages.CompletionItemKind.Snippet,
-      isSnippet: true,
-    },
-  ],
-  cpp: [
-    {
-      label: 'cout',
-      insertText: 'cout << ${1:value} << endl;',
-      detail: 'iostream',
-      documentation: 'Print to standard output stream.',
-      kind: monaco.languages.CompletionItemKind.Function,
-      isSnippet: true,
-    },
-    {
-      label: 'cin',
-      insertText: 'cin >> ${1:var};',
-      detail: 'iostream',
-      documentation: 'Read from standard input stream.',
-      kind: monaco.languages.CompletionItemKind.Function,
-      isSnippet: true,
-    },
-    {
-      label: 'vector',
-      insertText: 'vector<${1:int}> ${2:vec};',
-      detail: '<vector>',
-      documentation: 'STL dynamic array container.',
-      kind: monaco.languages.CompletionItemKind.Class,
-      isSnippet: true,
-    },
-    {
-      label: 'main',
-      insertText: 'int main() {\n    ${1:// code}\n    return 0;\n}',
-      detail: 'Entry point',
-      documentation: 'Standard C++ main function.',
-      kind: monaco.languages.CompletionItemKind.Snippet,
-      isSnippet: true,
-    },
-    {
-      label: '#include <iostream>',
-      insertText: '#include <iostream>',
-      detail: 'Header',
-      documentation: 'Standard C++ I/O stream header.',
-      kind: monaco.languages.CompletionItemKind.Module,
-    },
-  ],
-  python: [
-    {
-      label: 'print',
-      insertText: 'print(${1:value})',
-      detail: 'built-in',
-      documentation: 'Print objects to the text stream.',
-      kind: monaco.languages.CompletionItemKind.Function,
-      isSnippet: true,
-    },
-    {
-      label: 'def',
-      insertText: 'def ${1:name}(${2:params}) -> ${3:None}:\n    ${4:pass}',
-      detail: 'function',
-      documentation: 'Define a Python function.',
-      kind: monaco.languages.CompletionItemKind.Snippet,
-      isSnippet: true,
-    },
-    {
-      label: 'if __name__ == "__main__"',
-      insertText: 'if __name__ == "__main__":\n    ${1:main()}',
-      detail: 'entry point',
-      documentation: 'Python script entry-point guard.',
-      kind: monaco.languages.CompletionItemKind.Snippet,
-      isSnippet: true,
-    },
-    {
-      label: 'range',
-      insertText: 'range(${1:0}, ${2:10})',
-      detail: 'built-in',
-      documentation: 'Return an immutable sequence of numbers.',
-      kind: monaco.languages.CompletionItemKind.Function,
-      isSnippet: true,
-    },
-    {
-      label: 'len',
-      insertText: 'len(${1:obj})',
-      detail: 'built-in',
-      documentation: 'Return the number of items in a container.',
-      kind: monaco.languages.CompletionItemKind.Function,
-      isSnippet: true,
-    },
-  ],
-  java: [
-    {
-      label: 'System.out.println',
-      insertText: 'System.out.println(${1:value});',
-      detail: 'java.io.PrintStream',
-      documentation: 'Print a line to standard output.',
-      kind: monaco.languages.CompletionItemKind.Method,
-      isSnippet: true,
-    },
-    {
-      label: 'psvm',
-      insertText: 'public static void main(String[] args) {\n    ${1}\n}',
-      detail: 'Entry point',
-      documentation: 'Java main method template.',
-      kind: monaco.languages.CompletionItemKind.Snippet,
-      isSnippet: true,
-    },
-    {
-      label: 'Scanner',
-      insertText: 'Scanner ${1:sc} = new Scanner(System.in);',
-      detail: 'java.util.Scanner',
-      documentation: 'Read input from System.in.',
-      kind: monaco.languages.CompletionItemKind.Class,
-      isSnippet: true,
-    },
-    {
-      label: 'ArrayList',
-      insertText: 'ArrayList<${1:String}> ${2:list} = new ArrayList<>();',
-      detail: 'java.util.ArrayList',
-      documentation: 'Resizable-array implementation of List.',
-      kind: monaco.languages.CompletionItemKind.Class,
-      isSnippet: true,
-    },
-  ],
-};
-
 function configureJavaScriptSemantics(): void {
   javascriptDefaults.setEagerModelSync(true);
 
@@ -351,36 +187,67 @@ export function registerCodeSpacceMonaco(monacoInstance: typeof monaco): void {
 
   if (!completionProvidersRegistered) {
     completionProvidersRegistered = true;
+    const staticCompletions = buildStaticCompletions(monacoInstance);
 
-    (Object.keys(LANGUAGE_COMPLETIONS) as Array<keyof typeof LANGUAGE_COMPLETIONS>).forEach(
-      (langId) => {
-        monacoInstance.languages.registerCompletionItemProvider(langId, {
-          provideCompletionItems(model, position) {
-            const word = model.getWordUntilPosition(position);
-            const range = {
-              startLineNumber: position.lineNumber,
-              endLineNumber: position.lineNumber,
-              startColumn: word.startColumn,
-              endColumn: word.endColumn,
-            };
+    (Object.keys(staticCompletions) as Array<CustomCompletionLanguageId>).forEach((langId) => {
+      monacoInstance.languages.registerCompletionItemProvider(langId, {
+        triggerCharacters: ['.', ':', '#'],
+        provideCompletionItems(model, position) {
+          const word = model.getWordUntilPosition(position);
+          const range = {
+            startLineNumber: position.lineNumber,
+            endLineNumber: position.lineNumber,
+            startColumn: word.startColumn,
+            endColumn: word.endColumn,
+          };
 
-            return {
-              suggestions: LANGUAGE_COMPLETIONS[langId].map((item) => ({
-                label: item.label,
-                kind: item.kind,
-                insertText: item.insertText,
-                insertTextRules: item.isSnippet
-                  ? monacoInstance.languages.CompletionItemInsertTextRule.InsertAsSnippet
-                  : undefined,
-                detail: item.detail,
-                documentation: item.documentation,
+          const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+          const isMemberContext = /(?:\.|->|::)\s*[A-Za-z_0-9]*$/.test(linePrefix);
+
+          const seenLabels = new Set<string>();
+          const suggestions: monaco.languages.CompletionItem[] = [];
+
+          for (const item of staticCompletions[langId]) {
+            if (item.memberOnly && !isMemberContext) continue;
+            if (seenLabels.has(item.label)) continue;
+            seenLabels.add(item.label);
+            suggestions.push({
+              label: item.label,
+              kind: item.kind,
+              insertText: item.insertText,
+              insertTextRules: item.isSnippet
+                ? monacoInstance.languages.CompletionItemInsertTextRule.InsertAsSnippet
+                : undefined,
+              detail: item.detail,
+              documentation: item.documentation,
+              range,
+            });
+          }
+
+          if (!isMemberContext) {
+            const symbols = extractDocumentSymbols(model.getValue(), langId);
+            for (const sym of symbols) {
+              if (seenLabels.has(sym.name)) continue;
+              seenLabels.add(sym.name);
+              suggestions.push({
+                label: sym.name,
+                kind:
+                  sym.kind === 'function'
+                    ? monacoInstance.languages.CompletionItemKind.Function
+                    : sym.kind === 'type'
+                      ? monacoInstance.languages.CompletionItemKind.Struct
+                      : monacoInstance.languages.CompletionItemKind.Variable,
+                insertText: sym.name,
+                detail: `Local ${sym.kind} (current file)`,
                 range,
-              })),
-            };
-          },
-        });
-      }
-    );
+              });
+            }
+          }
+
+          return { suggestions };
+        },
+      });
+    });
   }
 }
 
