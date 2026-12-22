@@ -32,9 +32,9 @@ Because `origin/Backend` is not yet merged onto `developer-4`:
 
 ### Exact Binding Steps Once `origin/Backend` Merges (Requires Dev 2 Approval)
 1. Merge `origin/Backend` (`git merge --no-ff origin/Backend`) — zero file conflicts with Developer 4's disjoint paths.
-2. Implement `SqlAlchemyWorkspaceRepository` binding `Session` + `Project`/`Folder`/`File` + `get_owned_project` (or `authorization_service` after Prompt 12 migration).
-3. Register `exports_router`, `github_router`, and `sharing_router` in `backend/app/routes/__init__.py` and `backend/app/main.py`.
-4. Add `GitHubConnection`, `RepositoryLink`, `ProjectMember`, and `ShareLink` ORM models to `backend/app/models/__init__.py` and apply approved Alembic migrations.
+2. Implement `SqlAlchemyWorkspaceRepository` binding `Session` + `Project`/`Folder`/`File` + `get_owned_project` (and `GitHubOAuthTransaction` / `GitHubConnection` / `RepositoryLink` persistence).
+3. Register `exports_router`, `github_router`, and `sharing_router` plus `register_developer4_exception_handlers` in `backend/app/routes/__init__.py` and `backend/app/main.py`, and bind `get_authenticated_user` / `get_workspace_store`.
+4. Add `GitHubOAuthTransaction`, `GitHubConnection`, `RepositoryLink`, `ProjectMember`, and `ShareLink` ORM models to `backend/app/models/__init__.py` and apply approved Alembic migrations.
 
 ---
 

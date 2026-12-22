@@ -12,10 +12,14 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Protocol
+from pathlib import Path
+from typing import Any, Literal, Protocol
+from urllib.parse import urlparse
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
 class ProjectRole(StrEnum):
@@ -98,6 +102,26 @@ class ShareLinkDTO:
     created_at: datetime
     single_use: bool = False
     redeemed_at: datetime | None = None
+
+
+@dataclass(slots=True)
+class GitHubOAuthTransactionDTO:
+    jti: str
+    user_id: int
+    state_hash: str
+    code_verifier: str
+    code_challenge: str
+    redirect_uri: str
+    redirect_to: str
+    expires_at: datetime
+    created_at: datetime
+    consumed_at: datetime | None = None
+
+    def __repr__(self) -> str:
+        return (
+            f"GitHubOAuthTransactionDTO(jti={self.jti!r}, user_id={self.user_id!r}, "
+            f"code_verifier='[REDACTED]', consumed_at={self.consumed_at!r})"
+        )
 
 
 @dataclass(slots=True)
@@ -209,7 +233,21 @@ class WorkspaceStoreProtocol(Protocol):
     def revoke_share_link(self, project_id: int, link_id: int, revoked_at: datetime) -> ShareLinkDTO | None: ...
     def mark_share_link_redeemed(self, link_id: int, redeemed_at: datetime) -> None: ...
 
-    # GitHub Connections & Repository Links
+    # GitHub OAuth Transactions & Connections & Repository Links
+    def create_github_oauth_transaction(
+        self,
+        *,
+        jti: str,
+        user_id: int,
+        state_hash: str,
+        code_verifier: str,
+        code_challenge: str,
+        redirect_uri: str,
+        redirect_to: str,
+        expires_at: datetime,
+    ) -> GitHubOAuthTransactionDTO: ...
+    def get_github_oauth_transaction(self, jti: str) -> GitHubOAuthTransactionDTO | None: ...
+    def mark_github_oauth_transaction_consumed(self, jti: str, *, consumed_at: datetime) -> bool: ...
     def get_github_connection(self, user_id: int) -> GitHubConnectionDTO | None: ...
     def upsert_github_connection(
         self,
@@ -239,9 +277,13 @@ class WorkspaceStoreProtocol(Protocol):
 
 
 class Developer4Settings(BaseSettings):
-    """Developer 4 configuration settings (isolated from Dev 2 Settings until merge)."""
+    """Developer 4 configuration settings aligned with backend/.env and Settings."""
 
-    model_config = SettingsConfigDict(extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     # File & Export limits
     max_file_content_bytes: int = Field(default=1_048_576, ge=1024)  # 1 MiB
@@ -269,16 +311,64 @@ class Developer4Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     frontend_url: str = "http://localhost:5173"
     github_oauth_state_cookie_name: str = "github_oauth_state"
-    github_oauth_state_expire_minutes: int = 10
+    github_oauth_state_expire_minutes: int = Field(default=10, ge=1, le=60)
     cookie_secure: bool = False
+    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    cookie_domain: str | None = None
+
+    @model_validator(mode="after")
+    def validate_cookie_security(self) -> "Developer4Settings":
+        """Reject insecure SameSite=None cookie configuration."""
+        if self.cookie_samesite == "none" and not self.cookie_secure:
+            raise ValueError(
+                "COOKIE_SECURE must be true when COOKIE_SAMESITE is set to 'none'."
+            )
+        return self
+
+    @classmethod
+    def from_app_settings(cls, settings: Any) -> "Developer4Settings":
+        """Build Developer4Settings from an existing backend Settings instance."""
+        field_names = (
+            "github_client_id",
+            "github_client_secret",
+            "github_redirect_uri",
+            "github_oauth_scopes",
+            "github_token_encryption_key",
+            "github_api_base_url",
+            "github_oauth_base_url",
+            "github_api_timeout_seconds",
+            "github_max_retries",
+            "jwt_secret_key",
+            "jwt_algorithm",
+            "frontend_url",
+            "github_oauth_state_cookie_name",
+            "github_oauth_state_expire_minutes",
+            "cookie_secure",
+            "cookie_samesite",
+            "cookie_domain",
+        )
+        overrides = {
+            name: getattr(settings, name)
+            for name in field_names
+            if hasattr(settings, name)
+        }
+        return cls(_env_file=None, **overrides)
 
     def require_github_oauth(self) -> tuple[str, str, str]:
-        if not self.github_client_id or not self.github_client_secret:
+        client_id = (self.github_client_id or "").strip()
+        client_secret = (self.github_client_secret or "").strip()
+        redirect_uri = (self.github_redirect_uri or "").strip()
+        if not client_id or not client_secret:
             raise ValueError(
                 "GitHub OAuth credentials are not configured "
                 "(set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)."
             )
-        return self.github_client_id, self.github_client_secret, self.github_redirect_uri
+        parsed = urlparse(redirect_uri)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc or parsed.fragment:
+            raise ValueError(
+                "GITHUB_REDIRECT_URI must be a valid HTTP/HTTPS URL without a fragment."
+            )
+        return client_id, client_secret, redirect_uri
 
     def require_jwt_secret(self) -> str:
         if not self.jwt_secret_key or len(self.jwt_secret_key.strip()) < 32:

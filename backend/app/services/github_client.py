@@ -17,6 +17,7 @@ import httpx
 
 from app.integrations.backend_contracts import Developer4Settings
 from app.services.d4_exceptions import (
+    ConfigurationError,
     PermissionDeniedError,
     RateLimitExceededError,
     ResourceConflictError,
@@ -27,6 +28,11 @@ from app.services.d4_exceptions import (
 )
 
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+MAX_COMMIT_PATCH_CHARS = 8192
+
+
+class _EmptyRepositoryError(ResourceConflictError):
+    """Internal signal for GitHub's HTTP 409 empty-repository response."""
 
 
 @dataclass(slots=True)
@@ -52,6 +58,7 @@ class GitHubRepository:
     default_branch: str
     html_url: str
     description: str | None
+    permissions: dict[str, bool] | None = None
 
 
 @dataclass(slots=True)
@@ -70,6 +77,53 @@ class GitHubTreeEntry:
     size: int
 
 
+@dataclass(slots=True)
+class GitHubCommitUserProfile:
+    id: int | None
+    login: str
+    avatar_url: str | None
+    html_url: str | None
+
+
+@dataclass(slots=True)
+class GitHubCommitEntry:
+    sha: str
+    short_sha: str
+    message: str
+    author_name: str | None
+    author_email: str | None
+    author_date: str | None
+    author_profile: GitHubCommitUserProfile | None
+    committer_name: str | None
+    committer_email: str | None
+    committer_date: str | None
+    committer_profile: GitHubCommitUserProfile | None
+    html_url: str
+    parents: list[str]
+
+
+@dataclass(slots=True)
+class GitHubCommitFileDiff:
+    filename: str
+    previous_filename: str | None
+    status: str
+    additions: int
+    deletions: int
+    changes: int
+    sha: str | None
+    patch: str | None
+    patch_truncated: bool
+
+
+@dataclass(slots=True)
+class GitHubCommitDetail:
+    commit: GitHubCommitEntry
+    total_changes: int
+    additions: int
+    deletions: int
+    files: list[GitHubCommitFileDiff]
+
+
 def _validate_owner_repo(owner: str, repo: str) -> tuple[str, str]:
     o = owner.strip()
     r = repo.strip()
@@ -80,6 +134,57 @@ def _validate_owner_repo(owner: str, repo: str) -> tuple[str, str]:
 
 def _parse_link_has_next(link_header: str | None) -> bool:
     return bool(link_header and 'rel="next"' in link_header)
+
+
+def _parse_link_has_prev(link_header: str | None) -> bool:
+    return bool(link_header and 'rel="prev"' in link_header)
+
+
+def _parse_commit_user_profile(raw: Any) -> GitHubCommitUserProfile | None:
+    if not isinstance(raw, dict):
+        return None
+    login = raw.get("login")
+    if not login:
+        return None
+    raw_id = raw.get("id")
+    return GitHubCommitUserProfile(
+        id=int(raw_id) if raw_id is not None else None,
+        login=str(login),
+        avatar_url=str(raw["avatar_url"]) if raw.get("avatar_url") else None,
+        html_url=str(raw["html_url"]) if raw.get("html_url") else None,
+    )
+
+
+def _parse_commit_entry(item: dict[str, Any]) -> GitHubCommitEntry:
+    sha = str(item.get("sha", ""))
+    commit_data = item.get("commit") if isinstance(item.get("commit"), dict) else {}
+    author_data = commit_data.get("author") if isinstance(commit_data.get("author"), dict) else {}
+    committer_data = (
+        commit_data.get("committer") if isinstance(commit_data.get("committer"), dict) else {}
+    )
+    raw_parents = item.get("parents") if isinstance(item.get("parents"), list) else []
+    parents = [str(p["sha"]) for p in raw_parents if isinstance(p, dict) and p.get("sha")]
+    return GitHubCommitEntry(
+        sha=sha,
+        short_sha=sha[:7],
+        message=str(commit_data.get("message") or ""),
+        author_name=str(author_data["name"]) if author_data.get("name") is not None else None,
+        author_email=str(author_data["email"]) if author_data.get("email") is not None else None,
+        author_date=str(author_data["date"]) if author_data.get("date") is not None else None,
+        author_profile=_parse_commit_user_profile(item.get("author")),
+        committer_name=(
+            str(committer_data["name"]) if committer_data.get("name") is not None else None
+        ),
+        committer_email=(
+            str(committer_data["email"]) if committer_data.get("email") is not None else None
+        ),
+        committer_date=(
+            str(committer_data["date"]) if committer_data.get("date") is not None else None
+        ),
+        committer_profile=_parse_commit_user_profile(item.get("committer")),
+        html_url=str(item.get("html_url") or ""),
+        parents=parents,
+    )
 
 
 class GitHubClient:
@@ -180,6 +285,15 @@ class GitHubClient:
         if status_code == 404:
             raise ResourceNotFoundError("GitHub repository, branch, or resource not found.")
         if status_code in {409, 422}:
+            if status_code == 409:
+                try:
+                    payload = response.json()
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict) and "git repository is empty" in str(
+                    payload.get("message", "")
+                ).lower():
+                    raise _EmptyRepositoryError("GitHub repository has no commits yet.")
             raise ResourceConflictError(
                 "GitHub rejected update due to non-fast-forward or reference conflict."
             )
@@ -192,7 +306,12 @@ class GitHubClient:
         redirect_uri: str,
         code_verifier: str,
     ) -> GitHubTokenPayload:
-        client_id, client_secret, _default_redirect = self._settings.require_github_oauth()
+        if not code.strip() or not code_verifier.strip():
+            raise ValidationFailedError("Missing GitHub authorization code or PKCE verifier.")
+        try:
+            client_id, client_secret, _default_redirect = self._settings.require_github_oauth()
+        except ValueError as exc:
+            raise ConfigurationError(str(exc)) from exc
         payload, _headers = self._request_json(
             "POST",
             "/login/oauth/access_token",
@@ -206,13 +325,25 @@ class GitHubClient:
             },
             extra_headers={"Accept": "application/json"},
         )
-        if not isinstance(payload, dict) or "access_token" not in payload:
+        access_token = (
+            str(payload.get("access_token") or "").strip()
+            if isinstance(payload, dict)
+            else ""
+        )
+        if not access_token:
             error_desc = payload.get("error_description") if isinstance(payload, dict) else None
-            raise UnauthorizedError(error_desc or "GitHub OAuth token exchange failed.")
+            error_code = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(error_desc, str) and error_desc.strip():
+                raise UnauthorizedError(error_desc.strip()[:200])
+            if isinstance(error_code, str) and error_code.strip():
+                raise UnauthorizedError(
+                    f"GitHub OAuth token exchange failed ({error_code.strip()[:60]})."
+                )
+            raise UnauthorizedError("GitHub OAuth token exchange failed.")
         raw_scope = payload.get("scope", "")
         scopes = [s.strip() for s in str(raw_scope).replace(",", " ").split() if s.strip()]
         return GitHubTokenPayload(
-            access_token=str(payload["access_token"]),
+            access_token=access_token,
             token_type=str(payload.get("token_type", "bearer")),
             scopes=scopes,
         )
@@ -271,6 +402,12 @@ class GitHubClient:
     def get_repository(self, token: str, owner: str, repo: str) -> GitHubRepository:
         o, r = _validate_owner_repo(owner, repo)
         item, _headers = self._request_json("GET", f"/repos/{o}/{r}", token=token)
+        raw_perms = item.get("permissions")
+        permissions = (
+            {str(k): bool(v) for k, v in raw_perms.items()}
+            if isinstance(raw_perms, dict)
+            else None
+        )
         return GitHubRepository(
             id=int(item["id"]),
             name=str(item["name"]),
@@ -280,6 +417,7 @@ class GitHubClient:
             default_branch=str(item.get("default_branch", "main")),
             html_url=str(item.get("html_url", "")),
             description=item.get("description"),
+            permissions=permissions,
         )
 
     def list_branches(
@@ -307,7 +445,7 @@ class GitHubClient:
             for item in payload
         ]
 
-    def get_branch_head_sha(self, token: str, owner: str, repo: str, branch: str) -> str:
+    def get_branch(self, token: str, owner: str, repo: str, branch: str) -> GitHubBranch:
         o, r = _validate_owner_repo(owner, repo)
         encoded_branch = quote(branch, safe="/")
         payload, _headers = self._request_json(
@@ -315,7 +453,174 @@ class GitHubClient:
             f"/repos/{o}/{r}/branches/{encoded_branch}",
             token=token,
         )
-        return str(payload["commit"]["sha"])
+        return GitHubBranch(
+            name=str(payload.get("name") or branch),
+            commit_sha=str(payload["commit"]["sha"]),
+            protected=bool(payload.get("protected", False)),
+        )
+
+    def get_branch_head_sha(self, token: str, owner: str, repo: str, branch: str) -> str:
+        return self.get_branch(token, owner, repo, branch).commit_sha
+
+    def get_commit_sha(self, token: str, owner: str, repo: str, commit_sha: str) -> str:
+        o, r = _validate_owner_repo(owner, repo)
+        try:
+            payload, _headers = self._request_json(
+                "GET",
+                f"/repos/{o}/{r}/commits/{quote(commit_sha, safe='')}",
+                token=token,
+            )
+        except ResourceConflictError as exc:
+            raise ResourceNotFoundError("GitHub source commit not found.") from exc
+        return str(payload["sha"])
+
+    def create_branch(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        *,
+        branch: str,
+        sha: str,
+    ) -> GitHubBranch:
+        o, r = _validate_owner_repo(owner, repo)
+        payload, _headers = self._request_json(
+            "POST",
+            f"/repos/{o}/{r}/git/refs",
+            token=token,
+            json_body={"ref": f"refs/heads/{branch}", "sha": sha},
+        )
+        obj = payload.get("object", {}) if isinstance(payload, dict) else {}
+        return GitHubBranch(
+            name=branch,
+            commit_sha=str(obj.get("sha") or sha),
+            protected=False,
+        )
+
+    def delete_branch(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        *,
+        branch: str,
+    ) -> None:
+        o, r = _validate_owner_repo(owner, repo)
+        encoded_branch = quote(branch, safe="/")
+        self._request_json(
+            "DELETE",
+            f"/repos/{o}/{r}/git/refs/heads/{encoded_branch}",
+            token=token,
+        )
+
+    def list_commits(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        *,
+        sha: str | None = None,
+        path: str | None = None,
+        page: int = 1,
+        per_page: int = 20,
+    ) -> tuple[list[GitHubCommitEntry], bool, bool]:
+        o, r = _validate_owner_repo(owner, repo)
+        params: dict[str, Any] = {"page": page, "per_page": per_page}
+        if sha is not None:
+            params["sha"] = sha
+        if path is not None:
+            params["path"] = path
+
+        try:
+            payload, headers = self._request_json(
+                "GET",
+                f"/repos/{o}/{r}/commits",
+                token=token,
+                params=params,
+            )
+        except _EmptyRepositoryError:
+            return [], False, False
+        except ResourceConflictError as exc:
+            raise ResourceNotFoundError("GitHub repository or commit reference not found.") from exc
+
+        raw_items = payload if isinstance(payload, list) else []
+        commits = [_parse_commit_entry(item) for item in raw_items if isinstance(item, dict)]
+        link_header = headers.get("Link")
+        has_next = _parse_link_has_next(link_header)
+        has_previous = _parse_link_has_prev(link_header) or page > 1
+        return commits, has_next, has_previous
+
+    def get_commit(
+        self,
+        token: str,
+        owner: str,
+        repo: str,
+        ref: str,
+    ) -> GitHubCommitDetail:
+        o, r = _validate_owner_repo(owner, repo)
+        encoded_ref = quote(ref, safe="/")
+        try:
+            payload, _headers = self._request_json(
+                "GET",
+                f"/repos/{o}/{r}/commits/{encoded_ref}",
+                token=token,
+            )
+        except ResourceConflictError as exc:
+            raise ResourceNotFoundError("GitHub repository or commit not found.") from exc
+
+        if not isinstance(payload, dict):
+            raise UpstreamServiceError("GitHub API returned unexpected commit payload.")
+
+        commit_entry = _parse_commit_entry(payload)
+        raw_files = payload.get("files") if isinstance(payload.get("files"), list) else []
+        files: list[GitHubCommitFileDiff] = []
+        for file_item in raw_files:
+            if not isinstance(file_item, dict):
+                continue
+            raw_patch = file_item.get("patch")
+            patch_truncated = False
+            patch_text: str | None = None
+            if isinstance(raw_patch, str):
+                if len(raw_patch) > MAX_COMMIT_PATCH_CHARS:
+                    patch_text = raw_patch[:MAX_COMMIT_PATCH_CHARS]
+                    patch_truncated = True
+                else:
+                    patch_text = raw_patch
+            files.append(
+                GitHubCommitFileDiff(
+                    filename=str(file_item.get("filename") or ""),
+                    previous_filename=(
+                        str(file_item["previous_filename"])
+                        if file_item.get("previous_filename")
+                        else None
+                    ),
+                    status=str(file_item.get("status") or "modified"),
+                    additions=int(file_item.get("additions") or 0),
+                    deletions=int(file_item.get("deletions") or 0),
+                    changes=int(file_item.get("changes") or 0),
+                    sha=str(file_item["sha"]) if file_item.get("sha") else None,
+                    patch=patch_text,
+                    patch_truncated=patch_truncated,
+                )
+            )
+
+        raw_stats = payload.get("stats") if isinstance(payload.get("stats"), dict) else None
+        if raw_stats is not None:
+            additions = int(raw_stats.get("additions") or 0)
+            deletions = int(raw_stats.get("deletions") or 0)
+            total_changes = int(raw_stats.get("total") or (additions + deletions))
+        else:
+            additions = sum(f.additions for f in files)
+            deletions = sum(f.deletions for f in files)
+            total_changes = sum(f.changes for f in files) or (additions + deletions)
+
+        return GitHubCommitDetail(
+            commit=commit_entry,
+            total_changes=total_changes,
+            additions=additions,
+            deletions=deletions,
+            files=files,
+        )
 
     def get_tree(
         self,
