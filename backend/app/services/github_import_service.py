@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 
+from app.database.config import Settings
 from app.integrations.backend_contracts import (
-    Developer4Settings,
     ProjectRole,
     WorkspaceStoreProtocol,
 )
@@ -83,7 +83,7 @@ def _validate_tree_entries(
     entries: list[GitHubTreeEntry],
     *,
     truncated: bool,
-    settings: Developer4Settings,
+    settings: Settings,
 ) -> tuple[list[GitHubTreeEntry], list[GitHubTreeEntry]]:
     if truncated:
         raise PayloadTooLargeError(
@@ -128,7 +128,7 @@ def _validate_tree_entries(
 def import_github_repository(
     store: WorkspaceStoreProtocol,
     client: GitHubClient,
-    settings: Developer4Settings,
+    settings: Settings,
     *,
     user_id: int,
     owner: str,

@@ -7,12 +7,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import StreamingResponse
 
+from app.database.config import Settings, get_settings
 from app.integrations.backend_contracts import (
-    Developer4Settings,
     UserDTO,
     WorkspaceStoreProtocol,
     get_authenticated_user,
-    get_d4_settings,
     get_workspace_store,
 )
 from app.services import export_service
@@ -31,7 +30,7 @@ def download_file(
     file_id: int,
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:
     """Download a single source file from an authorized project."""
     payload = export_service.download_single_file(
@@ -56,7 +55,7 @@ def export_project(
     project_id: int,
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> StreamingResponse:
     """Stream a ZIP archive of the entire authorized project."""
     result = export_service.export_project_zip(
@@ -81,7 +80,7 @@ def export_folder(
     folder_id: int,
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> StreamingResponse:
     """Stream a ZIP archive of a selected folder and its nested contents."""
     result = export_service.export_folder_zip(

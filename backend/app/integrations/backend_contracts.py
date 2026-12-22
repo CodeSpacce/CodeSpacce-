@@ -12,14 +12,9 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from pathlib import Path
-from typing import Any, Literal, Protocol
-from urllib.parse import urlparse
+from typing import Any, Protocol
 
-from pydantic import Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
-
-BACKEND_DIR = Path(__file__).resolve().parents[2]
+from app.database.config import Settings, get_settings
 
 
 class ProjectRole(StrEnum):
@@ -276,104 +271,9 @@ class WorkspaceStoreProtocol(Protocol):
     ) -> RepositoryLinkDTO: ...
 
 
-class Developer4Settings(BaseSettings):
-    """Developer 4 configuration settings aligned with backend/.env and Settings."""
-
-    model_config = SettingsConfigDict(
-        env_file=BACKEND_DIR / ".env",
-        env_file_encoding="utf-8",
-        extra="ignore",
-    )
-
-    # File & Export limits
-    max_file_content_bytes: int = Field(default=1_048_576, ge=1024)  # 1 MiB
-    max_folder_depth: int = Field(default=20, ge=1, le=100)
-    max_project_files: int = Field(default=500, ge=1)
-    max_export_archive_bytes: int = Field(default=26_214_400, ge=1024)  # 25 MiB
-    max_export_file_count: int = Field(default=1000, ge=1)
-    export_spool_threshold_bytes: int = Field(default=5_242_880, ge=65536)  # 5 MiB
-
-    # GitHub OAuth & API settings
-    github_client_id: str | None = None
-    github_client_secret: str | None = None
-    github_redirect_uri: str = "http://localhost:8000/github/callback"
-    github_oauth_scopes: str = "read:user repo"
-    github_token_encryption_key: str | None = None
-    github_api_base_url: str = "https://api.github.com"
-    github_oauth_base_url: str = "https://github.com"
-    github_api_timeout_seconds: float = Field(default=15.0, gt=0.5)
-    github_max_retries: int = Field(default=2, ge=0, le=5)
-    github_max_import_bytes: int = Field(default=15_728_640, ge=1024)  # 15 MiB
-    github_max_import_files: int = Field(default=300, ge=1)
-
-    # State signing & redirect allowlist
-    jwt_secret_key: str | None = None
-    jwt_algorithm: str = "HS256"
-    frontend_url: str = "http://localhost:5173"
-    github_oauth_state_cookie_name: str = "github_oauth_state"
-    github_oauth_state_expire_minutes: int = Field(default=10, ge=1, le=60)
-    cookie_secure: bool = False
-    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
-    cookie_domain: str | None = None
-
-    @model_validator(mode="after")
-    def validate_cookie_security(self) -> "Developer4Settings":
-        """Reject insecure SameSite=None cookie configuration."""
-        if self.cookie_samesite == "none" and not self.cookie_secure:
-            raise ValueError(
-                "COOKIE_SECURE must be true when COOKIE_SAMESITE is set to 'none'."
-            )
-        return self
-
-    @classmethod
-    def from_app_settings(cls, settings: Any) -> "Developer4Settings":
-        """Build Developer4Settings from an existing backend Settings instance."""
-        field_names = (
-            "github_client_id",
-            "github_client_secret",
-            "github_redirect_uri",
-            "github_oauth_scopes",
-            "github_token_encryption_key",
-            "github_api_base_url",
-            "github_oauth_base_url",
-            "github_api_timeout_seconds",
-            "github_max_retries",
-            "jwt_secret_key",
-            "jwt_algorithm",
-            "frontend_url",
-            "github_oauth_state_cookie_name",
-            "github_oauth_state_expire_minutes",
-            "cookie_secure",
-            "cookie_samesite",
-            "cookie_domain",
-        )
-        overrides = {
-            name: getattr(settings, name)
-            for name in field_names
-            if hasattr(settings, name)
-        }
-        return cls(_env_file=None, **overrides)
-
-    def require_github_oauth(self) -> tuple[str, str, str]:
-        client_id = (self.github_client_id or "").strip()
-        client_secret = (self.github_client_secret or "").strip()
-        redirect_uri = (self.github_redirect_uri or "").strip()
-        if not client_id or not client_secret:
-            raise ValueError(
-                "GitHub OAuth credentials are not configured "
-                "(set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)."
-            )
-        parsed = urlparse(redirect_uri)
-        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc or parsed.fragment:
-            raise ValueError(
-                "GITHUB_REDIRECT_URI must be a valid HTTP/HTTPS URL without a fragment."
-            )
-        return client_id, client_secret, redirect_uri
-
-    def require_jwt_secret(self) -> str:
-        if not self.jwt_secret_key or len(self.jwt_secret_key.strip()) < 32:
-            raise ValueError("JWT_SECRET_KEY must be configured with at least 32 characters.")
-        return self.jwt_secret_key
+# Backward-compatible aliases pointing to the unified Settings source of truth.
+Developer4Settings = Settings
+get_d4_settings = get_settings
 
 
 def get_workspace_store() -> WorkspaceStoreProtocol:
@@ -388,8 +288,3 @@ def get_authenticated_user() -> UserDTO:
     raise RuntimeError(
         "Authentication dependency is not wired: merge origin/Backend and bind get_current_user."
     )
-
-
-def get_d4_settings() -> Developer4Settings:
-    """FastAPI dependency returning Developer 4 settings."""
-    return Developer4Settings()

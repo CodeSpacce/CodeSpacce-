@@ -13,8 +13,8 @@ from typing import Any, Iterator
 
 from fastapi import FastAPI
 
+from app.database.config import Settings, get_settings
 from app.integrations.backend_contracts import (
-    Developer4Settings,
     FileDTO,
     FolderDTO,
     GitHubConnectionDTO,
@@ -26,7 +26,6 @@ from app.integrations.backend_contracts import (
     ShareLinkDTO,
     UserDTO,
     get_authenticated_user,
-    get_d4_settings,
     get_workspace_store,
 )
 from app.services.d4_exceptions import (
@@ -471,8 +470,9 @@ class InMemoryWorkspaceStore:
         return link
 
 
-def make_test_settings(**overrides: Any) -> Developer4Settings:
+def make_test_settings(**overrides: Any) -> Settings:
     defaults: dict[str, Any] = {
+        "_env_file": None,
         "github_client_id": "test-gh-client-id",
         "github_client_secret": "test-gh-client-secret",
         "github_redirect_uri": "http://testserver/github/callback",
@@ -482,13 +482,13 @@ def make_test_settings(**overrides: Any) -> Developer4Settings:
         "cookie_secure": False,
     }
     defaults.update(overrides)
-    return Developer4Settings(**defaults)
+    return Settings(**defaults)
 
 
 def build_d4_test_app(
     store: InMemoryWorkspaceStore,
     current_user_box: dict[str, UserDTO | None],
-    settings: Developer4Settings,
+    settings: Settings,
     *routers: Any,
 ) -> FastAPI:
     app = FastAPI(title="Developer 4 Test App")
@@ -496,7 +496,7 @@ def build_d4_test_app(
     for router in routers:
         app.include_router(router)
     app.dependency_overrides[get_workspace_store] = lambda: store
-    app.dependency_overrides[get_d4_settings] = lambda: settings
+    app.dependency_overrides[get_settings] = lambda: settings
 
     def _override_user() -> UserDTO:
         user = current_user_box.get("user")

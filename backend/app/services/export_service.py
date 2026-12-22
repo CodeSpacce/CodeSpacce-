@@ -8,8 +8,8 @@ import mimetypes
 import tempfile
 import zipfile
 
+from app.database.config import Settings
 from app.integrations.backend_contracts import (
-    Developer4Settings,
     FileDTO,
     FolderDTO,
     ProjectRole,
@@ -85,7 +85,7 @@ def download_single_file(
     project_id: int,
     file_id: int,
     user_id: int,
-    settings: Developer4Settings,
+    settings: Settings,
 ) -> DownloadPayload:
     """Authorize caller and return sanitized single-file download payload."""
     require_project_role(
@@ -129,7 +129,7 @@ def _build_zip_export(
     folders: list[FolderDTO],
     folder_path_map: dict[int, str],
     strip_prefix: str | None,
-    settings: Developer4Settings,
+    settings: Settings,
 ) -> ZipExportResult:
     if len(files) > settings.max_export_file_count:
         raise PayloadTooLargeError(
@@ -194,7 +194,7 @@ def export_project_zip(
     *,
     project_id: int,
     user_id: int,
-    settings: Developer4Settings,
+    settings: Settings,
 ) -> ZipExportResult:
     """Export an entire authorized project as a streaming ZIP archive."""
     project = require_project_role(
@@ -224,7 +224,7 @@ def export_folder_zip(
     project_id: int,
     folder_id: int,
     user_id: int,
-    settings: Developer4Settings,
+    settings: Settings,
 ) -> ZipExportResult:
     """Export a selected folder and all nested subfolders/files as a ZIP archive."""
     require_project_role(

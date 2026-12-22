@@ -1,15 +1,37 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import quote_plus, urlparse
+
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from urllib.parse import quote_plus, urlparse
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
+def _normalize_origin(raw_origin: str) -> str:
+    """Validate and normalize a single HTTP/HTTPS CORS origin."""
+    cleaned = raw_origin.strip().rstrip("/")
+    if not cleaned or cleaned == "*":
+        raise ValueError("CORS origins must be explicit HTTP/HTTPS origins, not '*' or blank.")
+    parsed = urlparse(cleaned)
+    scheme = parsed.scheme.lower()
+    if (
+        scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.path not in {"", "/"}
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError(f"Invalid CORS origin: {raw_origin!r}")
+    return f"{scheme}://{parsed.netloc.lower()}"
+
+
 class Settings(BaseSettings):
-    """Application configuration loaded from environment variables."""
+    """Unified application configuration loaded from environment variables and .env."""
 
     # Database
     postgres_db: str = "coding_platform"
@@ -25,7 +47,33 @@ class Settings(BaseSettings):
     google_client_secret: str | None = None
     google_redirect_uri: str = "http://localhost:8000/auth/google/callback"
 
-    # GitHub OAuth 2.0 & Token Encryption
+    # JWT & Refresh Sessions
+    jwt_secret_key: str | None = None
+    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 7
+
+    # Frontend, CORS & Cookies
+    frontend_url: str = "http://localhost:5173"
+    cors_allowed_origins: list[str] | str = Field(default_factory=list)
+    frontend_auth_redirect_path: str = "/dashboard"
+    frontend_reset_password_path: str = "/reset-password"
+    cookie_secure: bool = False
+    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    cookie_domain: str | None = None
+    refresh_cookie_name: str = "refresh_token"
+    oauth_state_cookie_name: str = "oauth_state"
+    oauth_state_expire_minutes: int = 10
+
+    # File & Export limits (Developer 4)
+    max_file_content_bytes: int = Field(default=1_048_576, ge=1024)
+    max_folder_depth: int = Field(default=20, ge=1, le=100)
+    max_project_files: int = Field(default=500, ge=1)
+    max_export_archive_bytes: int = Field(default=26_214_400, ge=1024)
+    max_export_file_count: int = Field(default=1000, ge=1)
+    export_spool_threshold_bytes: int = Field(default=5_242_880, ge=65536)
+
+    # GitHub OAuth 2.0, API & Token Encryption (Developer 4)
     github_client_id: str | None = None
     github_client_secret: str | None = None
     github_redirect_uri: str = "http://localhost:8000/github/callback"
@@ -35,25 +83,10 @@ class Settings(BaseSettings):
     github_oauth_base_url: str = "https://github.com"
     github_api_timeout_seconds: float = Field(default=15.0, gt=0.5)
     github_max_retries: int = Field(default=2, ge=0, le=5)
+    github_max_import_bytes: int = Field(default=15_728_640, ge=1024)
+    github_max_import_files: int = Field(default=300, ge=1)
     github_oauth_state_cookie_name: str = "github_oauth_state"
     github_oauth_state_expire_minutes: int = Field(default=10, ge=1, le=60)
-
-    # JWT & Refresh Sessions
-    jwt_secret_key: str | None = None
-    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
-    access_token_expire_minutes: int = 15
-    refresh_token_expire_days: int = 7
-
-    # Frontend, CORS & Cookies
-    frontend_url: str = "http://localhost:5173"
-    frontend_auth_redirect_path: str = "/dashboard"
-    frontend_reset_password_path: str = "/reset-password"
-    cookie_secure: bool = False
-    cookie_samesite: Literal["lax", "strict", "none"] = "lax"
-    cookie_domain: str | None = None
-    refresh_cookie_name: str = "refresh_token"
-    oauth_state_cookie_name: str = "oauth_state"
-    oauth_state_expire_minutes: int = 10
 
     # SMTP Email & Password Reset / Registration OTP
     smtp_host: str | None = None
@@ -86,8 +119,8 @@ class Settings(BaseSettings):
     )
 
     @model_validator(mode="after")
-    def validate_cookie_security(self) -> "Settings":
-        """Reject insecure SameSite=None cookie configuration and invalid SMTP TLS flags."""
+    def validate_cookie_and_cors_security(self) -> "Settings":
+        """Reject insecure SameSite=None cookie settings, invalid SMTP TLS flags, and malformed CORS origins."""
         if self.cookie_samesite == "none" and not self.cookie_secure:
             raise ValueError(
                 "COOKIE_SECURE must be true when COOKIE_SAMESITE is set to 'none'."
@@ -101,6 +134,8 @@ class Settings(BaseSettings):
             raise ValueError(
                 "COMPILER_SERVICE_URL must be an HTTP or HTTPS URL (never a local socket path)."
             )
+        # Validate frontend_url and any configured CORS origins eagerly.
+        _ = self.cors_origins
         return self
 
     @property
@@ -123,8 +158,17 @@ class Settings(BaseSettings):
 
     @property
     def cors_origins(self) -> list[str]:
-        """Return allowed frontend origins for CORS."""
-        return [self.frontend_url.rstrip("/")]
+        """Return deduplicated list of allowed frontend CORS origins."""
+        origins: list[str] = [_normalize_origin(self.frontend_url)]
+        raw = self.cors_allowed_origins
+        extra_items = raw.split(",") if isinstance(raw, str) else list(raw)
+        for item in extra_items:
+            if not item or not item.strip():
+                continue
+            normalized = _normalize_origin(item)
+            if normalized not in origins:
+                origins.append(normalized)
+        return origins
 
     @property
     def frontend_auth_redirect_url(self) -> str:
@@ -156,7 +200,7 @@ class Settings(BaseSettings):
             self.google_redirect_uri,
         )
 
-    def require_github_oauth_config(self) -> tuple[str, str, str]:
+    def require_github_oauth(self) -> tuple[str, str, str]:
         """Return (client_id, client_secret, redirect_uri) for GitHub OAuth or fail explicitly."""
         client_id = (self.github_client_id or "").strip()
         client_secret = (self.github_client_secret or "").strip()
@@ -189,6 +233,17 @@ class Settings(BaseSettings):
         if not path.startswith("/"):
             path = f"/{path}"
         return f"{base}{path}?token={quote_plus(raw_token)}"
+
+    def require_github_oauth_config(self) -> tuple[str, str, str]:
+        """Alias for require_github_oauth()."""
+        return self.require_github_oauth()
+
+    @classmethod
+    def from_app_settings(cls, settings: "Settings") -> "Settings":
+        """Preserve compatibility with Developer4Settings.from_app_settings(app_settings)."""
+        if isinstance(settings, cls):
+            return settings
+        return cls(_env_file=None, **settings.model_dump())
 
 
 @lru_cache
