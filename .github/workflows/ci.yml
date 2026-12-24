@@ -31,7 +31,7 @@ jobs:
       - name: Check for tracked secret files
         run: |
           set -euo pipefail
-          forbidden=$(git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$|(^|/)credentials\.json$|(^|/)mcp_config\.local\.json$' | grep -v '\.env\.example$' || true)
+          forbidden=$(git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$|(^|/)credentials\.json$|(^|/)mcp_config\.local\.json$' | grep -vE '(^|/)\.env(\.[A-Za-z0-9_-]+)?\.example$' || true)
           if [ -n "$forbidden" ]; then
             echo "ERROR: Forbidden secret or local env files are tracked in Git:"
             echo "$forbidden"
