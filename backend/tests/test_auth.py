@@ -9,7 +9,7 @@ import jwt
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.database import Settings, engine, get_db, get_settings
@@ -1676,6 +1676,16 @@ def test_otp_expiration_attempt_lockout_and_resend_cooldown(
     assert expired_res.status_code == 410
 
 
+def _assert_check_constraint_violation(exc: DBAPIError, constraint_name: str) -> None:
+    """Verify PostgreSQL check-constraint violation (SQLSTATE 23514) across drivers."""
+    orig = exc.orig
+    sqlstate = getattr(orig, "sqlstate", None)
+    if sqlstate is None and getattr(orig, "args", None) and isinstance(orig.args[0], dict):
+        sqlstate = orig.args[0].get("C")
+    assert sqlstate == "23514"
+    assert constraint_name in str(exc)
+
+
 def test_database_check_constraint_enforces_mutually_exclusive_providers(
     db_session: Session,
 ) -> None:
@@ -1686,8 +1696,9 @@ def test_database_check_constraint_enforces_mutually_exclusive_providers(
         google_id="should-not-exist",
     )
     db_session.add(bad_email_with_google)
-    with pytest.raises(IntegrityError):
+    with pytest.raises((IntegrityError, ProgrammingError)) as exc_info:
         db_session.flush()
+    _assert_check_constraint_violation(exc_info.value, "ck_users_provider_credentials")
     db_session.rollback()
 
     bad_google_with_pw = User(
@@ -1698,8 +1709,9 @@ def test_database_check_constraint_enforces_mutually_exclusive_providers(
         password_hash=hash_password("ShouldFail123"),
     )
     db_session.add(bad_google_with_pw)
-    with pytest.raises(IntegrityError):
+    with pytest.raises((IntegrityError, ProgrammingError)) as exc_info:
         db_session.flush()
+    _assert_check_constraint_violation(exc_info.value, "ck_users_provider_credentials")
     db_session.rollback()
 
     bad_google_missing_sub = User(
@@ -1709,7 +1721,8 @@ def test_database_check_constraint_enforces_mutually_exclusive_providers(
         google_id=None,
     )
     db_session.add(bad_google_missing_sub)
-    with pytest.raises(IntegrityError):
+    with pytest.raises((IntegrityError, ProgrammingError)) as exc_info:
         db_session.flush()
+    _assert_check_constraint_violation(exc_info.value, "ck_users_provider_credentials")
     db_session.rollback()
 
