@@ -16,8 +16,21 @@ export const API_ENDPOINTS = {
   },
   compiler: {
     execute: '/execute',
+    executeAsync: '/execute/async',
+    executionStatus: (jobId: string) => `/executions/${encodeURIComponent(jobId)}`,
+    executeBatch: '/execute/batch',
+    debug: '/debug',
     languages: '/languages',
-    health: '/health',
+    health: '/health/workers',
+  },
+  compilerProxy: {
+    execute: '/compiler/execute',
+    executeAsync: '/compiler/execute/async',
+    executionStatus: (jobId: string) => `/compiler/executions/${encodeURIComponent(jobId)}`,
+    executeBatch: '/compiler/execute/batch',
+    debug: '/compiler/debug',
+    languages: '/compiler/languages',
+    health: '/compiler/health',
   },
   workspace: {
     project: '/workspace/project',

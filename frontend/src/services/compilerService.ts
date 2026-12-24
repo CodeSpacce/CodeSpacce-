@@ -1,7 +1,10 @@
 import {
   ApiClientError,
+  apiRequest,
   compilerRequest,
+  getApiBaseUrl,
   getCompilerBaseUrl,
+  isApiConfigured,
   isCompilerApiConfigured,
 } from '../api/client';
 import { API_ENDPOINTS } from '../api/endpoints';
@@ -13,10 +16,28 @@ import type {
   WorkspaceProblem,
 } from '../types/workspace';
 
+export type ServerCompilerLanguage =
+  | 'c'
+  | 'cpp'
+  | 'python'
+  | 'java'
+  | 'javascript'
+  | 'php'
+  | 'ruby'
+  | 'go';
+
 export interface CompilerExecutePayload {
-  language: Extract<LanguageId, 'c' | 'cpp' | 'python' | 'java'>;
-  source_code: string;
+  language: ServerCompilerLanguage;
+  source_code?: string;
+  entry_point?: string;
+  files?: Array<{ path: string; content: string }>;
   stdin: string;
+  project_id?: number;
+}
+
+export interface CompilerExecuteOptions {
+  accessToken?: string | null;
+  projectId?: number | null;
 }
 
 export interface BackendExecutionResponse {
@@ -28,11 +49,20 @@ export interface BackendExecutionResponse {
   memory?: number | null;
 }
 
-const COMPILER_API_LANGUAGES = new Set<LanguageId>(['c', 'cpp', 'python', 'java']);
+const COMPILER_API_LANGUAGES = new Set<LanguageId>([
+  'c',
+  'cpp',
+  'python',
+  'java',
+  'javascript',
+  'php',
+  'ruby',
+  'go',
+]);
 
 function isRemoteCompiledLanguage(
   languageId: LanguageId
-): languageId is CompilerExecutePayload['language'] {
+): languageId is ServerCompilerLanguage {
   return COMPILER_API_LANGUAGES.has(languageId);
 }
 
@@ -520,21 +550,35 @@ export function mapCompilerClientError(
 
 export const compilerService = {
   isCompilerEngineConfigured(): boolean {
-    return isCompilerApiConfigured();
+    return isCompilerApiConfigured() || isApiConfigured();
   },
 
   getCompilerEngineUrl(): string {
-    return getCompilerBaseUrl();
+    return getCompilerBaseUrl() || getApiBaseUrl();
   },
 
-  async checkHealth(): Promise<{ status: string; service?: string }> {
+  async checkHealth(options: CompilerExecuteOptions = {}): Promise<{ status: string; service?: string }> {
+    if (isApiConfigured() && options.accessToken) {
+      return apiRequest<{ status: string; service?: string }>(
+        API_ENDPOINTS.compilerProxy.health,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${options.accessToken}` },
+        }
+      );
+    }
     return compilerRequest<{ status: string; service?: string }>(
       API_ENDPOINTS.compiler.health,
       { method: 'GET' }
     );
   },
 
-  async execute(file: WorkspaceFile, stdin: string): Promise<CompilerRunResult> {
+  async execute(
+    file: WorkspaceFile,
+    stdin: string,
+    options: CompilerExecuteOptions = {}
+  ): Promise<CompilerRunResult> {
     if (!file.content.trim()) {
       return {
         isMock: false,
@@ -569,28 +613,101 @@ export const compilerService = {
       return browserResult;
     }
 
-    // Compiled & server-executed languages: C, C++, Python, Java
-    if (isRemoteCompiledLanguage(file.languageId) && isCompilerApiConfigured()) {
-      try {
-        const response = await compilerRequest<BackendExecutionResponse>(
-          API_ENDPOINTS.compiler.execute,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              language: file.languageId,
-              source_code: file.content,
-              stdin,
-            } satisfies CompilerExecutePayload),
-          }
-        );
+    if (isRemoteCompiledLanguage(file.languageId)) {
+      const payload: CompilerExecutePayload = {
+        language: file.languageId,
+        source_code: file.content,
+        stdin,
+      };
+      const useBackendProxy = Boolean(isApiConfigured() && options.accessToken);
 
-        return normalizeBackendResponse(response, file);
-      } catch (error) {
-        return mapCompilerClientError(error, file);
+      if (useBackendProxy) {
+        if (typeof options.projectId === 'number' && Number.isInteger(options.projectId) && options.projectId >= 1) {
+          payload.project_id = options.projectId;
+        }
+        try {
+          const response = await apiRequest<BackendExecutionResponse>(
+            API_ENDPOINTS.compilerProxy.execute,
+            {
+              method: 'POST',
+              timeoutMs: 95_000,
+              credentials: 'include',
+              headers: {
+                Authorization: `Bearer ${options.accessToken}`,
+              },
+              body: JSON.stringify(payload),
+            }
+          );
+          return normalizeBackendResponse(response, file);
+        } catch (error) {
+          return mapCompilerClientError(error, file);
+        }
+      }
+
+      if (isCompilerApiConfigured()) {
+        try {
+          const response = await compilerRequest<BackendExecutionResponse>(
+            API_ENDPOINTS.compiler.execute,
+            {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            }
+          );
+          return normalizeBackendResponse(response, file);
+        } catch (error) {
+          return mapCompilerClientError(error, file);
+        }
       }
     }
 
-    // Offline fallback only when no compiler URL is configured (or JS Node.js simulated mode)
+    // Offline fallback only when no compiler or backend proxy URL is configured
     return runMockCompilerAdapter(file, stdin);
+  },
+
+  async submitAsync(
+    file: WorkspaceFile,
+    stdin: string,
+    options: CompilerExecuteOptions = {}
+  ): Promise<{ job_id: string; status: string }> {
+    const language = isRemoteCompiledLanguage(file.languageId) ? file.languageId : 'python';
+    const payload: CompilerExecutePayload = {
+      language,
+      source_code: file.content,
+      stdin,
+    };
+    if (isApiConfigured() && options.accessToken) {
+      return apiRequest<{ job_id: string; status: string }>(
+        API_ENDPOINTS.compilerProxy.executeAsync,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${options.accessToken}` },
+          body: JSON.stringify(payload),
+        }
+      );
+    }
+    return compilerRequest<{ job_id: string; status: string }>(
+      API_ENDPOINTS.compiler.executeAsync,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async getJobStatus(
+    jobId: string,
+    options: CompilerExecuteOptions = {}
+  ): Promise<{ job_id: string; status: string; result?: BackendExecutionResponse | null }> {
+    if (isApiConfigured() && options.accessToken) {
+      return apiRequest(API_ENDPOINTS.compilerProxy.executionStatus(jobId), {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${options.accessToken}` },
+      });
+    }
+    return compilerRequest(API_ENDPOINTS.compiler.executionStatus(jobId), {
+      method: 'GET',
+    });
   },
 };

@@ -47,6 +47,7 @@ import {
   ShortcutsModal,
 } from '../components/workspace/WorkspaceModals';
 import WorkspaceStatusBar from '../components/workspace/WorkspaceStatusBar';
+import { useAuth } from '../contexts/AuthContext';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useMonacoDiagnostics } from '../hooks/useMonacoDiagnostics';
 import { useTheme } from '../hooks/useTheme';
@@ -129,6 +130,7 @@ function WorkspaceInner({
   const navigate = useNavigate();
   const { notify } = useToast();
   const { toggleTheme } = useTheme();
+  const { accessToken } = useAuth();
   const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
 
   const sessionUser = routeState?.registration;
@@ -441,7 +443,14 @@ function WorkspaceInner({
     );
 
     try {
-      const result = await compilerService.execute(activeFile, stdin);
+      const numericProjectId =
+        activeProject?.id && /^\d+$/.test(activeProject.id)
+          ? Number.parseInt(activeProject.id, 10)
+          : undefined;
+      const result = await compilerService.execute(activeFile, stdin, {
+        accessToken,
+        projectId: numericProjectId,
+      });
       setCompilerResult(result);
       syncCompilerProblems(activeFile.id, result.problems);
 
@@ -469,7 +478,7 @@ function WorkspaceInner({
     } finally {
       setIsRunning(false);
     }
-  }, [activeFile, isRunning, stdin, appendConsoleLog]);
+  }, [activeFile, activeProject?.id, accessToken, isRunning, stdin, appendConsoleLog, syncCompilerProblems]);
 
   // Terminal commands
   const handleTerminalCommand = useCallback(

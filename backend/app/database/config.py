@@ -71,6 +71,14 @@ class Settings(BaseSettings):
     otp_resend_window_minutes: int = 15
     otp_max_resends_per_window: int = 5
 
+    # Compiler Engine Proxy & Quotas
+    compiler_service_url: str = "http://localhost:8001"
+    compiler_internal_token: str | None = None
+    compiler_timeout_seconds: float = Field(default=95.0, gt=5.0)
+    compiler_rate_limit_requests: int = Field(default=30, ge=1)
+    compiler_rate_limit_window_seconds: int = Field(default=60, ge=1)
+    compiler_max_concurrent_per_user: int = Field(default=2, ge=1)
+
     model_config = SettingsConfigDict(
         env_file=BACKEND_DIR / ".env",
         env_file_encoding="utf-8",
@@ -88,6 +96,11 @@ class Settings(BaseSettings):
             raise ValueError("SMTP_USE_TLS and SMTP_USE_SSL cannot both be true.")
         if self.password_reset_expire_minutes < 1:
             raise ValueError("PASSWORD_RESET_EXPIRE_MINUTES must be at least 1.")
+        parsed_compiler = urlparse((self.compiler_service_url or "").strip())
+        if parsed_compiler.scheme.lower() not in {"http", "https"} or not parsed_compiler.netloc:
+            raise ValueError(
+                "COMPILER_SERVICE_URL must be an HTTP or HTTPS URL (never a local socket path)."
+            )
         return self
 
     @property

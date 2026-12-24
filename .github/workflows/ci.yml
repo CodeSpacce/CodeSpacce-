@@ -136,6 +136,7 @@ jobs:
           DATABASE_URL: "postgresql+psycopg://ci:ci@127.0.0.1:5432/unused"
         run: |
           python -m pytest -v -p no:cacheprovider \
+            tests/test_compiler_proxy.py \
             tests/test_file_security.py \
             tests/test_exports.py \
             tests/test_token_crypto.py \

@@ -118,7 +118,7 @@ if __name__ == "__main__":
     shortLabel: 'JS',
     extension: '.js',
     defaultFileName: 'script.js',
-    compilers: ['Browser JS (ES2023)', 'Node.js 20 LTS (Simulated)'],
+    compilers: ['Browser JS (ES2023)', 'Node.js 24 LTS'],
     defaultCompiler: 'Browser JS (ES2023)',
     starterCode: `function sum(values) {
   return values.reduce((acc, n) => acc + n, 0);
@@ -143,6 +143,53 @@ console.log("Sum =", sum([14, 28, 42]));
         int a = 15, b = 27;
         System.out.println("Sum = " + (a + b));
     }
+}
+`,
+  },
+  {
+    id: 'php',
+    monacoLanguage: 'php',
+    name: 'PHP',
+    shortLabel: 'PHP',
+    extension: '.php',
+    defaultFileName: 'main.php',
+    compilers: ['PHP 8.4 CLI'],
+    defaultCompiler: 'PHP 8.4 CLI',
+    starterCode: `<?php
+echo "Welcome to CodeSpacce!\\n";
+$sum = 15 + 27;
+echo "Sum = " . $sum . "\\n";
+`,
+  },
+  {
+    id: 'ruby',
+    monacoLanguage: 'ruby',
+    name: 'Ruby',
+    shortLabel: 'RB',
+    extension: '.rb',
+    defaultFileName: 'main.rb',
+    compilers: ['Ruby 3.4'],
+    defaultCompiler: 'Ruby 3.4',
+    starterCode: `puts "Welcome to CodeSpacce!"
+puts "Sum = #{15 + 27}"
+`,
+  },
+  {
+    id: 'go',
+    monacoLanguage: 'go',
+    name: 'Go',
+    shortLabel: 'GO',
+    extension: '.go',
+    defaultFileName: 'main.go',
+    compilers: ['Go 1.26'],
+    defaultCompiler: 'Go 1.26',
+    starterCode: `package main
+
+import "fmt"
+
+func main() {
+    fmt.Println("Welcome to CodeSpacce!")
+    fmt.Println("Sum =", 15+27)
 }
 `,
   },

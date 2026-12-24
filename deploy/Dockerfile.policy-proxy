@@ -1,0 +1,10 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /proxy
+COPY docker_policy_proxy.py ./docker_policy_proxy.py
+
+EXPOSE 2375
+CMD ["python", "docker_policy_proxy.py"]

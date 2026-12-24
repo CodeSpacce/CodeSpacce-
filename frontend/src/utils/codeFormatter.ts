@@ -72,7 +72,13 @@ export function formatWithLocalFormatter(
   languageId: LanguageId,
   tabSize: number
 ): FormatOutcome {
-  if (languageId === 'c' || languageId === 'cpp' || languageId === 'java') {
+  if (
+    languageId === 'c' ||
+    languageId === 'cpp' ||
+    languageId === 'java' ||
+    languageId === 'php' ||
+    languageId === 'go'
+  ) {
     const next = formatBraceLanguage(content, tabSize);
     return {
       status: 'formatted',

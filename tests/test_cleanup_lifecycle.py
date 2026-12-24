@@ -182,8 +182,12 @@ def test_docker_cleanup_command_failure_preserves_timeout(monkeypatch):
         assert resp["stderr"] == "Execution time limit exceeded"
         assert resp["time"] == 5.0
         # Deferred cleanup leaves workspace intact when container removal is unconfirmed
-        assert len(created_workspaces) == 1
-        assert __import__("os").path.exists(created_workspaces[0])
+        compiler_dirs = [
+            ws_path for ws_path in created_workspaces
+            if __import__("os").path.basename(ws_path).startswith("compiler_")
+        ]
+        assert len(compiler_dirs) == 1
+        assert __import__("os").path.exists(compiler_dirs[0])
     finally:
         for ws_path in created_workspaces:
             if __import__("os").path.exists(ws_path):

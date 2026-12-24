@@ -444,8 +444,10 @@ def test_c_multifile_abort_signal_docker():
     ],
 )
 def test_restrictive_workspace_permissions_real_docker_cleanup(
-    mode_oct, should_fail, should_timeout, expected_status
+    mode_oct, should_fail, should_timeout, expected_status, monkeypatch
 ):
+    # Explicitly allow container workspace writes in this fixture to verify host-side cleanup of 0o000/0o400/0o500 dirs.
+    monkeypatch.setenv("COMPILER_READONLY_WORKSPACE", "false")
     if should_timeout:
         code = (
             "import os\n"

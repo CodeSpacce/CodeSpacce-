@@ -58,21 +58,29 @@ compiler-engine/
 │   ├── schemas/
 │   │   └── execution.py         # Pydantic ProjectFile, ExecutionRequest, ExecutionResponse schemas
 │   └── services/
-│       ├── executor.py          # Sandboxed Docker execution and cleanup logic
-│       ├── languages.py         # Centralized LanguageSpec registry & policy
-│       └── project_workspace.py # Path validation, project limits & dir_fd materialization
+│       ├── debugger.py        # Sandboxed Python bdb breakpoint/trace debugger (4.H)
+│       ├── executor.py        # Sandboxed Docker execution, quotas, memory telemetry & cleanup
+│       ├── job_queue.py       # Bounded async job queue, batch execution & worker health (4.D/4.G)
+│       ├── languages.py       # Centralized LanguageSpec registry, digests & policy (SEC-07)
+│       ├── orphan_recovery.py # Docker label ownership & startup orphan reaper (SEC-05)
+│       ├── project_workspace.py # Path validation, project limits & dir_fd materialization
+│       └── telemetry.py       # Structured JSON logs, metrics & cgroup v2 peak memory (4.I)
 ├── tests/
-│   ├── test_bounded_capture.py      # Bounded stream capture, stdin & thread cleanup tests
-│   ├── test_cleanup_lifecycle.py    # Deterministic container cleanup & inspect tests
-│   ├── test_execution_api.py        # Real Docker single-file API integration tests (@pytest.mark.docker)
-│   ├── test_new_languages_docker.py # Real Docker tests for JS/PHP/Ruby/Go & mixed concurrency
-│   ├── test_multifile_docker.py     # Real Docker multi-file tests across all 8 languages
-│   ├── test_docker_integration.py   # Real Docker security, limit, cleanup & concurrency tests
-│   ├── test_execution_route.py      # Route dispatch unit tests (mocked)
-│   ├── test_execution_validation.py # Endpoint & schema validation unit tests
-│   ├── test_executor_failures.py    # Executor failure, deadline, concurrency & flag unit tests
-│   ├── test_languages_phase4.py     # Unit tests for JS/PHP/Ruby/Go specs, isolation & concurrency
-│   └── test_multifile_validation.py # Multi-file path, collision, size & workspace security tests
+│   ├── test_bounded_capture.py       # Bounded stream capture, stdin & thread cleanup tests
+│   ├── test_cleanup_lifecycle.py     # Deterministic container cleanup & inspect tests
+│   ├── test_cross_service_e2e.py     # Live backend (:8000) -> compiler (:8001) -> Docker E2E test
+│   ├── test_execution_api.py         # Real Docker single-file API integration tests (@pytest.mark.docker)
+│   ├── test_new_languages_docker.py  # Real Docker tests for JS/PHP/Ruby/Go & mixed concurrency
+│   ├── test_multifile_docker.py      # Real Docker multi-file tests across all 8 languages
+│   ├── test_docker_integration.py    # Real Docker security, limit, cleanup & concurrency tests
+│   ├── test_execution_route.py       # Route dispatch unit tests (mocked)
+│   ├── test_execution_validation.py  # Endpoint & schema validation unit tests
+│   ├── test_executor_failures.py     # Executor failure, deadline, concurrency & flag unit tests
+│   ├── test_languages_phase4.py      # Unit tests for JS/PHP/Ruby/Go specs, isolation & concurrency
+│   ├── test_load_and_scale.py        # Concurrency burst & Docker load tests
+│   ├── test_multifile_validation.py  # Multi-file path, collision, size & workspace security tests
+│   ├── test_phase8a_security.py      # Phase 8A ASGI body cap, UTF-8 byte, digest, RO & orphan tests
+│   └── test_queue_debug_monitoring.py # Async queue, batch, metrics, health & debugger tests
 ├── pytest.ini                   # Pytest pythonpath and marker configuration
 ├── requirements.txt             # Python dependencies
 └── README.md
@@ -173,9 +181,20 @@ Interactive OpenAPI docs are available at `http://127.0.0.1:8001/docs` while run
 | Method | Path | Description |
 | :--- | :--- | :--- |
 | `GET` | `/` | Service banner (`{"message": "Local Compiler Engine is running"}`) |
-| `GET` | `/health` | Health check (`{"status": "healthy", "service": "compiler-engine"}`) |
+| `GET` | `/health` | Basic liveness health check (`{"status": "healthy", "service": "compiler-engine"}`) |
+| `GET` | `/health/workers` | Deep worker health check (Docker daemon reachability, operational languages, queue stats) |
 | `GET` | `/languages` | Operational language list (all `8` when verified images are present locally) |
-| `POST` | `/execute` | Compile (if compiled language) and execute code in Docker |
+| `GET` | `/queue/status` | In-process queue depth, active slots, and retained job metrics |
+| `GET` | `/metrics` | Structured JSON execution/latency/failure telemetry (or Prometheus text with `?format=prometheus`) |
+| `POST` | `/execute` | Synchronous compile and execute in isolated Docker sandbox |
+| `POST` | `/execute/async` | Submit asynchronous execution job (`202 Accepted` with `job_id`) |
+| `GET` | `/executions/{job_id}` | Poll asynchronous job status (`queued` / `running` / `completed` / `failed`) |
+| `POST` | `/execute/batch` | Execute a bounded batch (`1..10`) of requests with optional `fail_fast` |
+| `POST` | `/debug` | Sandboxed Python `bdb` scripted breakpoint/variable inspection MVP |
+
+- **Additional Language Evaluation (`4.C`)**: Evaluated **Rust**, **TypeScript**, **Kotlin**, and **C#** (`.NET`). Deferred from MVP due to large container footprints (`1–2 GB+` toolchains), slow cold AOT/VM compilation budgets relative to `5–8s` interactive ceilings (`rustc`/`kotlinc`/`dotnet restore` offline package caches), and TypeScript/Node transpilation pipeline scope.
+- **Debugging Scope (`4.H`)**: Non-interactive Python `bdb` line-breakpoint variable tracing (`POST /debug`) executes inside the standard `--network none --read-only` sandbox; interactive multi-language WebSocket DAP/GDB/PTY debugging remains post-MVP (`gcc:14` does not ship `gdb`).
+- **Queue Architecture (`4.B` / `4.G`)**: Chose a direct Docker + in-process `ThreadPoolExecutor` / `BoundedSemaphore(4)` queue (`MAX_QUEUE_DEPTH=32`) over Judge0 + Redis to eliminate multi-container broker overhead and keep local & CI workflows zero-dependency; horizontal multi-replica scaling later requires Redis behind the `ExecutionJobQueue` abstraction.
 
 ### `ExecutionRequest` Constraints
 
@@ -427,36 +446,33 @@ Single-file (`Hello 5`) vs Multi-file (`add(5, 3)`):
 
 ## 21. Running Unit and Docker Integration Tests
 
-Unit tests use `FakePopen` and deterministic local fixtures (`199` tests, no Docker required):
+Unit tests use `FakePopen` and deterministic local fixtures (`212` tests, no Docker required):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider -m "not docker"
 ```
 
-Real Docker integration tests require a running Docker daemon and all seven verified images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`, `node:24-bookworm-slim`, `php:8.4-cli`, `ruby:3.4-slim`, `golang:1.26-bookworm`; `95` tests):
+Real Docker integration, Phase 8A security, load burst, and cross-service E2E tests require a running Docker daemon and all seven verified images (`python:3.13-slim`, `gcc:14`, `eclipse-temurin:21-jdk`, `node:24-bookworm-slim`, `php:8.4-cli`, `ruby:3.4-slim`, `golang:1.26-bookworm`; `100` tests):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider -m docker
 ```
 
-Run the complete compiler test suite (`294` tests across unit + Docker integration):
+Run the complete compiler test suite (`312` tests across unit + Docker integration):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. .venv/bin/python -m pytest tests -v -p no:cacheprovider
 ```
 
-## 22. Known Limitations & Tracked Security Findings
+## 22. Security Hardening & Residual Limitations (Phase 8A)
 
-- **API output capture vs container memory vs `memory` telemetry**: Container runtime RAM is capped at `256m` (`512m` Java) with `--memory-swap` equal to `--memory`, while API host pipe retention is capped at `1,048,576` bytes (`1 MiB`) per stream (`MAX_OUTPUT_BYTES`) and `262,144` chars returned (`MAX_OUTPUT_CHARS`). Per-execution container peak RSS telemetry is not metered yet (`memory` is always `null`).
-- **Unauthenticated endpoint (`SEC-01`)**: `POST /execute` has no authentication or per-user rate limit and must sit behind the Backend (`:8000`) proxy in non-local deployments.
-- **Containerized Docker socket (`SEC-02`)**: `Dockerfile.compiler` requires `/var/run/docker.sock` review (socket proxy / rootless runtime + host `/tmp` mount parity) before containerized deployment.
-- **`/workspace` bind mount quota (`SEC-03`)**: `/workspace` is bind-mounted from a host `mkdtemp` directory under `/tmp` (a host `tmpfs` on Kubuntu), lacking a per-container `/workspace` size quota for runtime-generated files.
-- **Pre-validation HTTP JSON body size**: Pydantic enforces per-file/project byte bounds after JSON parsing; raw HTTP body size capping belongs at the proxy/server boundary (`Phase 8A` / reverse proxy).
-- **Orphan recovery & diagnostics (`SEC-05`)**: Residual orphan containers after host `SIGKILL` and raw Docker `125`/`126`/`127` CLI diagnostics await a startup reaper and further sanitization.
-- **Input byte-limit policy (`SEC-06`) & Supply-chain pinning (`SEC-07`)**: Legacy single-file `ExecutionRequest` `source_code`/`stdin` limits are character-based (multi-file project contents enforce UTF-8 bytes), and `requirements.txt` / Docker base image digests are unpinned.
-- **Two-container startup overhead**: Compiled languages incur two `docker run` invocations within the shared deadline, reducing available user runtime under heavy host load.
-- **Java entry-point convention**: Single-file Java executes `Main.main` in `Main.java`; multi-file Java supports nested packaged classes when directory suffix and `package` declaration match the validated `entry_point`.
-- **Single-process concurrency bound**: `BoundedSemaphore(4)` applies per Uvicorn worker process (`--workers 1` required for global local bounding).
+- **API output capture vs container peak memory telemetry**: Host pipe retention is capped at `1,048,576` bytes (`1 MiB`) per stream and `262,144` chars returned (`MAX_OUTPUT_CHARS`), while container runtime RAM is capped at `256m`/`512m` with `--memory-swap` equal to `--memory`. Peak container memory (`memory` in KiB) is sampled non-intrusively via host cgroup v2 (`memory.peak`) when running real Docker containers.
+- **Internal proxy authentication & per-user quotas (`SEC-01`)**: Standalone Compiler Engine enforces `X-Compiler-Internal-Token` when `COMPILER_INTERNAL_TOKEN` is set. Authenticated Backend (`:8000`) routes under `/compiler/*` enforce JWT `get_current_user`, project ownership, per-user rate/concurrency limits (`429`), and a `95s` `httpx` timeout forwarding to `:8001`.
+- **Pre-parse HTTP JSON body cap (`MF-007`) & legacy UTF-8 byte limits (`SEC-06`)**: `MaxBodySizeMiddleware` enforces a strict `16 MiB` (`COMPILER_MAX_REQUEST_BODY_BYTES`) ASGI request-body cap before JSON parsing (`413` on oversized `Content-Length` or chunked streams; `400` on invalid headers), and `ExecutionRequest` enforces strict `1 MiB` UTF-8 byte caps on single-file `source_code` and `stdin`.
+- **Read-only `/workspace` & bounded build quotas (`SEC-03`, `MF-004`)**: Source workspaces mount read-only (`COMPILER_READONLY_WORKSPACE=true`), compiled stages isolate outputs into `/workspace/__codespacce_build__` (capped at `32 MiB` / `256` files, non-symlink verified, and mounted read-only during `-run`), and sandbox UID falls back to `65534:65534` if the host/API process runs as UID `0`.
+- **Startup orphan recovery (`SEC-05`) & digest metadata (`SEC-07`)**: Containers receive `com.codespacce.*` ownership labels and `lifespan` runs `reconcile_orphans()` safely on startup; `LANGUAGE_REGISTRY` records `linux/amd64` `docker_digest` pins (verifiable via `COMPILER_VERIFY_IMAGE_DIGESTS=true`) and `requirements.txt` pins exact tested versions.
+- **Docker socket trust boundary (`SEC-02`)**: Containerized `Dockerfile.compiler` invoking `/var/run/docker.sock` still requires dedicated worker-host or rootless Docker isolation for untrusted multi-tenant production clusters.
+- **Two-container startup overhead & single-process concurrency**: Compiled languages incur two `docker run` invocations within the shared deadline, and `BoundedSemaphore(4)` applies per Uvicorn worker (`--workers 1`).
 
 ## 23. Troubleshooting
 

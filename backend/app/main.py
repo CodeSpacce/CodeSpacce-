@@ -9,7 +9,13 @@ from app.database import (
     close_database_connections,
     get_settings,
 )
-from app.routes import auth_router, files_router, folders_router, projects_router
+from app.routes import (
+    auth_router,
+    compiler_router,
+    files_router,
+    folders_router,
+    projects_router,
+)
 from app.services.exceptions import (
     PermissionDeniedError,
     ResourceConflictError,
@@ -40,6 +46,7 @@ app.include_router(auth_router)
 app.include_router(projects_router)
 app.include_router(folders_router)
 app.include_router(files_router)
+app.include_router(compiler_router)
 
 
 def _register_domain_exception_handlers(target_app: FastAPI) -> None:

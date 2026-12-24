@@ -1,7 +1,13 @@
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Optional
 
-from app.services.project_workspace import validate_project_submission
+from app.services.project_workspace import (
+    MAX_PROJECT_FILE_BYTES,
+    _encode_utf8_strict,
+    validate_project_submission,
+)
+
+MAX_STDIN_BYTES = MAX_PROJECT_FILE_BYTES
 
 
 class ProjectFile(BaseModel):
@@ -55,6 +61,18 @@ class ExecutionRequest(BaseModel):
             raise ValueError("Field cannot contain only whitespace")
         return value
 
+    @field_validator("stdin")
+    @classmethod
+    def validate_stdin_utf8_bytes(cls, value):
+        if value is None:
+            return value
+        encoded = _encode_utf8_strict(value, "stdin")
+        if len(encoded) > MAX_STDIN_BYTES:
+            raise ValueError(
+                f"stdin exceeds maximum size of {MAX_STDIN_BYTES} UTF-8 bytes"
+            )
+        return value
+
     @model_validator(mode="before")
     @classmethod
     def reject_extra_fields_in_multifile_mode(cls, data):
@@ -82,6 +100,11 @@ class ExecutionRequest(BaseModel):
                 raise ValueError("'entry_point' is only supported in multi-file mode")
             if not self.source_code or not self.source_code.strip():
                 raise ValueError("Field cannot contain only whitespace")
+            encoded_source = _encode_utf8_strict(self.source_code, "source_code")
+            if len(encoded_source) > MAX_PROJECT_FILE_BYTES:
+                raise ValueError(
+                    f"source_code exceeds maximum size of {MAX_PROJECT_FILE_BYTES} UTF-8 bytes"
+                )
             return self
 
         if self.entry_point is None or not self.entry_point.strip():
@@ -97,6 +120,109 @@ class ExecutionResponse(BaseModel):
     stdout: str = ""
     stderr: str = ""
     compile_output: str = ""
+    time: Optional[float] = None
+    memory: Optional[int] = None
+
+
+class AsyncExecutionSubmitResponse(BaseModel):
+    job_id: str
+    status: str
+    language: str
+    mode: str
+    created_at: float
+
+
+class ExecutionJobStatusResponse(BaseModel):
+    job_id: str
+    language: str
+    mode: str
+    status: str
+    created_at: float
+    started_at: Optional[float] = None
+    completed_at: Optional[float] = None
+    error: Optional[str] = None
+    result: Optional[ExecutionResponse] = None
+
+
+class BatchExecutionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ExecutionRequest] = Field(..., min_length=1, max_length=10)
+    fail_fast: bool = False
+
+
+class BatchExecutionItemResponse(BaseModel):
+    index: int
+    language: str
+    status: str
+    result: Optional[ExecutionResponse] = None
+    error: Optional[str] = None
+
+
+class BatchExecutionResponse(BaseModel):
+    total: int
+    succeeded: int
+    failed: int
+    skipped: int
+    results: list[BatchExecutionItemResponse]
+
+
+class DebugBreakpointRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    language: str = Field(..., min_length=1, max_length=50)
+    source_code: str = Field(..., min_length=1, max_length=1_048_576)
+    breakpoints: list[int] = Field(default_factory=list, max_length=20)
+    stdin: Optional[str] = Field(default="", max_length=1_048_576)
+    max_events: int = Field(default=50, ge=1, le=200)
+
+    @field_validator("language")
+    @classmethod
+    def _validate_debug_lang(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Field cannot contain only whitespace")
+        return value
+
+    @field_validator("source_code")
+    @classmethod
+    def _validate_debug_source(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Field cannot contain only whitespace")
+        if len(_encode_utf8_strict(value, "source_code")) > MAX_PROJECT_FILE_BYTES:
+            raise ValueError(f"source_code exceeds maximum size of {MAX_PROJECT_FILE_BYTES} UTF-8 bytes")
+        return value
+
+    @field_validator("stdin")
+    @classmethod
+    def _validate_debug_stdin(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        if len(_encode_utf8_strict(value, "stdin")) > MAX_STDIN_BYTES:
+            raise ValueError(f"stdin exceeds maximum size of {MAX_STDIN_BYTES} UTF-8 bytes")
+        return value
+
+    @field_validator("breakpoints")
+    @classmethod
+    def _validate_breakpoints(cls, value: list[int]) -> list[int]:
+        for ln in value:
+            if ln < 1 or ln > 50_000:
+                raise ValueError("Breakpoint line numbers must be between 1 and 50000")
+        return sorted(set(value))
+
+
+class DebugEvent(BaseModel):
+    step: int
+    event: str
+    line: int
+    function: str
+    locals: dict[str, str] = Field(default_factory=dict)
+
+
+class DebugTraceResponse(BaseModel):
+    status: str
+    stdout: str = ""
+    stderr: str = ""
+    events: list[DebugEvent] = Field(default_factory=list)
     time: Optional[float] = None
     memory: Optional[int] = None
 

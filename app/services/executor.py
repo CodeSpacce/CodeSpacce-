@@ -12,11 +12,14 @@ import time
 import uuid
 
 from app.services.languages import LANGUAGE_REGISTRY
+from app.services.orphan_recovery import build_managed_labels, track_active_execution
 from app.services.project_workspace import (
+    BUILD_DIR_NAME,
     ValidatedProject,
     build_project_commands,
     materialize_project_workspace,
 )
+from app.services.telemetry import TELEMETRY, start_cgroup_memory_sampler
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +27,8 @@ MAX_CONCURRENT_EXECUTIONS = 4
 EXECUTION_QUEUE_TIMEOUT_SECONDS = 30
 MAX_OUTPUT_CHARS = 262_144
 MAX_OUTPUT_BYTES = 1_048_576
+MAX_COMPILE_BUILD_BYTES = 32 * 1024 * 1024
+MAX_COMPILE_BUILD_FILES = 256
 READ_CHUNK_BYTES = 16 * 1024
 _POST_TIMEOUT_JOIN_SECONDS = 2.0
 _CLEANUP_BUDGET_SECONDS = 3.0
@@ -31,6 +36,51 @@ _CLI_GRACEFUL_EXIT_SECONDS = 0.5
 _CONTAINER_REMOVE_POLL_SECONDS = 0.05
 
 _execution_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_EXECUTIONS)
+
+
+def _readonly_workspace_enabled() -> bool:
+    return os.environ.get("COMPILER_READONLY_WORKSPACE", "true").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def _resolve_sandbox_user() -> str | None:
+    if not (hasattr(os, "getuid") and hasattr(os, "getgid")):
+        return None
+    uid = os.getuid()
+    gid = os.getgid()
+    if uid == 0:
+        uid = int(os.environ.get("COMPILER_SANDBOX_UID", "65534"))
+        gid = int(os.environ.get("COMPILER_SANDBOX_GID", "65534"))
+    return f"{uid}:{gid}"
+
+
+def _validate_build_artifacts(build_dir: str) -> None:
+    """Enforce hard byte, file-count, and non-symlink limits on compiled artifacts."""
+    total_bytes = 0
+    total_files = 0
+    stack = [build_dir]
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as it:
+            for entry in it:
+                if entry.is_symlink():
+                    raise ValueError("Symlinks are not permitted inside build artifacts")
+                if entry.is_dir(follow_symlinks=False):
+                    total_files += 1
+                    if total_files > MAX_COMPILE_BUILD_FILES:
+                        raise ValueError("Compiled artifact entry count exceeded quota")
+                    stack.append(entry.path)
+                else:
+                    st = entry.stat(follow_symlinks=False)
+                    total_files += 1
+                    total_bytes += st.st_size
+                    if total_files > MAX_COMPILE_BUILD_FILES:
+                        raise ValueError("Compiled artifact entry count exceeded quota")
+                    if total_bytes > MAX_COMPILE_BUILD_BYTES:
+                        raise ValueError("Compiled artifact size exceeded quota")
 
 
 @dataclass(frozen=True)
@@ -42,6 +92,7 @@ class _BoundedProcessResult:
     stderr_truncated: bool = False
     stdout_bytes_observed: int = 0
     stderr_bytes_observed: int = 0
+    peak_memory_kb: int | None = None
 
 
 def _internal_error_result(stderr):
@@ -281,32 +332,36 @@ def _remove_workspace_tree(path: str, *, _repeated: bool = False) -> None:
 @dataclass
 class _WorkspaceState:
     path: str
+    build_path: str | None = None
     container_unconfirmed: bool = False
 
 
 @contextmanager
-def _managed_workspace():
-    """Own a temporary workspace using public stdlib lifecycle APIs."""
+def _managed_workspace(*, with_build_dir: bool = False):
+    """Own a temporary workspace (and optional isolated build dir) via public stdlib APIs."""
     workspace_path = tempfile.mkdtemp(prefix="compiler_")
-    state = _WorkspaceState(path=workspace_path)
+    build_path = tempfile.mkdtemp(prefix="compiler_build_") if with_build_dir else None
+    state = _WorkspaceState(path=workspace_path, build_path=build_path)
     try:
         yield state
     finally:
+        paths = [p for p in (state.path, state.build_path) if p]
         if state.container_unconfirmed:
             # Never chmod or delete a workspace while its container removal is unconfirmed.
-            workspace_id = os.path.basename(state.path)
+            ids = ", ".join(os.path.basename(p) for p in paths)
             logger.warning(
                 "Deferring compiler workspace cleanup (%s) because container removal was not confirmed",
-                workspace_id,
+                ids,
             )
         else:
-            try:
-                _remove_workspace_tree(state.path)
-            except OSError as exc:
-                logger.warning(
-                    "Compiler workspace cleanup failed (%s)",
-                    type(exc).__name__,
-                )
+            for target_path in paths:
+                try:
+                    _remove_workspace_tree(target_path)
+                except OSError as exc:
+                    logger.warning(
+                        "Compiler workspace cleanup failed (%s)",
+                        type(exc).__name__,
+                    )
 
 
 def _abort_and_cleanup(proc, container_name, threads):
@@ -327,20 +382,34 @@ def _run_bounded_docker(
     max_output_bytes=MAX_OUTPUT_BYTES,
     chunk_bytes=READ_CHUNK_BYTES,
     workspace_state=None,
+    cidfile_path=None,
 ):
     """Run a child command via Popen with per-stream byte caps and monotonic deadlines."""
     deadline = time.monotonic() + float(timeout_seconds)
     stdin_bytes = input_text.encode("utf-8", errors="replace") if input_text else b""
     use_stdin_pipe = len(stdin_bytes) > 0
 
-    proc = subprocess.Popen(
-        command,
-        stdin=subprocess.PIPE if use_stdin_pipe else subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=0,
-        start_new_session=True,
-    )
+    mem_stop = None
+    mem_state = {"peak_bytes": None}
+    mem_thread = None
+    if cidfile_path:
+        mem_stop, mem_state, mem_thread = start_cgroup_memory_sampler(cidfile_path)
+
+    try:
+        proc = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE if use_stdin_pipe else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+            start_new_session=True,
+        )
+    except BaseException:
+        if mem_stop is not None:
+            mem_stop.set()
+        if mem_thread is not None:
+            mem_thread.join(timeout=0.5)
+        raise
 
     stdout_buf = bytearray()
     stderr_buf = bytearray()
@@ -390,10 +459,19 @@ def _run_bounded_docker(
                 raise subprocess.TimeoutExpired(command, timeout_seconds)
 
     except BaseException:
+        if mem_stop is not None:
+            mem_stop.set()
+        if mem_thread is not None:
+            mem_thread.join(timeout=0.5)
         removed = _abort_and_cleanup(proc, container_name, threads)
         if workspace_state is not None and not removed:
             workspace_state.container_unconfirmed = True
         raise
+    finally:
+        if mem_stop is not None:
+            mem_stop.set()
+        if mem_thread is not None:
+            mem_thread.join(timeout=0.5)
 
     if reader_errors:
         raise reader_errors[0]
@@ -402,6 +480,8 @@ def _run_bounded_docker(
 
     stdout_text = bytes(stdout_buf).decode("utf-8", errors="replace")
     stderr_text = bytes(stderr_buf).decode("utf-8", errors="replace")
+    peak_bytes = mem_state.get("peak_bytes")
+    peak_kb = max(1, peak_bytes // 1024) if isinstance(peak_bytes, int) and peak_bytes > 0 else None
 
     return _BoundedProcessResult(
         returncode=returncode,
@@ -411,6 +491,7 @@ def _run_bounded_docker(
         stderr_truncated=stderr_state["truncated"],
         stdout_bytes_observed=stdout_state["observed"],
         stderr_bytes_observed=stderr_state["observed"],
+        peak_memory_kb=peak_kb,
     )
 
 
@@ -485,94 +566,177 @@ def _execute_interpreted_spec(
     execute_command_override=None,
     extra_env_vars=(),
 ):
+    exec_mode = "multi_file" if project is not None else "single_file"
+    execution_id = str(uuid.uuid4())
     if not _execution_semaphore.acquire(timeout=EXECUTION_QUEUE_TIMEOUT_SECONDS):
-        return _internal_error_result(
-            "Compiler service is busy. Please try again later."
+        res = _internal_error_result("Compiler service is busy. Please try again later.")
+        TELEMETRY.record_execution(
+            exec_id=execution_id,
+            language=spec.language_id,
+            mode=exec_mode,
+            status=res["status"],
+            duration_seconds=None,
+            memory_kb=None,
+            error_summary=res["stderr"],
         )
+        return res
 
     try:
-        execution_id = str(uuid.uuid4())
         container_name = f"compiler-{execution_id}"
 
         with _managed_workspace() as ws:
             workdir = ws.path
+            workspace_id = os.path.basename(workdir)
+            meta_dir = tempfile.mkdtemp(prefix="cidmeta_")
+            cidfile_path = os.path.join(meta_dir, "cid")
             try:
-                if project is not None:
-                    materialize_project_workspace(workdir, project, create_build_dir=False)
-                else:
-                    source_path = os.path.join(workdir, spec.source_filename)
-                    with open(source_path, "w", encoding="utf-8") as file:
-                        file.write(source_code)
-            except Exception:
-                logger.exception("Unexpected error during %s workspace materialization", spec.display_name)
-                return _internal_error_result("Unexpected execution service error.")
+                with track_active_execution(execution_id, workspace_id):
+                    try:
+                        if project is not None:
+                            materialize_project_workspace(workdir, project, create_build_dir=False)
+                        else:
+                            source_path = os.path.join(workdir, spec.source_filename)
+                            with open(source_path, "w", encoding="utf-8") as file:
+                                file.write(source_code)
+                    except Exception:
+                        logger.exception("Unexpected error during %s workspace materialization", spec.display_name)
+                        res = _internal_error_result("Unexpected execution service error.")
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=spec.language_id,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=None,
+                            memory_kb=None,
+                            error_summary=res["stderr"],
+                        )
+                        return res
 
-            run_cmd = (
-                list(execute_command_override)
-                if execute_command_override is not None
-                else list(spec.execute_command)
-            )
-            env_vars = (*spec.env_vars, *extra_env_vars)
+                    run_cmd = (
+                        list(execute_command_override)
+                        if execute_command_override is not None
+                        else list(spec.execute_command)
+                    )
+                    env_vars = (*spec.env_vars, *extra_env_vars)
 
-            command = _build_docker_command(
-                container_name,
-                spec.memory_limit,
-                workdir,
-                spec.docker_image,
-                run_cmd,
-                tmpfs_spec=spec.tmpfs_spec,
-                env_vars=env_vars,
-            )
-
-            start_time = time.perf_counter()
-
-            try:
-                result = _run_bounded_docker(
-                    command,
-                    input_text=stdin,
-                    timeout_seconds=spec.timeout_seconds,
-                    container_name=container_name,
-                    workspace_state=ws,
-                )
-
-                elapsed_time = round(time.perf_counter() - start_time, 3)
-
-                if result.returncode in (125, 126, 127):
-                    return _docker_invocation_error_result(
-                        result, spec.display_name, stage="execution"
+                    command = _build_docker_command(
+                        container_name,
+                        spec.memory_limit,
+                        workdir,
+                        spec.docker_image,
+                        run_cmd,
+                        tmpfs_spec=spec.tmpfs_spec,
+                        env_vars=env_vars,
+                        readonly_workspace=_readonly_workspace_enabled(),
+                        labels=build_managed_labels(execution_id, workspace_id),
+                        cidfile_path=cidfile_path,
                     )
 
-                return {
-                    "status": "accepted" if result.returncode == 0 else "runtime_error",
-                    "stdout": _truncate_output(
-                        result.stdout,
-                        byte_truncated=result.stdout_truncated,
-                    ),
-                    "stderr": _truncate_output(
-                        result.stderr,
-                        byte_truncated=result.stderr_truncated,
-                    ),
-                    "compile_output": "",
-                    "time": elapsed_time,
-                    "memory": None,
-                }
+                    start_time = time.perf_counter()
 
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "time_limit_exceeded",
-                    "stdout": "",
-                    "stderr": "Execution time limit exceeded",
-                    "compile_output": "",
-                    "time": float(spec.timeout_seconds),
-                    "memory": None,
-                }
+                    try:
+                        result = _run_bounded_docker(
+                            command,
+                            input_text=stdin,
+                            timeout_seconds=spec.timeout_seconds,
+                            container_name=container_name,
+                            workspace_state=ws,
+                            cidfile_path=cidfile_path,
+                        )
 
-            except FileNotFoundError:
-                return docker_unavailable_result()
+                        elapsed_time = round(time.perf_counter() - start_time, 3)
 
-            except Exception:
-                logger.exception("Unexpected error during %s sandbox execution", spec.display_name)
-                return _internal_error_result("Unexpected execution service error.")
+                        if result.returncode in (125, 126, 127):
+                            res = _docker_invocation_error_result(
+                                result, spec.display_name, stage="execution"
+                            )
+                            TELEMETRY.record_execution(
+                                exec_id=execution_id,
+                                language=spec.language_id,
+                                mode=exec_mode,
+                                status=res["status"],
+                                duration_seconds=None,
+                                memory_kb=None,
+                                error_summary=res["stderr"],
+                            )
+                            return res
+
+                        res = {
+                            "status": "accepted" if result.returncode == 0 else "runtime_error",
+                            "stdout": _truncate_output(
+                                result.stdout,
+                                byte_truncated=result.stdout_truncated,
+                            ),
+                            "stderr": _truncate_output(
+                                result.stderr,
+                                byte_truncated=result.stderr_truncated,
+                            ),
+                            "compile_output": "",
+                            "time": elapsed_time,
+                            "memory": result.peak_memory_kb,
+                        }
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=spec.language_id,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=elapsed_time,
+                            memory_kb=res["memory"],
+                            error_summary=res["stderr"],
+                        )
+                        return res
+
+                    except subprocess.TimeoutExpired:
+                        res = {
+                            "status": "time_limit_exceeded",
+                            "stdout": "",
+                            "stderr": "Execution time limit exceeded",
+                            "compile_output": "",
+                            "time": float(spec.timeout_seconds),
+                            "memory": None,
+                        }
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=spec.language_id,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=float(spec.timeout_seconds),
+                            memory_kb=None,
+                            error_summary=res["stderr"],
+                        )
+                        return res
+
+                    except FileNotFoundError:
+                        res = docker_unavailable_result()
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=spec.language_id,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=None,
+                            memory_kb=None,
+                            error_summary=res["stderr"],
+                        )
+                        return res
+
+                    except Exception:
+                        logger.exception("Unexpected error during %s sandbox execution", spec.display_name)
+                        res = _internal_error_result("Unexpected execution service error.")
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=spec.language_id,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=None,
+                            memory_kb=None,
+                            error_summary=res["stderr"],
+                        )
+                        return res
+            finally:
+                try:
+                    _remove_workspace_tree(meta_dir)
+                except OSError:
+                    pass
     finally:
         _execution_semaphore.release()
 
@@ -590,10 +754,23 @@ def _build_docker_command(
     *,
     tmpfs_spec="/tmp:rw,nosuid,nodev,size=64m",
     env_vars=(),
+    readonly_workspace=False,
+    build_dir=None,
+    readonly_build_dir=False,
+    labels=(),
+    cidfile_path=None,
 ):
     env_flags = []
     for key, value in env_vars:
         env_flags.extend(["-e", f"{key}={value}"])
+
+    label_flags = []
+    for key, value in labels:
+        label_flags.extend(["--label", f"{key}={value}"])
+
+    mount_src_spec = f"type=bind,src={workdir},dst=/workspace"
+    if readonly_workspace:
+        mount_src_spec = f"{mount_src_spec},readonly"
 
     docker_cmd = [
         "docker", "run", "--rm", "--pull", "never", "-i",
@@ -609,10 +786,19 @@ def _build_docker_command(
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
     ]
-    if hasattr(os, "getuid") and hasattr(os, "getgid"):
-        docker_cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
+    sandbox_user = _resolve_sandbox_user()
+    if sandbox_user is not None:
+        docker_cmd.extend(["--user", sandbox_user])
+    if cidfile_path:
+        docker_cmd.extend(["--cidfile", cidfile_path])
+    docker_cmd.extend(label_flags)
+    docker_cmd.extend(["--mount", mount_src_spec])
+    if build_dir:
+        build_spec = f"type=bind,src={build_dir},dst=/workspace/{BUILD_DIR_NAME}"
+        if readonly_build_dir:
+            build_spec = f"{build_spec},readonly"
+        docker_cmd.extend(["--mount", build_spec])
     docker_cmd.extend([
-        "--mount", f"type=bind,src={workdir},dst=/workspace",
         "--workdir", "/workspace",
         *env_flags,
         image,
@@ -771,138 +957,272 @@ def _execute_compiled(
     project=None,
     create_build_dir=False,
 ):
+    exec_mode = "multi_file" if project is not None else "single_file"
+    lang_key = project.language_id if project is not None else language_label.lower().replace("+", "p")
+    execution_id = str(uuid.uuid4())
     if not _execution_semaphore.acquire(timeout=EXECUTION_QUEUE_TIMEOUT_SECONDS):
-        return _internal_error_result(
-            "Compiler service is busy. Please try again later."
+        res = _internal_error_result("Compiler service is busy. Please try again later.")
+        TELEMETRY.record_execution(
+            exec_id=execution_id,
+            language=lang_key,
+            mode=exec_mode,
+            status=res["status"],
+            duration_seconds=None,
+            memory_kb=None,
+            error_summary=res["stderr"],
         )
+        return res
 
     try:
-        execution_id = str(uuid.uuid4())
         compile_container = f"compiler-{execution_id}-compile"
         run_container = f"compiler-{execution_id}-run"
 
-        with _managed_workspace() as ws:
+        with _managed_workspace(with_build_dir=True) as ws:
             workdir = ws.path
+            build_dir = ws.build_path
+            workspace_id = os.path.basename(workdir)
+            meta_dir = tempfile.mkdtemp(prefix="cidmeta_")
+            compile_cidfile = os.path.join(meta_dir, "compile.cid")
+            run_cidfile = os.path.join(meta_dir, "run.cid")
             try:
-                if project is not None:
-                    materialize_project_workspace(
+                with track_active_execution(execution_id, workspace_id):
+                    try:
+                        if project is not None:
+                            materialize_project_workspace(
+                                workdir,
+                                project,
+                                create_build_dir=True,
+                            )
+                        else:
+                            source_path = os.path.join(workdir, source_filename)
+                            with open(source_path, "w", encoding="utf-8") as file:
+                                file.write(source_code)
+                            os.mkdir(os.path.join(workdir, BUILD_DIR_NAME), 0o700)
+                    except Exception:
+                        logger.exception("Unexpected error during %s workspace materialization", language_label)
+                        res = _internal_error_result("Unexpected execution service error.")
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=lang_key,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=None,
+                            memory_kb=None,
+                            error_summary=res["stderr"],
+                        )
+                        return res
+
+                    readonly_src = _readonly_workspace_enabled()
+                    labels = build_managed_labels(execution_id, workspace_id)
+
+                    compile_docker_command = _build_docker_command(
+                        compile_container,
+                        memory,
                         workdir,
-                        project,
-                        create_build_dir=create_build_dir,
+                        image,
+                        compile_command,
+                        tmpfs_spec=tmpfs_spec,
+                        env_vars=env_vars,
+                        readonly_workspace=readonly_src,
+                        build_dir=build_dir,
+                        readonly_build_dir=False,
+                        labels=labels,
+                        cidfile_path=compile_cidfile,
                     )
-                else:
-                    source_path = os.path.join(workdir, source_filename)
-                    with open(source_path, "w", encoding="utf-8") as file:
-                        file.write(source_code)
-            except Exception:
-                logger.exception("Unexpected error during %s workspace materialization", language_label)
-                return _internal_error_result("Unexpected execution service error.")
-
-            compile_docker_command = _build_docker_command(
-                compile_container,
-                memory,
-                workdir,
-                image,
-                compile_command,
-                tmpfs_spec=tmpfs_spec,
-                env_vars=env_vars,
-            )
-            run_docker_command = _build_docker_command(
-                run_container,
-                memory,
-                workdir,
-                image,
-                run_command,
-                tmpfs_spec=tmpfs_spec,
-                env_vars=env_vars,
-            )
-
-            start_time = time.perf_counter()
-            deadline = start_time + timeout_seconds
-
-            try:
-                compile_timeout = deadline - time.perf_counter()
-                if compile_timeout <= 0:
-                    raise subprocess.TimeoutExpired(
-                        compile_docker_command, timeout_seconds
+                    run_docker_command = _build_docker_command(
+                        run_container,
+                        memory,
+                        workdir,
+                        image,
+                        run_command,
+                        tmpfs_spec=tmpfs_spec,
+                        env_vars=env_vars,
+                        readonly_workspace=readonly_src,
+                        build_dir=build_dir,
+                        readonly_build_dir=readonly_src,
+                        labels=labels,
+                        cidfile_path=run_cidfile,
                     )
 
-                compile_result = _run_bounded_docker(
-                    compile_docker_command,
-                    input_text="",
-                    timeout_seconds=compile_timeout,
-                    container_name=compile_container,
-                    workspace_state=ws,
-                )
+                    start_time = time.perf_counter()
+                    deadline = start_time + timeout_seconds
 
-                if compile_result.returncode in (125, 126, 127):
-                    return _docker_invocation_error_result(
-                        compile_result, language_label, stage="compilation"
-                    )
+                    try:
+                        compile_timeout = deadline - time.perf_counter()
+                        if compile_timeout <= 0:
+                            raise subprocess.TimeoutExpired(
+                                compile_docker_command, timeout_seconds
+                            )
 
-                if compile_result.returncode != 0:
-                    elapsed_time = round(time.perf_counter() - start_time, 3)
-                    return {
-                        "status": "compilation_error",
-                        "stdout": "",
-                        "stderr": "",
-                        "compile_output": _combine_compile_output(compile_result),
-                        "time": elapsed_time,
-                        "memory": None,
-                    }
+                        compile_result = _run_bounded_docker(
+                            compile_docker_command,
+                            input_text="",
+                            timeout_seconds=compile_timeout,
+                            container_name=compile_container,
+                            workspace_state=ws,
+                            cidfile_path=compile_cidfile,
+                        )
 
-                remaining_timeout = deadline - time.perf_counter()
-                if remaining_timeout <= 0:
-                    raise subprocess.TimeoutExpired(
-                        run_docker_command, timeout_seconds
-                    )
+                        if compile_result.returncode in (125, 126, 127):
+                            res = _docker_invocation_error_result(
+                                compile_result, language_label, stage="compilation"
+                            )
+                            TELEMETRY.record_execution(
+                                exec_id=execution_id,
+                                language=lang_key,
+                                mode=exec_mode,
+                                status=res["status"],
+                                duration_seconds=None,
+                                memory_kb=None,
+                                error_summary=res["stderr"],
+                            )
+                            return res
 
-                run_result = _run_bounded_docker(
-                    run_docker_command,
-                    input_text=stdin,
-                    timeout_seconds=remaining_timeout,
-                    container_name=run_container,
-                    workspace_state=ws,
-                )
+                        if compile_result.returncode != 0:
+                            elapsed_time = round(time.perf_counter() - start_time, 3)
+                            res = {
+                                "status": "compilation_error",
+                                "stdout": "",
+                                "stderr": "",
+                                "compile_output": _combine_compile_output(compile_result),
+                                "time": elapsed_time,
+                                "memory": compile_result.peak_memory_kb,
+                            }
+                            TELEMETRY.record_execution(
+                                exec_id=execution_id,
+                                language=lang_key,
+                                mode=exec_mode,
+                                status=res["status"],
+                                duration_seconds=elapsed_time,
+                                memory_kb=res["memory"],
+                                error_summary=res["compile_output"],
+                            )
+                            return res
 
-                elapsed_time = round(time.perf_counter() - start_time, 3)
+                        if build_dir:
+                            try:
+                                _validate_build_artifacts(build_dir)
+                            except ValueError as exc:
+                                res = _internal_error_result(str(exc))
+                                TELEMETRY.record_execution(
+                                    exec_id=execution_id,
+                                    language=lang_key,
+                                    mode=exec_mode,
+                                    status=res["status"],
+                                    duration_seconds=None,
+                                    memory_kb=None,
+                                    error_summary=res["stderr"],
+                                )
+                                return res
 
-                if run_result.returncode == 125:
-                    return _docker_invocation_error_result(
-                        run_result, language_label, stage="execution"
-                    )
+                        remaining_timeout = deadline - time.perf_counter()
+                        if remaining_timeout <= 0:
+                            raise subprocess.TimeoutExpired(
+                                run_docker_command, timeout_seconds
+                            )
 
-                return {
-                    "status": "accepted" if run_result.returncode == 0 else "runtime_error",
-                    "stdout": _truncate_output(
-                        run_result.stdout,
-                        byte_truncated=run_result.stdout_truncated,
-                    ),
-                    "stderr": _truncate_output(
-                        run_result.stderr,
-                        byte_truncated=run_result.stderr_truncated,
-                    ),
-                    "compile_output": "",
-                    "time": elapsed_time,
-                    "memory": None,
-                }
+                        run_result = _run_bounded_docker(
+                            run_docker_command,
+                            input_text=stdin,
+                            timeout_seconds=remaining_timeout,
+                            container_name=run_container,
+                            workspace_state=ws,
+                            cidfile_path=run_cidfile,
+                        )
 
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "time_limit_exceeded",
-                    "stdout": "",
-                    "stderr": "Execution time limit exceeded",
-                    "compile_output": "",
-                    "time": float(timeout_seconds),
-                    "memory": None,
-                }
+                        elapsed_time = round(time.perf_counter() - start_time, 3)
 
-            except FileNotFoundError:
-                return docker_unavailable_result()
+                        if run_result.returncode == 125:
+                            res = _docker_invocation_error_result(
+                                run_result, language_label, stage="execution"
+                            )
+                            TELEMETRY.record_execution(
+                                exec_id=execution_id,
+                                language=lang_key,
+                                mode=exec_mode,
+                                status=res["status"],
+                                duration_seconds=None,
+                                memory_kb=None,
+                                error_summary=res["stderr"],
+                            )
+                            return res
 
-            except Exception:
-                logger.exception("Unexpected error during compiled sandbox execution")
-                return _internal_error_result("Unexpected execution service error.")
+                        res = {
+                            "status": "accepted" if run_result.returncode == 0 else "runtime_error",
+                            "stdout": _truncate_output(
+                                run_result.stdout,
+                                byte_truncated=run_result.stdout_truncated,
+                            ),
+                            "stderr": _truncate_output(
+                                run_result.stderr,
+                                byte_truncated=run_result.stderr_truncated,
+                            ),
+                            "compile_output": "",
+                            "time": elapsed_time,
+                            "memory": run_result.peak_memory_kb,
+                        }
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=lang_key,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=elapsed_time,
+                            memory_kb=res["memory"],
+                            error_summary=res["stderr"],
+                        )
+                        return res
+
+                    except subprocess.TimeoutExpired:
+                        res = {
+                            "status": "time_limit_exceeded",
+                            "stdout": "",
+                            "stderr": "Execution time limit exceeded",
+                            "compile_output": "",
+                            "time": float(timeout_seconds),
+                            "memory": None,
+                        }
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=lang_key,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=float(timeout_seconds),
+                            memory_kb=None,
+                            error_summary=res["stderr"],
+                        )
+                        return res
+
+                    except FileNotFoundError:
+                        res = docker_unavailable_result()
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=lang_key,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=None,
+                            memory_kb=None,
+                            error_summary=res["stderr"],
+                        )
+                        return res
+
+                    except Exception:
+                        logger.exception("Unexpected error during compiled sandbox execution")
+                        res = _internal_error_result("Unexpected execution service error.")
+                        TELEMETRY.record_execution(
+                            exec_id=execution_id,
+                            language=lang_key,
+                            mode=exec_mode,
+                            status=res["status"],
+                            duration_seconds=None,
+                            memory_kb=None,
+                            error_summary=res["stderr"],
+                        )
+                        return res
+            finally:
+                try:
+                    _remove_workspace_tree(meta_dir)
+                except OSError:
+                    pass
     finally:
         _execution_semaphore.release()
 

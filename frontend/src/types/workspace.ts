@@ -5,7 +5,10 @@ export type LanguageId =
   | 'html'
   | 'css'
   | 'javascript'
-  | 'java';
+  | 'java'
+  | 'php'
+  | 'ruby'
+  | 'go';
 
 export interface LanguageDefinition {
   id: LanguageId;

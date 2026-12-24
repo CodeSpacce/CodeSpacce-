@@ -1,7 +1,7 @@
 import type { ApiError, ApiErrorCode } from '../types/api';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
-const COMPILER_TIMEOUT_MS = 25_000;
+const COMPILER_TIMEOUT_MS = 95_000;
 
 export class ApiClientError extends Error implements ApiError {
   readonly status: number;

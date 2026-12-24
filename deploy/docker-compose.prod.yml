@@ -1,0 +1,178 @@
+# Production Deployment Reference Stack (Developer 3 Readiness Deliverable)
+# Usage:
+#   cp deploy/.env.prod.example deploy/.env.prod   (populate all required secrets)
+#   docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml up -d
+#
+# SECURITY NOTE (SEC-02):
+#   In single-host setups, mount a ROOTLESS Docker socket (e.g. /run/user/1000/docker.sock)
+#   or point COMPILER_SERVICE_URL at an isolated ephemeral worker VM over mTLS/WireGuard.
+#   Do NOT mount root /var/run/docker.sock in multi-tenant production unless the worker
+#   host is completely dedicated and isolated from secrets/databases.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-coding_platform}
+      POSTGRES_USER: ${POSTGRES_USER:-platform_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-platform_user} -d ${POSTGRES_DB:-coding_platform}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+  docker-policy-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.policy-proxy
+    restart: unless-stopped
+    privileged: false
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POLICY_PROXY_HOST: "0.0.0.0"
+      POLICY_PROXY_PORT: "2375"
+      DOCKER_UNIX_SOCKET: "/var/run/docker.sock"
+    volumes:
+      - ${COMPILER_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      - ${COMPILER_WORKSPACE_TMP:-/tmp}:/tmp:ro
+    networks:
+      - socket_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+
+  compiler:
+    build:
+      context: ..
+      dockerfile: Dockerfile.compiler
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on:
+      - docker-policy-proxy
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DOCKER_HOST: tcp://docker-policy-proxy:2375
+      COMPILER_INTERNAL_TOKEN: ${COMPILER_INTERNAL_TOKEN:?COMPILER_INTERNAL_TOKEN must be set}
+      COMPILER_CORS_ORIGINS: ""
+      COMPILER_MAX_CONCURRENT: ${COMPILER_MAX_CONCURRENT:-4}
+      COMPILER_MAX_QUEUE_DEPTH: ${COMPILER_MAX_QUEUE_DEPTH:-32}
+      COMPILER_MAX_REQUEST_BODY_BYTES: "16777216"
+      COMPILER_VERIFY_IMAGE_DIGESTS: "true"
+    volumes:
+      - ${COMPILER_WORKSPACE_TMP:-/tmp}:/tmp
+    networks:
+      - socket_internal
+      - compiler_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      compiler:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-platform_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-coding_platform}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY must be set}
+      FRONTEND_URL: https://${APP_DOMAIN:?APP_DOMAIN must be set}
+      CORS_ORIGINS: https://${APP_DOMAIN}
+      COOKIE_SECURE: "true"
+      COOKIE_SAMESITE: lax
+      COMPILER_SERVICE_URL: http://compiler:8001
+      COMPILER_INTERNAL_TOKEN: ${COMPILER_INTERNAL_TOKEN}
+      COMPILER_TIMEOUT_SECONDS: "95.0"
+      COMPILER_RATE_LIMIT_REQUESTS: ${COMPILER_RATE_LIMIT_REQUESTS:-30}
+      COMPILER_RATE_LIMIT_WINDOW_SECONDS: ${COMPILER_RATE_LIMIT_WINDOW_SECONDS:-60}
+      COMPILER_MAX_CONCURRENT_PER_USER: ${COMPILER_MAX_CONCURRENT_PER_USER:-2}
+    networks:
+      - backend_internal
+      - compiler_internal
+      - edge_net
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: https://${APP_DOMAIN}/api
+    restart: unless-stopped
+    networks:
+      - edge_net
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.tls.conf:/etc/nginx/templates/default.conf.template:ro
+      - ${TLS_CERTS_DIR:-./certs}:/etc/nginx/certs:ro
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN}
+    networks:
+      - edge_net
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+volumes:
+  postgres_data:
+
+networks:
+  backend_internal:
+    internal: true
+  compiler_internal:
+    internal: true
+  socket_internal:
+    internal: true
+  edge_net:
+    driver: bridge
