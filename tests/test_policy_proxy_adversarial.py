@@ -119,7 +119,8 @@ def test_all_eight_languages_and_multifile_run_through_policy_proxy(policy_proxy
             },
         )
         assert batch_resp.status_code == 200 and batch_resp.json()["succeeded"] == 2
-        assert client.get("/health/workers").json()["status"] == "healthy"
+        worker_health_resp = client.get("/health/workers").json()
+        assert worker_health_resp["status"] == "healthy", f"worker_health={worker_health_resp}"
 
     # Verify control-plane PostgreSQL (127.0.0.1:5432), IMDS (169.254.169.254), and host paths unreachable
     net_host_probe = execute_python(

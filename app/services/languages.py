@@ -212,7 +212,7 @@ def _strict_digest_check_enabled() -> bool:
     }
 
 
-def is_docker_image_local(image: str, timeout: float = 1.5, *, expected_digest: str = "") -> bool:
+def is_docker_image_local(image: str, timeout: float = 5.0, *, expected_digest: str = "") -> bool:
     """Check read-only whether a runtime image exists locally (and optionally verify digest)."""
     try:
         res = subprocess.run(

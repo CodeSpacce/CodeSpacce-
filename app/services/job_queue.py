@@ -216,7 +216,7 @@ class ExecutionJobQueue:
                 ["docker", "info", "--format", "{{.ServerVersion}}"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
-                timeout=1.5,
+                timeout=5.0,
             )
             docker_ok = res.returncode == 0
         except Exception:

@@ -7,7 +7,30 @@ from app.database.config import BACKEND_DIR, Settings, get_settings
 from app.integrations.backend_contracts import Developer4Settings, get_d4_settings
 
 
-def test_unified_settings_aliases_and_defaults() -> None:
+def test_unified_settings_aliases_and_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for env_var in (
+        "POSTGRES_DB",
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_HOST",
+        "POSTGRES_PORT",
+        "DATABASE_URL",
+        "JWT_SECRET_KEY",
+        "GOOGLE_CLIENT_ID",
+        "GOOGLE_CLIENT_SECRET",
+        "GITHUB_CLIENT_ID",
+        "GITHUB_CLIENT_SECRET",
+        "GITHUB_REDIRECT_URI",
+        "GITHUB_TOKEN_ENCRYPTION_KEY",
+        "MAX_FILE_CONTENT_BYTES",
+        "MAX_EXPORT_ARCHIVE_BYTES",
+        "FRONTEND_URL",
+        "CORS_ALLOWED_ORIGINS",
+    ):
+        monkeypatch.delenv(env_var, raising=False)
+
     assert Developer4Settings is Settings
     assert get_d4_settings is get_settings
 
@@ -79,7 +102,12 @@ def test_invalid_cors_origins_rejected(bad_origin: str) -> None:
         Settings(_env_file=None, cors_allowed_origins=bad_origin)
 
 
-def test_invalid_cookie_and_missing_optional_github_config() -> None:
+def test_invalid_cookie_and_missing_optional_github_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for env_var in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "GITHUB_REDIRECT_URI"):
+        monkeypatch.delenv(env_var, raising=False)
+
     with pytest.raises(ValidationError, match="COOKIE_SECURE"):
         Settings(_env_file=None, cookie_samesite="none", cookie_secure=False)
 
