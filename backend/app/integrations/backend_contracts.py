@@ -12,9 +12,15 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
+
+from fastapi import Depends
+from sqlalchemy.orm import Session
 
 from app.database.config import Settings, get_settings
+from app.database.session import get_db
+from app.models.user import User
+from app.routes.auth import get_current_user
 
 
 class ProjectRole(StrEnum):
@@ -226,7 +232,7 @@ class WorkspaceStoreProtocol(Protocol):
     def get_share_link_by_id(self, project_id: int, link_id: int) -> ShareLinkDTO | None: ...
     def get_share_link_by_hash(self, token_hash: str) -> ShareLinkDTO | None: ...
     def revoke_share_link(self, project_id: int, link_id: int, revoked_at: datetime) -> ShareLinkDTO | None: ...
-    def mark_share_link_redeemed(self, link_id: int, redeemed_at: datetime) -> None: ...
+    def mark_share_link_redeemed(self, link_id: int, redeemed_at: datetime) -> bool: ...
 
     # GitHub OAuth Transactions & Connections & Repository Links
     def create_github_oauth_transaction(
@@ -276,15 +282,17 @@ Developer4Settings = Settings
 get_d4_settings = get_settings
 
 
-def get_workspace_store() -> WorkspaceStoreProtocol:
-    """FastAPI dependency placeholder overridden by integrated DB store or test fixture."""
-    raise RuntimeError(
-        "WorkspaceStore dependency is not wired: merge origin/Backend and bind SQLAlchemy store."
-    )
+def get_workspace_store(
+    db: Annotated[Session, Depends(get_db)],
+) -> WorkspaceStoreProtocol:
+    """FastAPI dependency returning a request-scoped ``SQLAlchemyWorkspaceStore``."""
+    from app.integrations.sqlalchemy_workspace_store import SQLAlchemyWorkspaceStore
+
+    return SQLAlchemyWorkspaceStore(db)
 
 
-def get_authenticated_user() -> UserDTO:
-    """FastAPI dependency placeholder overridden by origin/Backend get_current_user."""
-    raise RuntimeError(
-        "Authentication dependency is not wired: merge origin/Backend and bind get_current_user."
-    )
+def get_authenticated_user(
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """FastAPI dependency delegating to Developer 2's ``get_current_user``."""
+    return current_user

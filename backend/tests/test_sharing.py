@@ -197,3 +197,15 @@ def test_share_link_hashing_expiry_revocation_and_single_use() -> None:
     )
     user_box["user"] = guest2
     assert client.post("/share-links/redeem", json={"token": link3["share_token"]}).status_code == 403
+
+    # Reusable link allows multiple guests without setting redeemed_at
+    user_box["user"] = owner
+    link4 = client.post(
+        f"/projects/{project.id}/share-links",
+        json={"permission": "viewer", "expires_in_hours": 24, "single_use": False},
+    ).json()
+    user_box["user"] = guest
+    assert client.post("/share-links/redeem", json={"token": link4["share_token"]}).status_code == 200
+    user_box["user"] = guest2
+    assert client.post("/share-links/redeem", json={"token": link4["share_token"]}).status_code == 200
+    assert store.get_share_link_by_id(project.id, link4["id"]).redeemed_at is None

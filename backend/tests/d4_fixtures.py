@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import copy
 from datetime import UTC, datetime
+import threading
 from typing import Any, Iterator
 
 from fastapi import FastAPI
@@ -41,6 +42,7 @@ class InMemoryWorkspaceStore:
     def __init__(self, *, rbac_active: bool = False) -> None:
         self._rbac_active = rbac_active
         self._seq = 0
+        self._lock = threading.RLock()
         self.users: dict[int, UserDTO] = {}
         self.projects: dict[int, ProjectDTO] = {}
         self.folders: dict[int, FolderDTO] = {}
@@ -354,10 +356,26 @@ class InMemoryWorkspaceStore:
         link.revoked_at = revoked_at
         return link
 
-    def mark_share_link_redeemed(self, link_id: int, redeemed_at: datetime) -> None:
-        link = self.share_links.get(link_id)
-        if link is not None:
+    def mark_share_link_redeemed(self, link_id: int, redeemed_at: datetime) -> bool:
+        with self._lock:
+            link = self.share_links.get(link_id)
+            if link is None or link.redeemed_at is not None or link.revoked_at is not None:
+                return False
+            if link.expires_at is not None:
+                exp = (
+                    link.expires_at.replace(tzinfo=UTC)
+                    if link.expires_at.tzinfo is None
+                    else link.expires_at
+                )
+                now = (
+                    redeemed_at.replace(tzinfo=UTC)
+                    if redeemed_at.tzinfo is None
+                    else redeemed_at
+                )
+                if exp <= now:
+                    return False
             link.redeemed_at = redeemed_at
+            return True
 
     def create_github_oauth_transaction(
         self,
