@@ -8,8 +8,12 @@ from app.database.base import Base, TimestampMixin
 if TYPE_CHECKING:
     from app.models.auth_session import AuthSession
     from app.models.email_verification_otp import EmailVerificationOtp
+    from app.models.github_connection import GitHubConnection
+    from app.models.github_oauth_transaction import GitHubOAuthTransaction
     from app.models.password_reset_token import PasswordResetToken
     from app.models.project import Project
+    from app.models.project_member import ProjectMember
+    from app.models.share_link import ShareLink
 
 
 class User(TimestampMixin, Base):
@@ -67,6 +71,24 @@ class User(TimestampMixin, Base):
     email_verification_otps: Mapped[list["EmailVerificationOtp"]] = relationship(
         back_populates="user",
         cascade="all, delete-orphan",
+    )
+    project_memberships: Mapped[list["ProjectMember"]] = relationship(
+        foreign_keys="ProjectMember.user_id",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    created_share_links: Mapped[list["ShareLink"]] = relationship(
+        back_populates="creator",
+        cascade="all, delete-orphan",
+    )
+    github_oauth_transactions: Mapped[list["GitHubOAuthTransaction"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    github_connection: Mapped["GitHubConnection | None"] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        uselist=False,
     )
 
     def __repr__(self) -> str:
