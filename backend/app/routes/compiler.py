@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
-import threading
 from typing import Annotated, Any
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.database import Settings, get_db, get_settings
+from app.integrations.backend_contracts import ProjectRole
+from app.models.compiler_job import CompilerJob
 from app.models.user import User
 from app.routes.auth import get_current_user
 from app.schemas.compiler import (
@@ -29,28 +30,6 @@ from app.services.rate_limiter import COMPILER_QUOTA_LIMITER
 
 router = APIRouter(prefix="/compiler", tags=["compiler"])
 
-_MAX_TRACKED_JOB_OWNERS = 1024
-_job_owner_lock = threading.Lock()
-_job_owners: OrderedDict[str, int] = OrderedDict()
-
-
-def _record_job_owner(job_id: str, user_id: int) -> None:
-    with _job_owner_lock:
-        _job_owners[job_id] = user_id
-        _job_owners.move_to_end(job_id)
-        while len(_job_owners) > _MAX_TRACKED_JOB_OWNERS:
-            _job_owners.popitem(last=False)
-
-
-def _check_job_owner(job_id: str, user_id: int) -> None:
-    with _job_owner_lock:
-        owner = _job_owners.get(job_id)
-    if owner is not None and owner != user_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to view this execution job.",
-        )
-
 
 def _strip_project_id(payload: CompilerExecuteProxyRequest) -> dict[str, Any]:
     data = payload.model_dump(exclude={"project_id"}, exclude_none=True)
@@ -64,7 +43,12 @@ def _verify_project_if_present(
     user_id: int,
 ) -> None:
     if project_id is not None:
-        project_service.get_owned_project(db, project_id=project_id, user_id=user_id)
+        project_service.get_project_for_role(
+            db,
+            project_id=project_id,
+            user_id=user_id,
+            min_role=ProjectRole.EDITOR,
+        )
 
 
 def _correlation_id(request: Request) -> str:
@@ -132,8 +116,21 @@ def execute_async_via_proxy(
     )
     client = CompilerServiceClient(settings)
     res = client.submit_async(_strip_project_id(payload), request_id=_correlation_id(request))
-    if isinstance(res, dict) and isinstance(res.get("job_id"), str):
-        _record_job_owner(res["job_id"], current_user.id)
+    job_id = res.get("job_id") if isinstance(res, dict) else None
+    if not isinstance(job_id, str) or not job_id.strip():
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Compiler service did not return a valid job_id.",
+        )
+    try:
+        db.add(CompilerJob(job_id=job_id, user_id=current_user.id))
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to persist execution job ownership.",
+        ) from exc
     return res
 
 
@@ -141,10 +138,24 @@ def execute_async_via_proxy(
 def get_execution_status_via_proxy(
     job_id: str,
     request: Request,
+    db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
-    _check_job_owner(job_id, current_user.id)
+    try:
+        job_record = db.get(CompilerJob, job_id)
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to verify execution job ownership.",
+        ) from exc
+
+    if job_record is None or job_record.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to view this execution job.",
+        )
+
     client = CompilerServiceClient(settings)
     return client.get_job_status(job_id, request_id=_correlation_id(request))
 

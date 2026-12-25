@@ -65,14 +65,14 @@ def test_compiler_proxy_enforces_project_ownership(monkeypatch):
     _install_user(user_id=7)
     client = TestClient(app)
 
-    def fake_get_owned(db, *, project_id: int, user_id: int):
+    def fake_get_for_role(db, *, project_id: int, user_id: int, min_role=None, for_update=False):
         if project_id == 999:
             raise ResourceNotFoundError("Project not found.")
         if project_id == 42 and user_id == 7:
             raise PermissionDeniedError("You do not have permission to access this project.")
         return SimpleNamespace(id=project_id, owner_id=user_id)
 
-    monkeypatch.setattr(project_service, "get_owned_project", fake_get_owned)
+    monkeypatch.setattr(project_service, "get_project_for_role", fake_get_for_role)
 
     r404 = client.post(
         "/compiler/execute",
@@ -180,7 +180,23 @@ def test_end_to_end_backend_to_real_compiler_app_roundtrip(monkeypatch):
     assert compiler_asgi_transport_ok
 
     cfg = _make_settings(token="e2e-bridge-token")
+    job_store: dict[str, object] = {}
+
+    class _FakeJobDb:
+        def add(self, obj: object) -> None:
+            job_store[getattr(obj, "job_id")] = obj
+
+        def commit(self) -> None:
+            return None
+
+        def rollback(self) -> None:
+            return None
+
+        def get(self, _model: object, key: str) -> object | None:
+            return job_store.get(key)
+
     _install_user(user_id=55, settings=cfg)
+    app.dependency_overrides[get_db] = lambda: _FakeJobDb()
     monkeypatch.setenv("COMPILER_INTERNAL_TOKEN", "e2e-bridge-token")
 
     # Mock CompilerServiceClient._request via ASGI transport pointed at compiler app if docker/root app imported cleanly,

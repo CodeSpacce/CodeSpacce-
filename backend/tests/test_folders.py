@@ -1,4 +1,10 @@
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.database import Settings
+from app.integrations.backend_contracts import ProjectRole
+from app.models.project_member import ProjectMember
+from tests.conftest import issue_auth_headers
 
 
 def _create_project(client: TestClient, headers: dict[str, str], name: str = "Workspace") -> int:
@@ -391,3 +397,161 @@ def test_integrity_error_classification() -> None:
             unique_message="dup",
             fk_message="fk",
         )
+
+
+def test_folder_rbac_permissions_and_cross_project_isolation(
+    workspace_client: TestClient,
+    workspace_db: Session,
+    workspace_settings: Settings,
+    owner_headers: dict[str, str],
+) -> None:
+    viewer_user, viewer_headers = issue_auth_headers(
+        workspace_db,
+        workspace_settings,
+        name="Folder Viewer",
+        email="folder-viewer@example.com",
+        google_id="google-folder-viewer",
+    )
+    editor_user, editor_headers = issue_auth_headers(
+        workspace_db,
+        workspace_settings,
+        name="Folder Editor",
+        email="folder-editor@example.com",
+        google_id="google-folder-editor",
+    )
+    _stranger, stranger_headers = issue_auth_headers(
+        workspace_db,
+        workspace_settings,
+        name="Folder Stranger",
+        email="folder-stranger@example.com",
+        google_id="google-folder-stranger",
+    )
+
+    p1 = workspace_client.post(
+        "/projects",
+        json={"name": "Folder RBAC P1"},
+        headers=owner_headers,
+    ).json()
+    p1_id = p1["id"]
+    owner_id = p1["owner_id"]
+
+    p2_id = _create_project(workspace_client, owner_headers, name="Folder RBAC P2")
+    p2_folder_id = workspace_client.post(
+        f"/projects/{p2_id}/folders",
+        json={"name": "other_proj_dir"},
+        headers=owner_headers,
+    ).json()["id"]
+
+    workspace_db.add_all(
+        [
+            ProjectMember(
+                project_id=p1_id,
+                user_id=viewer_user.id,
+                role=ProjectRole.VIEWER.value,
+                invited_by=owner_id,
+            ),
+            ProjectMember(
+                project_id=p1_id,
+                user_id=editor_user.id,
+                role=ProjectRole.EDITOR.value,
+                invited_by=owner_id,
+            ),
+        ]
+    )
+    workspace_db.flush()
+
+    # Owner creates initial folder
+    src_id = workspace_client.post(
+        f"/projects/{p1_id}/folders",
+        json={"name": "src"},
+        headers=owner_headers,
+    ).json()["id"]
+
+    # Viewer can list and get, but gets 403 on create/update/delete
+    assert workspace_client.get(f"/projects/{p1_id}/folders", headers=viewer_headers).status_code == 200
+    assert (
+        workspace_client.get(f"/projects/{p1_id}/folders/{src_id}", headers=viewer_headers).status_code
+        == 200
+    )
+    assert (
+        workspace_client.post(
+            f"/projects/{p1_id}/folders",
+            json={"name": "blocked"},
+            headers=viewer_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        workspace_client.patch(
+            f"/projects/{p1_id}/folders/{src_id}",
+            json={"name": "blocked"},
+            headers=viewer_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        workspace_client.delete(
+            f"/projects/{p1_id}/folders/{src_id}",
+            headers=viewer_headers,
+        ).status_code
+        == 403
+    )
+
+    # Non-member gets 403, missing project gets 404
+    assert workspace_client.get(f"/projects/{p1_id}/folders", headers=stranger_headers).status_code == 403
+    assert workspace_client.get("/projects/999999/folders", headers=owner_headers).status_code == 404
+
+    # Editor can list, get, create, update, and delete
+    assert workspace_client.get(f"/projects/{p1_id}/folders", headers=editor_headers).status_code == 200
+    assert (
+        workspace_client.get(f"/projects/{p1_id}/folders/{src_id}", headers=editor_headers).status_code
+        == 200
+    )
+    child_res = workspace_client.post(
+        f"/projects/{p1_id}/folders",
+        json={"name": "child", "parent_folder_id": src_id},
+        headers=editor_headers,
+    )
+    assert child_res.status_code == 201
+    child_id = child_res.json()["id"]
+
+    upd_res = workspace_client.patch(
+        f"/projects/{p1_id}/folders/{child_id}",
+        json={"name": "sub"},
+        headers=editor_headers,
+    )
+    assert upd_res.status_code == 200
+    assert upd_res.json()["name"] == "sub"
+
+    # Cross-project folder IDs & invalid parent hierarchies remain rejected for Editor
+    assert (
+        workspace_client.get(
+            f"/projects/{p1_id}/folders/{p2_folder_id}",
+            headers=editor_headers,
+        ).status_code
+        == 404
+    )
+    assert (
+        workspace_client.post(
+            f"/projects/{p1_id}/folders",
+            json={"name": "x", "parent_folder_id": p2_folder_id},
+            headers=editor_headers,
+        ).status_code
+        == 404
+    )
+    assert (
+        workspace_client.patch(
+            f"/projects/{p1_id}/folders/{src_id}",
+            json={"parent_folder_id": child_id},
+            headers=editor_headers,
+        ).status_code
+        == 400
+    )
+
+    assert (
+        workspace_client.delete(
+            f"/projects/{p1_id}/folders/{child_id}",
+            headers=editor_headers,
+        ).status_code
+        == 204
+    )

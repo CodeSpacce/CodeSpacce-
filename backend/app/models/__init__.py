@@ -1,4 +1,5 @@
 from app.models.auth_session import AuthSession
+from app.models.compiler_job import CompilerJob
 from app.models.email_verification_otp import EmailVerificationOtp
 from app.models.file import File
 from app.models.folder import Folder
@@ -13,6 +14,7 @@ from app.models.user import User
 
 __all__ = [
     "AuthSession",
+    "CompilerJob",
     "EmailVerificationOtp",
     "File",
     "Folder",

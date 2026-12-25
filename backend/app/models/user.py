@@ -7,6 +7,7 @@ from app.database.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.auth_session import AuthSession
+    from app.models.compiler_job import CompilerJob
     from app.models.email_verification_otp import EmailVerificationOtp
     from app.models.github_connection import GitHubConnection
     from app.models.github_oauth_transaction import GitHubOAuthTransaction
@@ -89,6 +90,10 @@ class User(TimestampMixin, Base):
         back_populates="user",
         cascade="all, delete-orphan",
         uselist=False,
+    )
+    compiler_jobs: Mapped[list["CompilerJob"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
     )
 
     def __repr__(self) -> str:

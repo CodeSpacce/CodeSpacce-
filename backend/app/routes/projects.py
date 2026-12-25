@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.integrations.backend_contracts import ProjectRole
 from app.models.user import User
 from app.routes.auth import get_current_user
 from app.schemas.project import ProjectCreate, ProjectResponse, ProjectUpdate
@@ -39,11 +40,12 @@ def get_project(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> ProjectResponse:
-    """Retrieve a specific project owned by the authenticated user."""
-    project = project_service.get_owned_project(
+    """Retrieve a project accessible to the authenticated user (viewer+)."""
+    project = project_service.get_project_for_role(
         db,
         project_id=project_id,
         user_id=current_user.id,
+        min_role=ProjectRole.VIEWER,
     )
     return ProjectResponse.model_validate(project)
 

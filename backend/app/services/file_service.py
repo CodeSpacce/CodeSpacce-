@@ -2,6 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.integrations.backend_contracts import ProjectRole
 from app.models.file import File
 from app.schemas.file import FileCreate, FileMove, FileUpdate
 from app.services.exceptions import (
@@ -10,7 +11,7 @@ from app.services.exceptions import (
     handle_pg_integrity_error,
 )
 from app.services.folder_service import build_folder_path, get_project_folder
-from app.services.project_service import get_owned_project
+from app.services.project_service import get_project_for_role
 
 
 def _get_project_file(db: Session, *, project_id: int, file_id: int) -> File:
@@ -46,8 +47,14 @@ def create_file(
     owner_id: int,
     data: FileCreate,
 ) -> File:
-    """Create a file inside an owned project and optional folder."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id, for_update=True)
+    """Create a file inside an editor-accessible project and optional folder."""
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.EDITOR,
+        for_update=True,
+    )
     resolved_path = _resolve_file_path(
         db,
         project_id=project_id,
@@ -87,8 +94,13 @@ def list_project_files(
     project_id: int,
     owner_id: int,
 ) -> list[File]:
-    """List all files within an owned project ordered by file_path."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id)
+    """List all files within a viewer-accessible project ordered by file_path."""
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.VIEWER,
+    )
     stmt = (
         select(File)
         .where(File.project_id == project_id)
@@ -104,8 +116,13 @@ def get_file_details(
     file_id: int,
     owner_id: int,
 ) -> File:
-    """Retrieve full details and content for a file in an owned project."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id)
+    """Retrieve full details and content for a file in a viewer-accessible project."""
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.VIEWER,
+    )
     return _get_project_file(db, project_id=project_id, file_id=file_id)
 
 
@@ -118,7 +135,13 @@ def update_file(
     data: FileUpdate,
 ) -> File:
     """Update a file's name, language, and/or content."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id, for_update=True)
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.EDITOR,
+        for_update=True,
+    )
     file_obj = _get_project_file(db, project_id=project_id, file_id=file_id)
     changed = False
 
@@ -165,7 +188,13 @@ def move_file(
     data: FileMove,
 ) -> File:
     """Move a file to another folder within the same project or to project root."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id, for_update=True)
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.EDITOR,
+        for_update=True,
+    )
     file_obj = _get_project_file(db, project_id=project_id, file_id=file_id)
 
     if file_obj.folder_id == data.folder_id:
@@ -200,8 +229,14 @@ def delete_file(
     file_id: int,
     owner_id: int,
 ) -> None:
-    """Delete a file from an owned project."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id, for_update=True)
+    """Delete a file from an editor-accessible project."""
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.EDITOR,
+        for_update=True,
+    )
     file_obj = _get_project_file(db, project_id=project_id, file_id=file_id)
     db.delete(file_obj)
     db.commit()
