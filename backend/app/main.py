@@ -12,9 +12,12 @@ from app.database import (
 from app.routes import (
     auth_router,
     compiler_router,
+    exports_router,
     files_router,
     folders_router,
+    github_router,
     projects_router,
+    sharing_router,
 )
 from app.services.exceptions import register_domain_exception_handlers
 
@@ -42,6 +45,9 @@ app.include_router(projects_router)
 app.include_router(folders_router)
 app.include_router(files_router)
 app.include_router(compiler_router)
+app.include_router(exports_router)
+app.include_router(github_router)
+app.include_router(sharing_router)
 
 register_domain_exception_handlers(app)
 
