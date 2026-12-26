@@ -27,8 +27,8 @@ const RAIL_ITEMS: ReadonlyArray<{
 }> = [
   { id: 'workspace', label: 'Workspace', icon: Code2, isImplemented: true },
   { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid, isImplemented: true },
-  { id: 'projects', label: 'My Projects', icon: FolderKanban },
-  { id: 'files', label: 'My Files', icon: Files },
+  { id: 'projects', label: 'My Projects', icon: FolderKanban, isImplemented: true },
+  { id: 'files', label: 'My Files', icon: Files, isImplemented: true },
   { id: 'activity', label: 'Activity', icon: Activity },
   { id: 'achievements', label: 'Achievements', icon: Award },
   { id: 'settings', label: 'Settings', icon: Settings, isImplemented: true },
@@ -59,7 +59,7 @@ export default function ActivityRail({
               type="button"
               onClick={() => onSelectSection(item.id)}
               title={
-                item.isImplemented ? item.label : `${item.label} (Placeholder)`
+                item.isImplemented ? item.label : `${item.label} (Backend API pending)`
               }
               aria-label={item.label}
               aria-current={isActive ? 'page' : undefined}

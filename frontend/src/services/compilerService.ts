@@ -12,9 +12,21 @@ import type {
   WorkspaceFile,
   WorkspaceProblem,
 } from '../types/workspace';
+import {
+  extractBackendMemoryMetrics,
+  formatMemoryValue,
+  normalizeExecutionMemoryKb,
+} from '../utils/executionMetrics';
+
+export { formatMemoryValue, normalizeExecutionMemoryKb };
+
+export type CompilerApiLanguage = Extract<
+  LanguageId,
+  'c' | 'cpp' | 'python' | 'java' | 'javascript' | 'php' | 'ruby' | 'go'
+>;
 
 export interface CompilerExecutePayload {
-  language: Extract<LanguageId, 'c' | 'cpp' | 'python' | 'java'>;
+  language: CompilerApiLanguage;
   source_code: string;
   stdin: string;
 }
@@ -28,12 +40,23 @@ export interface BackendExecutionResponse {
   memory?: number | null;
 }
 
-const COMPILER_API_LANGUAGES = new Set<LanguageId>(['c', 'cpp', 'python', 'java']);
+const COMPILER_API_LANGUAGES = new Set<LanguageId>([
+  'c',
+  'cpp',
+  'python',
+  'java',
+  'php',
+  'ruby',
+  'go',
+]);
 
-function isRemoteCompiledLanguage(
-  languageId: LanguageId
-): languageId is CompilerExecutePayload['language'] {
-  return COMPILER_API_LANGUAGES.has(languageId);
+export function isRemoteCompiledFile(
+  file: Pick<WorkspaceFile, 'languageId' | 'compilerVersion'>
+): boolean {
+  if (COMPILER_API_LANGUAGES.has(file.languageId)) {
+    return true;
+  }
+  return file.languageId === 'javascript' && !file.compilerVersion.startsWith('Browser JS');
 }
 
 function checkBalancedDelimiters(file: WorkspaceFile): WorkspaceProblem[] {
@@ -163,6 +186,28 @@ function parseDiagnosticProblems(
           sourceLabel: 'Compiler',
         });
       }
+      continue;
+    }
+
+    // Matches PHP errors like: Parse error: ... in /workspace/main.php on line 4
+    const phpMatch = rawLine.match(/\bin\s+\S+\s+on\s+line\s+(\d+)\b/i);
+    if (phpMatch) {
+      const line = Math.max(1, Number.parseInt(phpMatch[1], 10));
+      const key = `${line}:1:php-err`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        problems.push({
+          id: `prob-remote-${file.id}-${line}-1-${problems.length}`,
+          fileId: file.id,
+          fileName: file.name,
+          line,
+          column: 1,
+          severity,
+          message: rawLine.trim(),
+          origin: 'compiler',
+          sourceLabel: 'Compiler',
+        });
+      }
     }
   }
 
@@ -206,12 +251,33 @@ function extractMockPrintedOutput(file: WorkspaceFile, stdin: string): string {
   return outputs.join('\n');
 }
 
-function executeLocalJavascript(file: WorkspaceFile): {
+function parseStdinLines(stdin: string): string[] {
+  if (!stdin) return [];
+  const normalized = stdin.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  if (normalized.endsWith('\n') && lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines;
+}
+
+/**
+ * Evaluates JavaScript in a sandboxed browser function scope with buffered stdin support.
+ * Interactive TTY streaming or Node.js APIs (`process.stdin`, `fs.readFileSync(0)`) are not
+ * supported in browser execution and require selecting `Node.js v24.24.0 (Compiler API)`.
+ */
+export function executeLocalJavascript(
+  file: WorkspaceFile,
+  stdin = ''
+): {
   stdout: string;
   stderr: string;
   problems: WorkspaceProblem[];
 } {
   const logs: string[] = [];
+  const stdinLines = parseStdinLines(stdin);
+  let cursor = 0;
+
   const capturedConsole = {
     log: (...args: unknown[]) => logs.push(args.map((a) => String(a)).join(' ')),
     info: (...args: unknown[]) => logs.push(args.map((a) => String(a)).join(' ')),
@@ -219,16 +285,34 @@ function executeLocalJavascript(file: WorkspaceFile): {
     error: (...args: unknown[]) => logs.push(`[error] ${args.map((a) => String(a)).join(' ')}`),
   };
 
+  const promptReader = (_message?: string): string | null => {
+    if (cursor >= stdinLines.length) return null;
+    const line = stdinLines[cursor];
+    cursor += 1;
+    return line;
+  };
+
+  const readlineReader = (): string => {
+    const next = promptReader();
+    return next ?? '';
+  };
+
   try {
-    const fn = new Function('console', file.content);
-    fn(capturedConsole);
+    const fn = new Function('console', 'prompt', 'readline', 'stdin', file.content);
+    fn(capturedConsole, promptReader, readlineReader, stdin);
     return {
       stdout: logs.join('\n') || '(No console output)',
       stderr: '',
       problems: [],
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'JavaScript execution error';
+    const baseMessage = error instanceof Error ? error.message : 'JavaScript execution error';
+    const needsNodeHint =
+      /\b(?:process|require|fs|Buffer)\b/i.test(baseMessage) &&
+      baseMessage.toLowerCase().includes('not defined');
+    const message = needsNodeHint
+      ? `${baseMessage}\nTip: Browser JS supports buffered stdin via prompt(), readline(), or stdin. Select "Node.js v24.24.0 (Compiler API)" for Node.js process.stdin/fs streams.`
+      : baseMessage;
     return {
       stdout: logs.join('\n'),
       stderr: message,
@@ -240,7 +324,7 @@ function executeLocalJavascript(file: WorkspaceFile): {
           line: 1,
           column: 1,
           severity: 'error',
-          message,
+          message: baseMessage,
           origin: 'compiler',
           sourceLabel: 'Browser JS',
         },
@@ -249,7 +333,7 @@ function executeLocalJavascript(file: WorkspaceFile): {
   }
 }
 
-function executeBrowserRuntime(file: WorkspaceFile): CompilerRunResult | null {
+function executeBrowserRuntime(file: WorkspaceFile, stdin: string): CompilerRunResult | null {
   const startedAt = performance.now();
 
   if (file.languageId === 'html') {
@@ -308,7 +392,7 @@ function executeBrowserRuntime(file: WorkspaceFile): CompilerRunResult | null {
   }
 
   if (file.languageId === 'javascript' && file.compilerVersion.startsWith('Browser JS')) {
-    const jsResult = executeLocalJavascript(file);
+    const jsResult = executeLocalJavascript(file, stdin);
     const durationMs = Math.round(performance.now() - startedAt);
     return {
       isMock: false,
@@ -330,7 +414,7 @@ function executeBrowserRuntime(file: WorkspaceFile): CompilerRunResult | null {
 
 /**
  * Offline fallback mock execution adapter used ONLY when VITE_COMPILER_API_BASE_URL
- * is unconfigured (or when Node.js Simulated compiler option is explicitly chosen).
+ * is unconfigured.
  */
 async function runMockCompilerAdapter(
   file: WorkspaceFile,
@@ -384,7 +468,7 @@ const VALID_BACKEND_STATUSES = new Set<CompilerExecutionStatus>([
   'internal_error',
 ]);
 
-function normalizeBackendResponse(
+export function normalizeBackendResponse(
   raw: unknown,
   file: WorkspaceFile
 ): CompilerRunResult {
@@ -435,10 +519,7 @@ function normalizeBackendResponse(
       ? Math.round(record.time * 1000)
       : null;
 
-  const memoryKb =
-    typeof record.memory === 'number' && Number.isFinite(record.memory) && record.memory >= 0
-      ? Math.round(record.memory)
-      : null;
+  const { memoryKb, peakMemoryKb } = extractBackendMemoryMetrics(record);
 
   const isSuccess = executionStatus === 'accepted';
   const problems = [
@@ -456,8 +537,35 @@ function normalizeBackendResponse(
     compileOutput,
     durationMs,
     memoryKb,
+    peakMemoryKb,
     compilerVersion: file.compilerVersion,
     problems,
+  };
+}
+
+export interface CompilerExecuteOptions {
+  signal?: AbortSignal;
+}
+
+export const CLIENT_CANCELLED_NOTICE =
+  'Execution request aborted in browser (client-side only). The compiler service (:8001) does not expose a server-side process or container termination endpoint; if execution had already started on the server, it cannot be halted remotely.';
+
+export function createCancelledCompilerResult(
+  file: WorkspaceFile,
+  detail?: string
+): CompilerRunResult {
+  return {
+    isMock: false,
+    executionSource: 'error',
+    status: 'error',
+    executionStatus: 'cancelled',
+    stdout: '',
+    stderr: detail?.trim() || CLIENT_CANCELLED_NOTICE,
+    compileOutput: '',
+    durationMs: null,
+    memoryKb: null,
+    compilerVersion: file.compilerVersion,
+    problems: [],
   };
 }
 
@@ -468,6 +576,10 @@ export function mapCompilerClientError(
   if (error instanceof ApiClientError) {
     let executionStatus: CompilerExecutionStatus = 'internal_error';
     let message = error.message;
+
+    if (error.code === 'CANCELLED') {
+      return createCancelledCompilerResult(file, CLIENT_CANCELLED_NOTICE);
+    }
 
     if (error.code === 'TIMEOUT') {
       executionStatus = 'timeout';
@@ -527,14 +639,33 @@ export const compilerService = {
     return getCompilerBaseUrl();
   },
 
-  async checkHealth(): Promise<{ status: string; service?: string }> {
-    return compilerRequest<{ status: string; service?: string }>(
+  async checkHealth(): Promise<{ status: string; service?: string; docker_available?: boolean }> {
+    return compilerRequest<{ status: string; service?: string; docker_available?: boolean }>(
       API_ENDPOINTS.compiler.health,
       { method: 'GET' }
     );
   },
 
-  async execute(file: WorkspaceFile, stdin: string): Promise<CompilerRunResult> {
+  async fetchSupportedLanguages(): Promise<string[]> {
+    const response = await compilerRequest<{ languages?: unknown }>(
+      API_ENDPOINTS.compiler.languages,
+      { method: 'GET' }
+    );
+    if (!Array.isArray(response?.languages)) {
+      return [];
+    }
+    return response.languages.filter((lang): lang is string => typeof lang === 'string');
+  },
+
+  async execute(
+    file: WorkspaceFile,
+    stdin: string,
+    options?: CompilerExecuteOptions
+  ): Promise<CompilerRunResult> {
+    if (options?.signal?.aborted) {
+      return createCancelledCompilerResult(file, CLIENT_CANCELLED_NOTICE);
+    }
+
     if (!file.content.trim()) {
       return {
         isMock: false,
@@ -564,20 +695,24 @@ export const compilerService = {
     }
 
     // Preserve Browser JS and HTML/CSS live browser execution regardless of backend config
-    const browserResult = executeBrowserRuntime(file);
+    if (options?.signal?.aborted) {
+      return createCancelledCompilerResult(file, CLIENT_CANCELLED_NOTICE);
+    }
+    const browserResult = executeBrowserRuntime(file, stdin);
     if (browserResult) {
       return browserResult;
     }
 
-    // Compiled & server-executed languages: C, C++, Python, Java
-    if (isRemoteCompiledLanguage(file.languageId) && isCompilerApiConfigured()) {
+    // Compiled & server-executed languages: C, C++, Python, Java, PHP, Ruby, Go, and Node.js JavaScript
+    if (isRemoteCompiledFile(file) && isCompilerApiConfigured()) {
       try {
         const response = await compilerRequest<BackendExecutionResponse>(
           API_ENDPOINTS.compiler.execute,
           {
             method: 'POST',
+            signal: options?.signal,
             body: JSON.stringify({
-              language: file.languageId,
+              language: file.languageId as CompilerApiLanguage,
               source_code: file.content,
               stdin,
             } satisfies CompilerExecutePayload),
@@ -590,7 +725,11 @@ export const compilerService = {
       }
     }
 
-    // Offline fallback only when no compiler URL is configured (or JS Node.js simulated mode)
+    if (options?.signal?.aborted) {
+      return createCancelledCompilerResult(file, CLIENT_CANCELLED_NOTICE);
+    }
+
+    // Offline fallback only when no compiler URL is configured
     return runMockCompilerAdapter(file, stdin);
   },
 };

@@ -10,8 +10,9 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { ApiClientError } from '../api/client';
 import { Button, Card, EmptyState, Spinner, useToast } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import CreateProjectModal from '../components/dashboard/CreateProjectModal';
@@ -22,11 +23,14 @@ import {
   ProjectListRow,
 } from '../components/dashboard/ProjectViews';
 import RecentActivityPanel from '../components/dashboard/RecentActivityPanel';
+import SharedWithMeSection from '../components/dashboard/SharedWithMeSection';
 import LanguageIcon from '../components/workspace/LanguageIcon';
 import {
   dashboardService,
   formatRelativeTime,
 } from '../services/dashboardService';
+import { sharingService } from '../services/sharingService';
+import { workspaceService } from '../services/workspaceService';
 import type { RegisterLocationState } from '../types/auth';
 import type {
   CreateProjectInput,
@@ -35,26 +39,36 @@ import type {
   DashboardProject,
   ProjectViewMode,
 } from '../types/dashboard';
-import { getLanguageById } from '../utils/languages';
+import type { SharedProjectsState, SharedProjectSummary } from '../types/sharing';
+import { getLanguageById, LANGUAGES } from '../utils/languages';
+import { triggerBrowserDownload } from '../utils/zipArchive';
 
 export default function Dashboard() {
   const location = useLocation();
   const navigate = useNavigate();
   const { notify } = useToast();
-  const { user, logout } = useAuth();
+  const { user, accessToken, isAuthenticated, logout } = useAuth();
+  const isRemoteBackend = dashboardService.isRemoteDashboardAvailable();
 
   const state = location.state as RegisterLocationState | null;
   const sessionUser =
-    state?.registration ??
     (user
       ? { fullName: user.fullName, email: user.email, github: user.github }
-      : undefined);
+      : undefined) ?? state?.registration;
 
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [projects, setProjects] = useState<DashboardProject[]>([]);
   const [activities, setActivities] = useState<DashboardActivityItem[]>([]);
   const [notifications, setNotifications] = useState<DashboardNotification[]>([]);
+  const [sharedProjectsState, setSharedProjectsState] = useState<SharedProjectsState>({
+    status: 'loading',
+    items: [],
+    error: null,
+    message: null,
+    canRetry: false,
+  });
+  const sharedRequestIdRef = useRef(0);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<ProjectViewMode>(() =>
@@ -63,35 +77,56 @@ export default function Dashboard() {
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DashboardProject | null>(null);
+  const [exportingProjectId, setExportingProjectId] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const fetchSnapshot = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
-
-    dashboardService
-      .loadDashboardSnapshot()
-      .then((snapshot) => {
-        if (!active) return;
-        setProjects(snapshot.projects);
-        setActivities(snapshot.activities);
-        setNotifications(snapshot.notifications);
-      })
-      .catch((error) => {
-        if (!active) return;
+    try {
+      const snapshot = await dashboardService.loadDashboardSnapshot();
+      setProjects(snapshot.projects);
+      setActivities(snapshot.activities);
+      setNotifications(snapshot.notifications);
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        setLoadError('Your session has expired. Please sign in again to load your projects.');
+      } else {
         setLoadError(
-          error instanceof Error ? error.message : 'Failed to load local dashboard workspace.'
+          error instanceof Error ? error.message : 'Failed to load dashboard projects.'
         );
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
+      }
+    } finally {
+      setIsLoading(false);
+    }
   }, []);
+
+  const fetchSharedProjects = useCallback(async () => {
+    const requestId = ++sharedRequestIdRef.current;
+    setSharedProjectsState((prev) => ({
+      ...prev,
+      status: 'loading',
+      error: null,
+      message: null,
+      canRetry: false,
+    }));
+    const nextState = await sharingService.loadSharedProjects({
+      accessToken,
+      apiConfigured: isRemoteBackend,
+    });
+    if (sharedRequestIdRef.current === requestId) {
+      setSharedProjectsState(nextState);
+    }
+  }, [accessToken, isRemoteBackend]);
+
+  useEffect(() => {
+    void fetchSnapshot();
+  }, [fetchSnapshot, user?.id, isAuthenticated]);
+
+  useEffect(() => {
+    void fetchSharedProjects();
+  }, [fetchSharedProjects, user?.id, isAuthenticated]);
 
   const recentProjects = useMemo(
     () =>
@@ -140,8 +175,15 @@ export default function Dashboard() {
       notify({
         variant: 'success',
         title: 'Project Created',
-        message: `"${project.name}" added to your local workspace.`,
+        message: isRemoteBackend
+          ? `"${project.name}" saved to backend database.`
+          : `"${project.name}" added to your local workspace.`,
       });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to create project right now.';
+      notify({ variant: 'error', message });
+      throw error;
     } finally {
       setIsCreating(false);
     }
@@ -157,16 +199,78 @@ export default function Dashboard() {
     });
   };
 
-  const handleConfirmDeleteProject = (project: DashboardProject) => {
-    const { remaining, activity } = dashboardService.deleteProject(project.id);
-    setProjects(remaining);
-    if (activity) {
-      setActivities((prev) => [activity, ...prev]);
-    }
-    notify({
-      variant: 'info',
-      message: `Deleted "${project.name}" from local dashboard.`,
+  const handleOpenSharedProject = (shared: SharedProjectSummary) => {
+    const project = sharingService.sharedProjectToDashboardProject(shared);
+    navigate(`/workspace?project=${encodeURIComponent(shared.id)}`, {
+      state: {
+        ...state,
+        project,
+      },
     });
+  };
+
+  const handleConfirmDeleteProject = async (project: DashboardProject) => {
+    if (project.role && project.role !== 'owner') {
+      const message = 'Only the project owner can delete a shared project.';
+      notify({ variant: 'error', message });
+      throw new Error(message);
+    }
+    setIsDeleting(true);
+    try {
+      const { deletedId, activity } = await dashboardService.deleteProject(project);
+      setProjects((prev) => prev.filter((item) => item.id !== deletedId));
+      setActivities((prev) => [activity, ...prev]);
+      notify({
+        variant: 'info',
+        message:
+          isRemoteBackend && project.source === 'backend'
+            ? `Deleted "${project.name}" from backend storage.`
+            : `Deleted "${project.name}" from local dashboard.`,
+      });
+    } catch (error) {
+      notify({
+        variant: 'error',
+        message:
+          error instanceof Error ? error.message : `Failed to delete "${project.name}".`,
+      });
+      throw error;
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleExportProjectZip = async (project: DashboardProject) => {
+    if (exportingProjectId) return;
+    setExportingProjectId(project.id);
+    try {
+      const result = workspaceService.isRemoteProject(project.id, accessToken)
+        ? await workspaceService.exportRemoteProjectZip(project.id, project.name)
+        : project.source === 'backend'
+          ? (() => {
+              throw new Error('Sign in to export backend-stored projects as ZIP.');
+            })()
+          : workspaceService.exportLocalProjectZip(
+              project.id,
+              project.name,
+              project.languageId
+            );
+
+      triggerBrowserDownload(result.blob, result.filename);
+      notify({
+        variant: 'success',
+        message: `Downloaded ${result.filename}`,
+      });
+    } catch (error) {
+      notify({
+        variant: 'error',
+        message:
+          error instanceof Error
+            ? error.message
+            : `Failed to export "${project.name}" as ZIP.`,
+      });
+    } finally {
+      setExportingProjectId(null);
+    }
   };
 
   const handleMarkNotificationRead = (id: string) => {
@@ -217,6 +321,7 @@ export default function Dashboard() {
 
       <DashboardHeader
         sessionUser={sessionUser}
+        isRemoteBackend={isRemoteBackend}
         notifications={notifications}
         viewMode={viewMode}
         onChangeViewMode={handleChangeViewMode}
@@ -242,9 +347,9 @@ export default function Dashboard() {
             <div className="inline-flex items-center gap-2 rounded-full border border-[var(--cs-border)] bg-[var(--cs-surface)] px-3 py-1 text-xs font-medium text-[var(--cs-muted)]">
               <Sparkles className="h-3.5 w-3.5 text-[var(--cs-logo-emerald)]" aria-hidden="true" />
               <span>
-                {dashboardService.isRemoteDashboardAvailable()
-                  ? 'API Configured'
-                  : 'Local Demo Workspace • Backend API pending'}
+                {isRemoteBackend
+                  ? 'Backend Connected (/projects)'
+                  : 'Local Preview • VITE_API_BASE_URL unset'}
               </span>
             </div>
 
@@ -306,7 +411,9 @@ export default function Dashboard() {
             <p className="text-xs font-medium text-[var(--cs-muted)]">Languages Used</p>
             <p className="mt-1 text-2xl font-bold tracking-tight text-[var(--cs-navy)]">
               {activeLanguageCount}{' '}
-              <span className="text-xs font-normal text-[var(--cs-muted)]">/ 7 supported</span>
+              <span className="text-xs font-normal text-[var(--cs-muted)]">
+                / {LANGUAGES.length} supported
+              </span>
             </p>
           </Card>
 
@@ -328,7 +435,7 @@ export default function Dashboard() {
             title="Unable to load dashboard"
             description={loadError}
             action={
-              <Button variant="primary" size="sm" onClick={() => window.location.reload()}>
+              <Button variant="primary" size="sm" onClick={() => void fetchSnapshot()}>
                 Retry
               </Button>
             }
@@ -502,7 +609,9 @@ export default function Dashboard() {
                       <ProjectCard
                         key={project.id}
                         project={project}
+                        isExportingZip={exportingProjectId === project.id}
                         onOpen={handleOpenProject}
+                        onExportZip={(proj) => void handleExportProjectZip(proj)}
                         onRequestDelete={setDeleteTarget}
                       />
                     ))}
@@ -513,19 +622,31 @@ export default function Dashboard() {
                       <ProjectListRow
                         key={project.id}
                         project={project}
+                        isExportingZip={exportingProjectId === project.id}
                         onOpen={handleOpenProject}
+                        onExportZip={(proj) => void handleExportProjectZip(proj)}
                         onRequestDelete={setDeleteTarget}
                       />
                     ))}
                   </div>
                 )}
               </section>
+
+              {/* Shared With Me */}
+              <SharedWithMeSection
+                id="shared-with-me"
+                state={sharedProjectsState}
+                viewMode={viewMode}
+                onOpenProject={handleOpenSharedProject}
+                onRetry={() => void fetchSharedProjects()}
+              />
             </div>
 
             {/* Right Column: Recent Activity */}
             <aside className="lg:col-span-4" aria-label="Activity sidebar">
               <RecentActivityPanel
                 activities={activities}
+                isRemoteBackend={isRemoteBackend}
                 onSelectProject={(projectId) => {
                   const found = projects.find((p) => p.id === projectId);
                   if (found) handleOpenProject(found);
@@ -537,8 +658,12 @@ export default function Dashboard() {
       </main>
 
       <footer className="relative z-10 mx-auto flex w-full max-w-7xl flex-col items-center justify-between gap-1.5 border-t border-[var(--cs-border)] px-4 py-4 text-xs text-[var(--cs-muted)] sm:flex-row sm:px-6 lg:px-8">
-        <span>CodeSpacce — Local Development Dashboard</span>
-        <span>Frontend Demo Persistence Active</span>
+        <span>CodeSpacce — Developer Dashboard</span>
+        <span>
+          {isRemoteBackend
+            ? 'Projects synced via FastAPI + PostgreSQL'
+            : 'Offline browser storage mode'}
+        </span>
       </footer>
 
       <CreateProjectModal
@@ -551,6 +676,8 @@ export default function Dashboard() {
 
       <DeleteProjectModal
         project={deleteTarget}
+        isDeleting={isDeleting}
+        isRemoteBackend={isRemoteBackend}
         onClose={() => setDeleteTarget(null)}
         onConfirmDelete={handleConfirmDeleteProject}
       />

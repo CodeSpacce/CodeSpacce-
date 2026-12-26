@@ -29,6 +29,7 @@ export default function CreateProjectModal({
   const [languageId, setLanguageId] = useState<LanguageId>('cpp');
   const [description, setDescription] = useState('');
   const [errors, setErrors] = useState<CreateProjectErrors>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -36,10 +37,12 @@ export default function CreateProjectModal({
     setLanguageId('cpp');
     setDescription('');
     setErrors({});
+    setSubmitError(null);
   }, [open]);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isSubmitting) return;
     const payload: CreateProjectInput = {
       name,
       languageId,
@@ -53,8 +56,15 @@ export default function CreateProjectModal({
     }
 
     setErrors({});
-    await onCreate(payload);
-    onClose();
+    setSubmitError(null);
+    try {
+      await onCreate(payload);
+      onClose();
+    } catch (error) {
+      setSubmitError(
+        error instanceof Error ? error.message : 'Unable to create project. Please try again.'
+      );
+    }
   };
 
   return (
@@ -102,6 +112,15 @@ export default function CreateProjectModal({
           error={errors.description}
           helperText="Up to 160 characters."
         />
+
+        {submitError ? (
+          <p
+            role="alert"
+            className="rounded-xl border border-[var(--cs-coral)]/40 bg-[var(--cs-coral)]/12 px-3 py-2 text-xs text-[var(--cs-coral-text)]"
+          >
+            {submitError}
+          </p>
+        ) : null}
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--cs-border)] pt-4">
           <Button variant="secondary" size="sm" onClick={onClose} disabled={isSubmitting}>

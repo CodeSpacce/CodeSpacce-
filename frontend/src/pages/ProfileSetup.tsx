@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import AuthField from '../components/AuthField';
 import { CodeSpaceMark, usePrimaryHover } from '../components/AuthShell';
 import AuthErrorAlert from '../components/auth/AuthErrorAlert';
-import { Button, Spinner, useToast } from '../components/ui';
+import { Button, useToast } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import { authService } from '../services/authService';
 import type { AuthRouteLocationState, ProfileSetupErrors } from '../types/auth';
@@ -28,13 +28,13 @@ export default function ProfileSetup() {
   const [fullName, setFullName] = useState(initialName);
   const [profileImage, setProfileImage] = useState(initialAvatar);
   const [errors, setErrors] = useState<ProfileSetupErrors>({});
-  const [isSaving, setIsSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const isBackendMode = authService.isBackendConfigured();
+  const isCloudProfileUpdateSupported = authService.isProfileUpdateSupported();
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isSaving) return;
 
     setSaveNotice(null);
     setSaveError(null);
@@ -46,28 +46,28 @@ export default function ProfileSetup() {
     }
 
     setErrors({});
-    setIsSaving(true);
 
     try {
-      await new Promise((resolve) => window.setTimeout(resolve, 220));
       updateLocalUserProfile({
         fullName: fullName.trim(),
         profileImage: profileImage.trim() || null,
       });
 
-      if (!authService.isProfileUpdateSupported()) {
+      if (!isCloudProfileUpdateSupported) {
         setSaveNotice(
-          'Profile details updated in local session state. Backend profile update API (PATCH /auth/me) is pending.'
+          isBackendMode
+            ? 'Updated only in your browser session. Cloud profile persistence requires a backend PATCH /auth/me endpoint.'
+            : 'Profile details updated in local session preview.'
         );
         notify({
-          variant: 'success',
-          message: 'Local session profile updated.',
+          variant: 'info',
+          message: isBackendMode
+            ? 'Updated in browser session only (backend PATCH /auth/me not available).'
+            : 'Local session profile updated.',
         });
       }
     } catch {
-      setSaveError('Unable to update profile right now. Please try again.');
-    } finally {
-      setIsSaving(false);
+      setSaveError('Unable to update local session profile.');
     }
   };
 
@@ -95,7 +95,15 @@ export default function ProfileSetup() {
         Confirm your display name and optional avatar URL before entering the dashboard.
       </p>
 
-      <form onSubmit={(e) => void handleSubmit(e)} noValidate className="w-full">
+      <form onSubmit={handleSubmit} noValidate className="w-full">
+        {isBackendMode && !isCloudProfileUpdateSupported ? (
+          <div className="mb-3 rounded-xl border border-[var(--cs-border)] bg-[var(--cs-surface)] px-3.5 py-2.5 text-left text-xs text-[var(--cs-muted)]">
+            Account info loaded from backend <code className="font-mono">/auth/me</code> (Provider:{' '}
+            <strong className="text-[var(--cs-navy)]">{user?.authProvider ?? 'email'}</strong>).
+            Changes below apply only to your current browser session until{' '}
+            <code className="font-mono">PATCH /auth/me</code> is implemented.
+          </div>
+        ) : null}
         <AuthField
           label="Display Name"
           icon={User}
@@ -145,23 +153,14 @@ export default function ProfileSetup() {
 
         <button
           type="submit"
-          disabled={isSaving}
-          aria-busy={isSaving || undefined}
           onPointerEnter={() => setPrimaryHover(true)}
           onPointerLeave={() => setPrimaryHover(false)}
-          className="cs-primary cs-rise cs-delay-4 mt-2 disabled:cursor-not-allowed disabled:opacity-65"
+          className="cs-primary cs-rise cs-delay-4 mt-2"
         >
-          {isSaving ? (
-            <>
-              <Spinner size="sm" label="Saving profile" className="[&_svg]:text-white" />
-              <span>Saving Profile...</span>
-            </>
-          ) : (
-            <>
-              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-              <span>Save Profile</span>
-            </>
-          )}
+          <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+          <span>
+            {isCloudProfileUpdateSupported ? 'Save Profile' : 'Apply to Current Session'}
+          </span>
         </button>
 
         <AuthErrorAlert message={saveError} variant="error" />

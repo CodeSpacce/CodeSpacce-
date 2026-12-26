@@ -8,8 +8,9 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ApiClientError, isApiConfigured } from '../api/client';
+import { ApiClientError, isApiConfigured, setAccessTokenProvider, setUnauthorizedRefreshHandler } from '../api/client';
 import { authService, mapBackendUser } from '../services/authService';
+import { getLocalGithubHandle } from '../utils/profilePreferences';
 import type {
   AuthUser,
   BackendTokenResponse,
@@ -62,6 +63,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshInFlightRef = useRef<Promise<boolean> | null>(null);
   const refreshBlockedAfter401Ref = useRef(false);
   const hasAttemptedInitialRefreshRef = useRef(false);
+  const accessTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    accessTokenRef.current = accessToken;
+  }, [accessToken]);
 
   const setRememberedEmail = useCallback((email: string | null) => {
     const cleaned = email?.trim() ?? '';
@@ -81,8 +87,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const setBackendSession = useCallback((tokenData: BackendTokenResponse) => {
     refreshBlockedAfter401Ref.current = false;
     hasAttemptedInitialRefreshRef.current = true;
+    accessTokenRef.current = tokenData.access_token;
     setAccessToken(tokenData.access_token);
-    setUser(mapBackendUser(tokenData.user));
+    const mapped = mapBackendUser(tokenData.user);
+    setUser({
+      ...mapped,
+      github: mapped.github ?? getLocalGithubHandle(mapped.email),
+    });
     setAuthError(null);
     setIsAuthInitializing(false);
   }, []);
@@ -109,11 +120,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const tokenData = await authService.refreshSession();
         refreshBlockedAfter401Ref.current = false;
+        accessTokenRef.current = tokenData.access_token;
         setAccessToken(tokenData.access_token);
-        setUser(mapBackendUser(tokenData.user));
+        const mapped = mapBackendUser(tokenData.user);
+        setUser({
+          ...mapped,
+          github: mapped.github ?? getLocalGithubHandle(mapped.email),
+        });
         setAuthError(null);
         return true;
       } catch (error) {
+        accessTokenRef.current = null;
         setAccessToken(null);
         setUser((prev) => (prev?.source === 'backend' ? null : prev));
         if (error instanceof ApiClientError && error.status === 401) {
@@ -134,12 +151,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    setAccessTokenProvider(() => accessTokenRef.current);
+    setUnauthorizedRefreshHandler(async () => {
+      if (refreshBlockedAfter401Ref.current) return null;
+      const refreshed = await refreshSession(true);
+      return refreshed ? accessTokenRef.current : null;
+    });
+    return () => {
+      setAccessTokenProvider(null);
+      setUnauthorizedRefreshHandler(null);
+    };
+  }, [refreshSession]);
+
+  useEffect(() => {
     if (!authService.isBackendConfigured()) {
       setIsAuthInitializing(false);
       return;
     }
-    if (hasAttemptedInitialRefreshRef.current) {
-      setIsAuthInitializing(false);
+    // Wait cleanly when StrictMode remounts while the initial refresh is still in-flight
+    // instead of clearing isAuthInitializing before the 200 OK session response arrives.
+    if (refreshInFlightRef.current || hasAttemptedInitialRefreshRef.current) {
+      if (!refreshInFlightRef.current) {
+        setIsAuthInitializing(false);
+      }
       return;
     }
     hasAttemptedInitialRefreshRef.current = true;
@@ -184,6 +218,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // Clear frontend auth state safely without touching dashboard projects, workspace files, or theme
     refreshBlockedAfter401Ref.current = true;
+    accessTokenRef.current = null;
     setAccessToken(null);
     setUser(null);
     setAuthError(null);

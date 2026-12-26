@@ -98,5 +98,12 @@ class ExecutionResponse(BaseModel):
     stderr: str = ""
     compile_output: str = ""
     time: Optional[float] = None
-    memory: Optional[int] = None
+    memory: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Peak execution memory usage in kilobytes (KB) when reliably "
+            "measurable by the sandbox; null when unavailable."
+        ),
+    )
 

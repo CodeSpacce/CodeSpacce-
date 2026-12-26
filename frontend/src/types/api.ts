@@ -1,6 +1,7 @@
 export type ApiErrorCode =
   | 'NETWORK_ERROR'
   | 'TIMEOUT'
+  | 'CANCELLED'
   | 'UNAUTHORIZED'
   | 'FORBIDDEN'
   | 'NOT_FOUND'

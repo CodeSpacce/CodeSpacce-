@@ -30,7 +30,21 @@ _CLEANUP_BUDGET_SECONDS = 3.0
 _CLI_GRACEFUL_EXIT_SECONDS = 0.5
 _CONTAINER_REMOVE_POLL_SECONDS = 0.05
 
+# Ephemeral `docker run --rm` destroys container cgroups on exit, and minimal
+# language runtime images (python:slim, node:slim, php:cli, ruby:slim) do not
+# uniformly include /usr/bin/time without altering container commands or trusting
+# user-writable workspace files. Keep None until host cgroup/stats collection
+# runs outside untrusted containers (never substitute host `docker` CLI RSS).
+MEMORY_TELEMETRY_UNAVAILABLE_REASON = (
+    "Ephemeral --rm container sandbox does not expose reliable host cgroup "
+    "peak RSS across minimal runtime images."
+)
+
 _execution_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_EXECUTIONS)
+
+
+def _unmeasured_memory_kb():
+    return None
 
 
 @dataclass(frozen=True)
@@ -51,7 +65,7 @@ def _internal_error_result(stderr):
         "stderr": stderr,
         "compile_output": "",
         "time": None,
-        "memory": None,
+        "memory": _unmeasured_memory_kb(),
     }
 
 
@@ -110,7 +124,7 @@ def docker_unavailable_result():
         "stderr": "Docker service is unavailable. Please try again later.",
         "compile_output": "",
         "time": None,
-        "memory": None,
+        "memory": _unmeasured_memory_kb(),
     }
 
 
@@ -554,7 +568,7 @@ def _execute_interpreted_spec(
                     ),
                     "compile_output": "",
                     "time": elapsed_time,
-                    "memory": None,
+                    "memory": _unmeasured_memory_kb(),
                 }
 
             except subprocess.TimeoutExpired:
@@ -564,7 +578,7 @@ def _execute_interpreted_spec(
                     "stderr": "Execution time limit exceeded",
                     "compile_output": "",
                     "time": float(spec.timeout_seconds),
-                    "memory": None,
+                    "memory": _unmeasured_memory_kb(),
                 }
 
             except FileNotFoundError:
@@ -848,7 +862,7 @@ def _execute_compiled(
                         "stderr": "",
                         "compile_output": _combine_compile_output(compile_result),
                         "time": elapsed_time,
-                        "memory": None,
+                        "memory": _unmeasured_memory_kb(),
                     }
 
                 remaining_timeout = deadline - time.perf_counter()
@@ -884,7 +898,7 @@ def _execute_compiled(
                     ),
                     "compile_output": "",
                     "time": elapsed_time,
-                    "memory": None,
+                    "memory": _unmeasured_memory_kb(),
                 }
 
             except subprocess.TimeoutExpired:
@@ -894,7 +908,7 @@ def _execute_compiled(
                     "stderr": "Execution time limit exceeded",
                     "compile_output": "",
                     "time": float(timeout_seconds),
-                    "memory": None,
+                    "memory": _unmeasured_memory_kb(),
                 }
 
             except FileNotFoundError:

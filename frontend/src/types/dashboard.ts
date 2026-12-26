@@ -1,3 +1,4 @@
+import type { ProjectShareRole } from './sharing';
 import type { LanguageId } from './workspace';
 
 export type ProjectViewMode = 'grid' | 'list';
@@ -18,6 +19,9 @@ export interface DashboardProject {
   createdAt: number;
   updatedAt: number;
   lastOpenedAt: number;
+  ownerId?: number;
+  role?: ProjectShareRole;
+  source?: 'backend' | 'local-demo';
   isDemo?: boolean;
 }
 
@@ -56,4 +60,5 @@ export interface DashboardSnapshot {
   projects: DashboardProject[];
   activities: DashboardActivityItem[];
   notifications: DashboardNotification[];
+  source: 'backend' | 'local-demo';
 }

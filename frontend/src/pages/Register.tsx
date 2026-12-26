@@ -8,6 +8,7 @@ import GoogleSignInButton from '../components/auth/GoogleSignInButton';
 import PasswordStrengthMeter from '../components/auth/PasswordStrengthMeter';
 import { Spinner, useToast } from '../components/ui';
 import { authService } from '../services/authService';
+import { saveLocalGithubHandle } from '../utils/profilePreferences';
 import type {
   AuthRouteLocationState,
   RegisterErrors,
@@ -30,8 +31,11 @@ export default function Register() {
 
   const locationState = location.state as (RegisterLocationState & AuthRouteLocationState) | null;
   const draft = locationState?.registration;
+  const rawOAuthErrorParam = searchParams.get('oauth_error');
+  const rawLegacyOAuthError = searchParams.get('error');
   const oauthQueryError =
-    mapOAuthErrorParam(searchParams.get('oauth_error')) ?? searchParams.get('error') ?? null;
+    mapOAuthErrorParam(rawOAuthErrorParam) ??
+    (rawLegacyOAuthError ? `Google sign-up failed: ${rawLegacyOAuthError}` : null);
 
   const [fullName, setFullName] = useState(() => draft?.fullName ?? '');
   const [email, setEmail] = useState(() => draft?.email ?? '');
@@ -82,6 +86,10 @@ export default function Register() {
       github: github.trim() || undefined,
       password,
     };
+
+    if (registration.github) {
+      saveLocalGithubHandle(registration.email, registration.github);
+    }
 
     setErrors({});
 
@@ -185,6 +193,7 @@ export default function Register() {
           name="github"
           autoComplete="off"
           placeholder="GitHub username or URL (optional)"
+          helperText="Saved locally in your browser for workspace preview. Backend registration currently persists name, email, and password."
           heightClass="h-[44px] sm:h-[50px]"
           value={github}
           onChange={(e) => {

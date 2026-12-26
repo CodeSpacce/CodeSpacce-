@@ -8,8 +8,8 @@ export const LANGUAGES: ReadonlyArray<LanguageDefinition> = [
     shortLabel: 'C',
     extension: '.c',
     defaultFileName: 'main.c',
-    compilers: ['GCC 13.2.0 (C17)', 'Clang 17.0.6 (C17)'],
-    defaultCompiler: 'GCC 13.2.0 (C17)',
+    compilers: ['GCC 14.4.0 (C)'],
+    defaultCompiler: 'GCC 14.4.0 (C)',
     starterCode: `#include <stdio.h>
 
 int main(void) {
@@ -27,8 +27,8 @@ int main(void) {
     shortLabel: 'C++',
     extension: '.cpp',
     defaultFileName: 'main.cpp',
-    compilers: ['GCC 13.2.0 (C++)', 'Clang 17.0.6 (C++20)'],
-    defaultCompiler: 'GCC 13.2.0 (C++)',
+    compilers: ['G++ 14.4.0 (C++)'],
+    defaultCompiler: 'G++ 14.4.0 (C++)',
     starterCode: `#include <iostream>
 using namespace std;
 
@@ -52,8 +52,8 @@ int main() {
     shortLabel: 'PY',
     extension: '.py',
     defaultFileName: 'main.py',
-    compilers: ['Python 3.12.3', 'Python 3.11.9'],
-    defaultCompiler: 'Python 3.12.3',
+    compilers: ['Python 3.13.18'],
+    defaultCompiler: 'Python 3.13.18',
     starterCode: `def greet(name: str) -> str:
     return f"Welcome to CodeSpacce, {name}!"
 
@@ -118,7 +118,7 @@ if __name__ == "__main__":
     shortLabel: 'JS',
     extension: '.js',
     defaultFileName: 'script.js',
-    compilers: ['Browser JS (ES2023)', 'Node.js 20 LTS (Simulated)'],
+    compilers: ['Browser JS (ES2023)', 'Node.js v24.24.0 (Compiler API)'],
     defaultCompiler: 'Browser JS (ES2023)',
     starterCode: `function sum(values) {
   return values.reduce((acc, n) => acc + n, 0);
@@ -135,14 +135,63 @@ console.log("Sum =", sum([14, 28, 42]));
     shortLabel: 'JAVA',
     extension: '.java',
     defaultFileName: 'Main.java',
-    compilers: ['OpenJDK 21.0.2', 'OpenJDK 17.0.10'],
-    defaultCompiler: 'OpenJDK 21.0.2',
+    compilers: ['OpenJDK 21.0.13.1 LTS'],
+    defaultCompiler: 'OpenJDK 21.0.13.1 LTS',
     starterCode: `public class Main {
     public static void main(String[] args) {
         System.out.println("Welcome to CodeSpacce!");
         int a = 15, b = 27;
         System.out.println("Sum = " + (a + b));
     }
+}
+`,
+  },
+  {
+    id: 'php',
+    monacoLanguage: 'php',
+    name: 'PHP',
+    shortLabel: 'PHP',
+    extension: '.php',
+    defaultFileName: 'main.php',
+    compilers: ['PHP 8.4.29 CLI'],
+    defaultCompiler: 'PHP 8.4.29 CLI',
+    starterCode: `<?php
+echo "Welcome to CodeSpacce!\\n";
+$values = [10, 20, 12];
+echo "Sum = " . array_sum($values) . "\\n";
+`,
+  },
+  {
+    id: 'ruby',
+    monacoLanguage: 'ruby',
+    name: 'Ruby',
+    shortLabel: 'RB',
+    extension: '.rb',
+    defaultFileName: 'main.rb',
+    compilers: ['Ruby 3.4.13'],
+    defaultCompiler: 'Ruby 3.4.13',
+    starterCode: `puts "Welcome to CodeSpacce!"
+numbers = [8, 16, 18]
+puts "Sum = #{numbers.sum}"
+`,
+  },
+  {
+    id: 'go',
+    monacoLanguage: 'go',
+    name: 'Go',
+    shortLabel: 'GO',
+    extension: '.go',
+    defaultFileName: 'main.go',
+    compilers: ['Go 1.26.12'],
+    defaultCompiler: 'Go 1.26.12',
+    starterCode: `package main
+
+import "fmt"
+
+func main() {
+    fmt.Println("Welcome to CodeSpacce!")
+    a, b := 14, 28
+    fmt.Printf("Sum = %d\\n", a+b)
 }
 `,
   },
@@ -162,6 +211,31 @@ export function getLanguageById(languageId: LanguageId): LanguageDefinition {
 
 export function inferLanguageFromFileName(fileName: string): LanguageId | null {
   const lower = fileName.trim().toLowerCase();
+  if (lower.endsWith('.cc') || lower.endsWith('.cxx') || lower.endsWith('.hpp')) return 'cpp';
+  if (lower.endsWith('.h')) return 'c';
+  if (lower.endsWith('.htm')) return 'html';
+  if (lower.endsWith('.mjs') || lower.endsWith('.cjs') || lower.endsWith('.jsx')) return 'javascript';
   const match = LANGUAGES.find((lang) => lower.endsWith(lang.extension));
   return match ? match.id : null;
+}
+
+export function detectLanguageFromFilename(
+  fileName: string,
+  fallback: LanguageId = 'cpp'
+): LanguageId {
+  return inferLanguageFromFileName(fileName) ?? fallback;
+}
+
+export function normalizeCompilerVersion(
+  languageId: LanguageId,
+  compilerVersion?: string | null
+): string {
+  const lang = getLanguageById(languageId);
+  if (compilerVersion && lang.compilers.includes(compilerVersion)) {
+    return compilerVersion;
+  }
+  if (languageId === 'javascript' && compilerVersion?.toLowerCase().includes('node')) {
+    return 'Node.js v24.24.0 (Compiler API)';
+  }
+  return lang.defaultCompiler;
 }

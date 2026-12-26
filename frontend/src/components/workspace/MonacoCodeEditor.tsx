@@ -26,6 +26,11 @@ interface MonacoCodeEditorProps {
   languageId: LanguageId;
   settings: EditorSettings;
   readOnly?: boolean;
+  editorLabel?: string;
+  enableBreakpoints?: boolean;
+  breakpoints?: readonly number[];
+  activeDebugLine?: number | null;
+  onToggleBreakpoint?: (line: number) => void;
   onChange?: (nextValue: string) => void;
   onCursorChange: (line: number, column: number) => void;
   onSaveShortcut?: () => void;
@@ -46,6 +51,11 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
       languageId,
       settings,
       readOnly = false,
+      editorLabel,
+      enableBreakpoints = false,
+      breakpoints = [],
+      activeDebugLine = null,
+      onToggleBreakpoint,
       onChange,
       onCursorChange,
       onSaveShortcut,
@@ -77,6 +87,12 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
       revealPosition,
       getSelectedText,
     } = useMonacoEditor({
+      readOnly,
+      fileId,
+      enableBreakpoints,
+      breakpoints,
+      activeDebugLine,
+      onToggleBreakpoint,
       onCursorChange,
       onSaveShortcut,
       onRunShortcut,
@@ -132,6 +148,7 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
         autoClosingBrackets: 'always' as const,
         autoClosingQuotes: 'always' as const,
         folding: true,
+        glyphMargin: enableBreakpoints,
         codeLens: false,
         multiCursorModifier: 'alt' as const,
         automaticLayout: true,
@@ -146,12 +163,12 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
         cursorBlinking: 'smooth' as const,
         padding: { top: 10, bottom: 10 },
       }),
-      [readOnly, settings]
+      [readOnly, settings, enableBreakpoints]
     );
 
     return (
       <div
-        aria-label={readOnly ? 'Split view code editor' : 'Monaco code editor'}
+        aria-label={editorLabel ?? (readOnly ? 'Read-only code editor' : 'Monaco code editor')}
         className="h-full w-full overflow-hidden bg-[var(--ide-editor-bg)] text-left"
       >
         <Editor

@@ -1,17 +1,25 @@
-import { ArrowUpRight, Clock, FileCode2, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Clock, Download, FileCode2, Trash2 } from 'lucide-react';
 import { formatRelativeTime } from '../../services/dashboardService';
 import type { DashboardProject } from '../../types/dashboard';
 import { getLanguageById } from '../../utils/languages';
-import { Button, Card, Modal } from '../ui';
+import { Button, Card, Modal, Spinner } from '../ui';
 import LanguageIcon from '../workspace/LanguageIcon';
 
 interface ProjectItemProps {
   project: DashboardProject;
+  isExportingZip?: boolean;
   onOpen: (project: DashboardProject) => void;
+  onExportZip?: (project: DashboardProject) => void;
   onRequestDelete: (project: DashboardProject) => void;
 }
 
-export function ProjectCard({ project, onOpen, onRequestDelete }: ProjectItemProps) {
+export function ProjectCard({
+  project,
+  isExportingZip = false,
+  onOpen,
+  onExportZip,
+  onRequestDelete,
+}: ProjectItemProps) {
   const language = getLanguageById(project.languageId);
 
   return (
@@ -40,15 +48,34 @@ export function ProjectCard({ project, onOpen, onRequestDelete }: ProjectItemPro
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onRequestDelete(project)}
-            title={`Delete ${project.name}`}
-            aria-label={`Delete ${project.name}`}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--cs-muted)] transition-colors hover:bg-[var(--cs-coral)]/15 hover:text-[var(--cs-coral-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {onExportZip ? (
+              <button
+                type="button"
+                disabled={isExportingZip}
+                onClick={() => onExportZip(project)}
+                title={isExportingZip ? `Exporting ${project.name}...` : `Download ${project.name} as ZIP`}
+                aria-label={`Download ${project.name} as ZIP`}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--cs-muted)] transition-colors hover:bg-[var(--cs-surface-solid)] hover:text-[var(--cs-logo-emerald)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
+              >
+                {isExportingZip ? (
+                  <Spinner size="sm" label={`Exporting ${project.name}`} />
+                ) : (
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => onRequestDelete(project)}
+              title={`Delete ${project.name}`}
+              aria-label={`Delete ${project.name}`}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--cs-muted)] transition-colors hover:bg-[var(--cs-coral)]/15 hover:text-[var(--cs-coral-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <p className="line-clamp-2 min-h-[38px] text-xs leading-relaxed text-[var(--cs-muted)]">
@@ -83,7 +110,13 @@ export function ProjectCard({ project, onOpen, onRequestDelete }: ProjectItemPro
   );
 }
 
-export function ProjectListRow({ project, onOpen, onRequestDelete }: ProjectItemProps) {
+export function ProjectListRow({
+  project,
+  isExportingZip = false,
+  onOpen,
+  onExportZip,
+  onRequestDelete,
+}: ProjectItemProps) {
   const language = getLanguageById(project.languageId);
 
   return (
@@ -133,6 +166,22 @@ export function ProjectListRow({ project, onOpen, onRequestDelete }: ProjectItem
           >
             Open
           </Button>
+          {onExportZip ? (
+            <button
+              type="button"
+              disabled={isExportingZip}
+              onClick={() => onExportZip(project)}
+              title={isExportingZip ? `Exporting ${project.name}...` : `Download ${project.name} as ZIP`}
+              aria-label={`Download ${project.name} as ZIP`}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--cs-border)] bg-[var(--cs-surface)] text-[var(--cs-muted)] transition-colors hover:border-[var(--cs-border-hover)] hover:text-[var(--cs-logo-emerald)] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
+            >
+              {isExportingZip ? (
+                <Spinner size="sm" label={`Exporting ${project.name}`} />
+              ) : (
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => onRequestDelete(project)}
@@ -150,36 +199,49 @@ export function ProjectListRow({ project, onOpen, onRequestDelete }: ProjectItem
 
 interface DeleteProjectModalProps {
   project: DashboardProject | null;
+  isDeleting?: boolean;
+  isRemoteBackend?: boolean;
   onClose: () => void;
-  onConfirmDelete: (project: DashboardProject) => void;
+  onConfirmDelete: (project: DashboardProject) => Promise<void> | void;
 }
 
 export function DeleteProjectModal({
   project,
+  isDeleting = false,
+  isRemoteBackend = false,
   onClose,
   onConfirmDelete,
 }: DeleteProjectModalProps) {
   return (
     <Modal
       open={project !== null}
-      onClose={onClose}
+      onClose={isDeleting ? () => {} : onClose}
       title="Delete Project?"
       description={
-        project ? `Remove "${project.name}" from your local dashboard.` : undefined
+        project
+          ? isRemoteBackend && project.source === 'backend'
+            ? `Permanently remove "${project.name}" from your account.`
+            : `Remove "${project.name}" from your local dashboard.`
+          : undefined
       }
       size="sm"
       footer={
         <>
-          <Button variant="secondary" size="sm" onClick={onClose}>
+          <Button variant="secondary" size="sm" onClick={onClose} disabled={isDeleting}>
             Cancel
           </Button>
           <Button
             variant="danger"
             size="sm"
+            loading={isDeleting}
+            loadingText="Deleting..."
             onClick={() => {
-              if (project) {
-                onConfirmDelete(project);
-                onClose();
+              if (project && !isDeleting) {
+                void Promise.resolve(onConfirmDelete(project))
+                  .then(() => onClose())
+                  .catch(() => {
+                    // Error feedback is handled by the caller
+                  });
               }
             }}
           >
@@ -189,7 +251,9 @@ export function DeleteProjectModal({
       }
     >
       <p className="text-xs leading-relaxed text-[var(--cs-muted)]">
-        This removes the project and its browser-saved workspace files from local storage.
+        {isRemoteBackend && project?.source === 'backend'
+          ? 'This deletes the project and all stored folders and source files from the backend database.'
+          : 'This removes the project and its browser-saved workspace files from local storage.'}
       </p>
     </Modal>
   );

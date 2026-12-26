@@ -97,3 +97,30 @@
 .cs-resize-handle-y[data-dragging='true'] {
   background: var(--ide-accent-bright);
 }
+
+/* Python Breakpoint & Debug Trace Decorations in Monaco */
+.cs-debug-breakpoint-glyph {
+  background: var(--ide-danger);
+  border: 2px solid rgba(255, 255, 255, 0.78);
+  border-radius: 9999px;
+  width: 10px !important;
+  height: 10px !important;
+  margin-left: 4px;
+  margin-top: 4px;
+  cursor: pointer;
+}
+
+.cs-debug-active-glyph {
+  border-left: 7px solid var(--ide-accent-bright);
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  width: 0 !important;
+  height: 0 !important;
+  margin-left: 6px;
+  margin-top: 4px;
+}
+
+.cs-debug-active-line {
+  background: var(--ide-accent-soft);
+  box-shadow: inset 2px 0 0 var(--ide-accent-bright);
+}

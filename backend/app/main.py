@@ -9,7 +9,13 @@ from app.database import (
     close_database_connections,
     get_settings,
 )
+from app.integrations.sqlalchemy_export_store import (
+    get_live_authenticated_user,
+    get_live_export_store,
+)
 from app.routes import auth_router, files_router, folders_router, projects_router
+from app.routes.exports import create_exports_router
+from app.services.d4_exceptions import register_developer4_exception_handlers
 from app.services.exceptions import (
     PermissionDeniedError,
     ResourceConflictError,
@@ -34,12 +40,19 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Content-Disposition"],
 )
 
 app.include_router(auth_router)
 app.include_router(projects_router)
 app.include_router(folders_router)
 app.include_router(files_router)
+app.include_router(
+    create_exports_router(
+        user_dependency=get_live_authenticated_user,
+        store_dependency=get_live_export_store,
+    )
+)
 
 
 def _register_domain_exception_handlers(target_app: FastAPI) -> None:
@@ -61,6 +74,7 @@ def _register_domain_exception_handlers(target_app: FastAPI) -> None:
 
 
 _register_domain_exception_handlers(app)
+register_developer4_exception_handlers(app)
 
 
 @app.get("/")

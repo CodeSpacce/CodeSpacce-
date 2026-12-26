@@ -11,7 +11,8 @@ import {
   User,
 } from 'lucide-react';
 import { useCallback, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../contexts/AuthContext';
 import { useDismiss } from '../../hooks/useDismiss';
 import { useTheme } from '../../hooks/useTheme';
 import { formatRelativeTime } from '../../services/dashboardService';
@@ -25,6 +26,7 @@ type OpenHeaderMenu = 'notifications' | 'profile' | null;
 
 interface DashboardHeaderProps {
   sessionUser?: RegisterLocationState['registration'];
+  isRemoteBackend?: boolean;
   notifications: ReadonlyArray<DashboardNotification>;
   viewMode: ProjectViewMode;
   onChangeViewMode: (mode: ProjectViewMode) => void;
@@ -38,6 +40,7 @@ interface DashboardHeaderProps {
 
 export default function DashboardHeader({
   sessionUser,
+  isRemoteBackend = false,
   notifications,
   viewMode,
   onChangeViewMode,
@@ -48,6 +51,8 @@ export default function DashboardHeader({
   onClearNotifications,
   onExitSession,
 }: DashboardHeaderProps) {
+  const navigate = useNavigate();
+  const { user: authUser } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [openMenu, setOpenMenu] = useState<OpenHeaderMenu>(null);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
@@ -94,6 +99,12 @@ export default function DashboardHeader({
               >
                 Dashboard
               </span>
+              <a
+                href="#shared-with-me"
+                className="whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--cs-muted)] transition-colors hover:bg-[var(--cs-surface)] hover:text-[var(--cs-navy)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
+              >
+                Shared With Me
+              </a>
               <button
                 type="button"
                 onClick={onOpenIde}
@@ -149,7 +160,9 @@ export default function DashboardHeader({
                     <div>
                       <h2 className="text-xs font-semibold text-[var(--cs-navy)]">Notifications</h2>
                       <p className="text-[10.5px] text-[var(--cs-muted)]">
-                        Local demo feed • click to mark read
+                        {isRemoteBackend
+                          ? 'Session alerts • backend /notifications API pending'
+                          : 'Local preview feed • click to mark read'}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -255,7 +268,8 @@ export default function DashboardHeader({
                       {displayName}
                     </p>
                     <p className="mt-0.5 truncate text-[11px] text-[var(--cs-muted)]">
-                      {sessionUser?.email || 'Local frontend session'}
+                      {sessionUser?.email ||
+                        (isRemoteBackend ? 'Signed-in session' : 'Local frontend session')}
                     </p>
                   </div>
 
@@ -291,6 +305,19 @@ export default function DashboardHeader({
                       role="menuitem"
                       onClick={() => {
                         closeMenu();
+                        navigate('/profile-setup');
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[var(--cs-navy)] transition-colors hover:bg-[var(--cs-emerald)]/10"
+                    >
+                      <User className="h-3.5 w-3.5 text-[var(--cs-muted)]" aria-hidden="true" />
+                      <span>Profile Setup</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        closeMenu();
                         onOpenIde();
                       }}
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[var(--cs-navy)] transition-colors hover:bg-[var(--cs-emerald)]/10"
@@ -313,7 +340,9 @@ export default function DashboardHeader({
                       {hasSessionUser ? (
                         <>
                           <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Exit Local Session</span>
+                          <span>
+                            {authUser?.source === 'backend' ? 'Sign Out' : 'Exit Local Session'}
+                          </span>
                         </>
                       ) : (
                         <>
@@ -335,12 +364,28 @@ export default function DashboardHeader({
         open={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
         title="Profile Information"
-        description="Current frontend session identity (backend profile sync pending)."
+        description={
+          authUser?.source === 'backend'
+            ? 'Loaded from backend /auth/me (PATCH /auth/me updates pending).'
+            : 'Current frontend session identity.'
+        }
         size="sm"
         footer={
-          <Button variant="primary" size="sm" onClick={() => setIsProfileModalOpen(false)}>
-            Close
-          </Button>
+          <div className="flex w-full items-center justify-between gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setIsProfileModalOpen(false);
+                navigate('/profile-setup');
+              }}
+            >
+              Open Profile Setup
+            </Button>
+            <Button variant="primary" size="sm" onClick={() => setIsProfileModalOpen(false)}>
+              Close
+            </Button>
+          </div>
         }
       >
         <div className="space-y-2.5 text-xs">
@@ -355,15 +400,19 @@ export default function DashboardHeader({
             </span>
           </div>
           <div className="flex justify-between gap-4 border-b border-[var(--cs-border)] pb-2">
-            <span className="text-[var(--cs-muted)]">GitHub</span>
+            <span className="text-[var(--cs-muted)]">GitHub (local preview)</span>
             <span className="font-medium text-[var(--cs-navy)]">
-              {sessionUser?.github || 'Not linked'}
+              {sessionUser?.github || 'Not set'}
             </span>
           </div>
           <div className="flex justify-between gap-4">
-            <span className="text-[var(--cs-muted)]">Auth Mode</span>
+            <span className="text-[var(--cs-muted)]">Auth Method</span>
             <span className="font-medium text-[var(--cs-logo-emerald)]">
-              Local Frontend Session
+              {authUser?.source === 'backend'
+                ? authUser.authProvider === 'google'
+                  ? 'Google OAuth (Backend JWT)'
+                  : 'Email & Password (Backend JWT)'
+                : 'Local Preview Session'}
             </span>
           </div>
         </div>

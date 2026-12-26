@@ -128,7 +128,14 @@ export default function App() {
         }
       >
         <Routes>
-          <Route path="/workspace" element={<Workspace />} />
+          <Route
+            path="/workspace"
+            element={
+              <ProtectedRoute allowWhenBackendUnconfigured onlyRequireWhenQueryParam="project">
+                <Workspace />
+              </ProtectedRoute>
+            }
+          />
         </Routes>
       </Suspense>
     );
@@ -137,7 +144,14 @@ export default function App() {
   if (normalizedPath === '/dashboard') {
     return (
       <Routes>
-        <Route path="/dashboard" element={<Dashboard />} />
+        <Route
+          path="/dashboard"
+          element={
+            <ProtectedRoute allowWhenBackendUnconfigured>
+              <Dashboard />
+            </ProtectedRoute>
+          }
+        />
       </Routes>
     );
   }

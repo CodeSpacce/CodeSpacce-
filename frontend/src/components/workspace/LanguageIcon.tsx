@@ -123,5 +123,53 @@ export default function LanguageIcon({ languageId, className = 'h-5 w-5' }: Lang
           <path d="M5.5 20.2h12" stroke="#5382a1" strokeWidth="1.6" strokeLinecap="round" />
         </svg>
       );
+    case 'php':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <ellipse cx="12" cy="12" rx="9.5" ry="6.2" fill="#777bb3" />
+          <text
+            x="12"
+            y="14.2"
+            textAnchor="middle"
+            fill="#ffffff"
+            fontSize="6.8"
+            fontWeight="700"
+            fontFamily="monospace"
+          >
+            PHP
+          </text>
+        </svg>
+      );
+    case 'ruby':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <polygon points="7,4 17,4 21,9 12,20 3,9" fill="#cc342d" />
+          <polyline
+            points="3,9 21,9 12,20 7,9 12,4 17,9"
+            fill="none"
+            stroke="#ffffff"
+            strokeOpacity="0.55"
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'go':
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <rect x="2.5" y="4.5" width="19" height="15" rx="4" fill="#00add8" />
+          <text
+            x="12"
+            y="14.8"
+            textAnchor="middle"
+            fill="#ffffff"
+            fontSize="8.5"
+            fontWeight="700"
+            fontFamily="monospace"
+          >
+            GO
+          </text>
+        </svg>
+      );
   }
 }

@@ -56,13 +56,16 @@ import 'monaco-editor/editor/contrib/wordPartOperations/browser/wordPartOperatio
 import 'monaco-editor/editor/standalone/browser/quickAccess/standaloneCommandsQuickAccess';
 import 'monaco-editor/editor/standalone/browser/quickAccess/standaloneGotoLineQuickAccess';
 
-// Only the 7 languages supported by CodeSpacce (cpp/register provides both 'c' and 'cpp')
+// Languages supported by CodeSpacce (cpp/register provides both 'c' and 'cpp')
 import 'monaco-editor/languages/definitions/cpp/register';
 import 'monaco-editor/languages/definitions/python/register';
 import 'monaco-editor/languages/definitions/html/register';
 import 'monaco-editor/languages/definitions/css/register';
 import 'monaco-editor/languages/definitions/javascript/register';
 import 'monaco-editor/languages/definitions/java/register';
+import 'monaco-editor/languages/definitions/php/register';
+import 'monaco-editor/languages/definitions/ruby/register';
+import 'monaco-editor/languages/definitions/go/register';
 
 // Language services & worker registrations for CSS, HTML, and JavaScript
 import 'monaco-editor/languages/features/css/register';
@@ -77,6 +80,10 @@ import cssWorker from 'monaco-editor/language/css/css.worker?worker';
 import htmlWorker from 'monaco-editor/language/html/html.worker?worker';
 import tsWorker from 'monaco-editor/language/typescript/ts.worker?worker';
 import type { EditorThemePreference } from '../types/workspace';
+import {
+  CLIENT_STRUCTURAL_FORMAT_LANGUAGES,
+  formatWithLocalFormatter,
+} from './codeFormatter';
 import {
   buildStaticCompletions,
   type CustomCompletionLanguageId,
@@ -245,6 +252,27 @@ export function registerCodeSpacceMonaco(monacoInstance: typeof monaco): void {
           }
 
           return { suggestions };
+        },
+      });
+    });
+
+    CLIENT_STRUCTURAL_FORMAT_LANGUAGES.forEach((langId) => {
+      monacoInstance.languages.registerDocumentFormattingEditProvider(langId, {
+        provideDocumentFormattingEdits(model, formattingOptions) {
+          const outcome = formatWithLocalFormatter(
+            model.getValue(),
+            langId,
+            formattingOptions.tabSize
+          );
+          if (outcome.status !== 'formatted' || !outcome.changed) {
+            return [];
+          }
+          return [
+            {
+              range: model.getFullModelRange(),
+              text: outcome.content,
+            },
+          ];
         },
       });
     });

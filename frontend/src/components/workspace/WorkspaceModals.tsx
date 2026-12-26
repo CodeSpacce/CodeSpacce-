@@ -1,13 +1,35 @@
-import { type FormEvent, useEffect, useState } from 'react';
-import type { PendingDiscardAction } from '../../hooks/useWorkspaceFiles';
+import { AlertCircle, CheckCircle2, FileCode2, Upload, X } from 'lucide-react';
+import { type ChangeEvent, type DragEvent, type FormEvent, useEffect, useRef, useState } from 'react';
+import type { MoveFileResult, PendingDiscardAction } from '../../hooks/useWorkspaceFiles';
+import type { DashboardProject } from '../../types/dashboard';
 import type {
   EditorAutoIndent,
   EditorSettings,
   EditorThemePreference,
   LanguageId,
+  WorkspaceFile,
+  WorkspaceFolder,
 } from '../../types/workspace';
+import {
+  formatByteSize,
+  MAX_UPLOAD_BATCH_FILES,
+  MAX_UPLOAD_FILE_BYTES,
+  readBrowserFileForUpload,
+  resolveUploadLanguageId,
+  type UploadBatchProgress,
+  type UploadFilePayload,
+  type UploadFilesBatchResult,
+  UPLOAD_ACCEPT_ATTR,
+  validateUploadCandidate,
+} from '../../utils/fileUpload';
+import {
+  resolveFileDisplayPath,
+  resolveMovedFileTargetPath,
+  validateFileMove,
+  validateFolderName,
+} from '../../utils/folderTree';
 import { getLanguageById, LANGUAGES } from '../../utils/languages';
-import { Button, Dropdown, Input, Modal } from '../ui';
+import { Button, Dropdown, Input, Modal, Spinner } from '../ui';
 
 interface NewFileModalProps {
   open: boolean;
@@ -95,6 +117,166 @@ export function NewFileModal({
           </Button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+const ROOT_PARENT_VALUE = '__root__';
+
+interface NewFolderFormProps {
+  folders: ReadonlyArray<WorkspaceFolder>;
+  defaultParentFolderId: string | null;
+  onClose: () => void;
+  onSubmittingChange?: (submitting: boolean) => void;
+  onCreate: (
+    folderName: string,
+    parentFolderId: string | null
+  ) => Promise<{ ok: boolean; error?: string }>;
+}
+
+export function NewFolderForm({
+  folders,
+  defaultParentFolderId,
+  onClose,
+  onSubmittingChange,
+  onCreate,
+}: NewFolderFormProps) {
+  const realFolders = folders.filter((f) => !f.id.startsWith('vfolder:'));
+  const initialParentValue =
+    defaultParentFolderId && realFolders.some((f) => f.id === defaultParentFolderId)
+      ? defaultParentFolderId
+      : ROOT_PARENT_VALUE;
+
+  const [parentValue, setParentValue] = useState<string>(initialParentValue);
+  const [folderName, setFolderName] = useState('');
+  const [error, setError] = useState<string | undefined>();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const resolvedParentId = parentValue === ROOT_PARENT_VALUE ? null : parentValue;
+
+  const parentOptions = [
+    {
+      value: ROOT_PARENT_VALUE,
+      label: 'Root (/)',
+      description: 'Top-level project directory',
+    },
+    ...realFolders.map((folder) => ({
+      value: folder.id,
+      label: `${folder.path}/`,
+      description: folder.parentFolderId ? 'Subfolder' : 'Root folder',
+    })),
+  ];
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+
+    const validationError = validateFolderName(folderName, realFolders, resolvedParentId);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    setIsSubmitting(true);
+    onSubmittingChange?.(true);
+    setError(undefined);
+    try {
+      const result = await onCreate(folderName.trim(), resolvedParentId);
+      if (result.ok) {
+        onClose();
+      } else {
+        setError(result.error || 'Unable to create folder.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create folder.');
+    } finally {
+      setIsSubmitting(false);
+      onSubmittingChange?.(false);
+    }
+  };
+
+  return (
+    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+      <Dropdown<string>
+        label="Parent Location"
+        value={parentValue}
+        disabled={isSubmitting}
+        onChange={(val) => {
+          setParentValue(val);
+          if (error) setError(undefined);
+        }}
+        options={parentOptions}
+      />
+
+      <Input
+        label="Folder Name"
+        value={folderName}
+        disabled={isSubmitting}
+        onChange={(e) => {
+          setFolderName(e.target.value);
+          if (error) setError(undefined);
+        }}
+        placeholder="e.g. components"
+        error={error}
+        autoFocus
+      />
+
+      <div className="flex justify-end gap-2 pt-2">
+        <Button variant="secondary" size="sm" disabled={isSubmitting} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          variant="primary"
+          size="sm"
+          loading={isSubmitting}
+          loadingText="Creating..."
+        >
+          Create Folder
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+interface NewFolderModalProps {
+  open: boolean;
+  folders: ReadonlyArray<WorkspaceFolder>;
+  defaultParentFolderId: string | null;
+  onClose: () => void;
+  onCreate: (
+    folderName: string,
+    parentFolderId: string | null
+  ) => Promise<{ ok: boolean; error?: string }>;
+}
+
+export function NewFolderModal({
+  open,
+  folders,
+  defaultParentFolderId,
+  onClose,
+  onCreate,
+}: NewFolderModalProps) {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  return (
+    <Modal
+      open={open}
+      onClose={isSubmitting ? () => undefined : onClose}
+      title="Create New Folder"
+      description="Choose a parent location and enter a folder name."
+      size="sm"
+    >
+      {open ? (
+        <NewFolderForm
+          key={defaultParentFolderId ?? ROOT_PARENT_VALUE}
+          folders={folders}
+          defaultParentFolderId={defaultParentFolderId}
+          onClose={onClose}
+          onSubmittingChange={setIsSubmitting}
+          onCreate={onCreate}
+        />
+      ) : null}
     </Modal>
   );
 }
@@ -232,6 +414,612 @@ export function RenameFileModal({
           </Button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+interface MoveFileFormProps {
+  file: WorkspaceFile;
+  files: ReadonlyArray<WorkspaceFile>;
+  folders: ReadonlyArray<WorkspaceFolder>;
+  onClose: () => void;
+  onSubmittingChange?: (submitting: boolean) => void;
+  onMove: (fileId: string, targetFolderId: string | null) => Promise<MoveFileResult>;
+}
+
+export function MoveFileForm({
+  file,
+  files,
+  folders,
+  onClose,
+  onSubmittingChange,
+  onMove,
+}: MoveFileFormProps) {
+  const realFolders = folders.filter((f) => !f.id.startsWith('vfolder:'));
+  const currentFolderId =
+    file.folderId && realFolders.some((f) => f.id === file.folderId) ? file.folderId : null;
+  const initialValue = currentFolderId ?? ROOT_PARENT_VALUE;
+
+  const [targetValue, setTargetValue] = useState<string>(initialValue);
+  const [error, setError] = useState<string | undefined>();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const resolvedTargetId = targetValue === ROOT_PARENT_VALUE ? null : targetValue;
+  const currentDisplayPath = resolveFileDisplayPath(file, realFolders);
+  const destinationPath = resolveMovedFileTargetPath(file.name, resolvedTargetId, realFolders);
+
+  const rootHasDuplicate = files.some(
+    (other) =>
+      other.id !== file.id &&
+      (other.folderId ?? null) === null &&
+      other.name === file.name &&
+      (!other.filePath || !other.filePath.includes('/'))
+  );
+  const isAtRootLocation = currentFolderId === null && !file.filePath?.includes('/');
+
+  const destinationOptions = [
+    {
+      value: ROOT_PARENT_VALUE,
+      label: 'Root (/)',
+      description: isAtRootLocation
+        ? 'Current location'
+        : rootHasDuplicate
+          ? `Already contains ${file.name}`
+          : 'Top-level project directory',
+    },
+    ...realFolders.map((folder) => {
+      const hasConflict = files.some(
+        (other) =>
+          other.id !== file.id &&
+          (other.folderId ?? null) === folder.id &&
+          other.name === file.name
+      );
+      return {
+        value: folder.id,
+        label: `${folder.path}/`,
+        description:
+          folder.id === currentFolderId
+            ? 'Current location'
+            : hasConflict
+              ? `Already contains ${file.name}`
+              : folder.parentFolderId
+                ? 'Subfolder'
+                : 'Root folder',
+      };
+    }),
+  ];
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+
+    const validationError = validateFileMove(file, resolvedTargetId, realFolders, files);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    setIsSubmitting(true);
+    onSubmittingChange?.(true);
+    setError(undefined);
+    try {
+      const result = await onMove(file.id, resolvedTargetId);
+      if (result.ok) {
+        onClose();
+      } else {
+        setError(result.error || 'Unable to move file.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to move file.');
+    } finally {
+      setIsSubmitting(false);
+      onSubmittingChange?.(false);
+    }
+  };
+
+  return (
+    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+      <div className="rounded-lg border border-[var(--cs-border)] bg-[var(--cs-surface)] px-3 py-2 text-xs">
+        <p className="text-[var(--cs-muted)]">
+          Moving <span className="font-semibold text-[var(--cs-navy)]">{file.name}</span>
+        </p>
+        <p className="mt-0.5 truncate font-mono text-[11px] text-[var(--cs-muted)]">
+          Current: {currentDisplayPath}
+        </p>
+        <p className="mt-0.5 truncate font-mono text-[11px] text-[var(--cs-logo-emerald)]">
+          Target: {destinationPath}
+        </p>
+      </div>
+
+      <Dropdown<string>
+        label="Destination Folder"
+        value={targetValue}
+        disabled={isSubmitting}
+        error={error}
+        onChange={(val) => {
+          setTargetValue(val);
+          if (error) setError(undefined);
+        }}
+        options={destinationOptions}
+      />
+
+      <div className="flex justify-end gap-2 pt-2">
+        <Button variant="secondary" size="sm" disabled={isSubmitting} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          variant="primary"
+          size="sm"
+          loading={isSubmitting}
+          loadingText="Moving..."
+        >
+          Move File
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+interface MoveFileModalProps {
+  open: boolean;
+  file: WorkspaceFile | null;
+  files: ReadonlyArray<WorkspaceFile>;
+  folders: ReadonlyArray<WorkspaceFolder>;
+  onClose: () => void;
+  onMove: (fileId: string, targetFolderId: string | null) => Promise<MoveFileResult>;
+}
+
+export function MoveFileModal({
+  open,
+  file,
+  files,
+  folders,
+  onClose,
+  onMove,
+}: MoveFileModalProps) {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  return (
+    <Modal
+      open={open && file !== null}
+      onClose={isSubmitting ? () => undefined : onClose}
+      title="Move File"
+      description="Choose a destination folder or project root."
+      size="sm"
+    >
+      {open && file ? (
+        <MoveFileForm
+          key={`${file.id}:${file.folderId ?? ROOT_PARENT_VALUE}:${file.filePath ?? file.name}`}
+          file={file}
+          files={files}
+          folders={folders}
+          onClose={onClose}
+          onSubmittingChange={setIsSubmitting}
+          onMove={onMove}
+        />
+      ) : null}
+    </Modal>
+  );
+}
+
+interface StagedUploadEntry {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  content?: string;
+  readError?: string;
+  serverError?: string;
+}
+
+interface UploadFilesFormProps {
+  folders: ReadonlyArray<WorkspaceFolder>;
+  files: ReadonlyArray<WorkspaceFile>;
+  defaultFolderId: string | null;
+  defaultLanguageId: LanguageId;
+  isRemoteMode?: boolean;
+  onClose: () => void;
+  onSubmittingChange?: (submitting: boolean) => void;
+  onUpload: (
+    items: ReadonlyArray<UploadFilePayload>,
+    targetFolderId: string | null,
+    onProgress?: (progress: UploadBatchProgress) => void
+  ) => Promise<UploadFilesBatchResult>;
+}
+
+export function UploadFilesForm({
+  folders,
+  files,
+  defaultFolderId,
+  defaultLanguageId,
+  isRemoteMode = false,
+  onClose,
+  onSubmittingChange,
+  onUpload,
+}: UploadFilesFormProps) {
+  const realFolders = folders.filter((f) => !f.id.startsWith('vfolder:'));
+  const initialFolderValue =
+    defaultFolderId && realFolders.some((f) => f.id === defaultFolderId)
+      ? defaultFolderId
+      : ROOT_PARENT_VALUE;
+
+  const [targetValue, setTargetValue] = useState<string>(initialFolderValue);
+  const [stagedEntries, setStagedEntries] = useState<StagedUploadEntry[]>([]);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [progress, setProgress] = useState<UploadBatchProgress | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const resolvedTargetId = targetValue === ROOT_PARENT_VALUE ? null : targetValue;
+
+  const destinationOptions = [
+    {
+      value: ROOT_PARENT_VALUE,
+      label: 'Root (/)',
+      description: 'Top-level project directory',
+    },
+    ...realFolders.map((folder) => ({
+      value: folder.id,
+      label: `${folder.path}/`,
+      description: folder.parentFolderId ? 'Subfolder' : 'Root folder',
+    })),
+  ];
+
+  const addBrowserFiles = async (selectedList: FileList | File[]) => {
+    const incoming = Array.from(selectedList);
+    if (incoming.length === 0) return;
+
+    setFormError(null);
+    if (stagedEntries.length + incoming.length > MAX_UPLOAD_BATCH_FILES) {
+      setFormError(`You can stage at most ${MAX_UPLOAD_BATCH_FILES} files per upload.`);
+      return;
+    }
+
+    const nextEntries: StagedUploadEntry[] = [];
+    for (let i = 0; i < incoming.length; i += 1) {
+      const browserFile = incoming[i];
+      const entryId = `upload-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        const payload = await readBrowserFileForUpload(browserFile);
+        nextEntries.push({
+          id: entryId,
+          name: payload.name,
+          sizeBytes: payload.sizeBytes,
+          content: payload.content,
+        });
+      } catch (err) {
+        nextEntries.push({
+          id: entryId,
+          name: browserFile.name,
+          sizeBytes: browserFile.size,
+          readError: err instanceof Error ? err.message : `Unable to read "${browserFile.name}".`,
+        });
+      }
+    }
+
+    setStagedEntries((prev) => [...prev, ...nextEntries]);
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (event.target.files) {
+      void addBrowserFiles(event.target.files);
+    }
+    event.target.value = '';
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDraggingOver(false);
+    if (isUploading) return;
+    if (event.dataTransfer.files?.length) {
+      void addBrowserFiles(event.dataTransfer.files);
+    }
+  };
+
+  const seenBatchNames = new Set<string>();
+  const evaluatedEntries = stagedEntries.map((entry) => {
+    let validationError = entry.readError ?? entry.serverError ?? null;
+    if (!validationError && entry.content !== undefined) {
+      validationError = validateUploadCandidate(
+        {
+          name: entry.name,
+          sizeBytes: entry.sizeBytes,
+          content: entry.content,
+        },
+        resolvedTargetId,
+        realFolders,
+        files,
+        seenBatchNames
+      );
+      if (!validationError) {
+        seenBatchNames.add(entry.name.trim());
+      }
+    }
+    const languageId = resolveUploadLanguageId(entry.name, defaultLanguageId);
+    return {
+      entry,
+      languageId,
+      error: validationError,
+    };
+  });
+
+  const validPayloads: UploadFilePayload[] = evaluatedEntries
+    .filter((item) => item.error === null && item.entry.content !== undefined)
+    .map((item) => ({
+      name: item.entry.name.trim(),
+      content: item.entry.content ?? '',
+      sizeBytes: item.entry.sizeBytes,
+      languageId: item.languageId,
+    }));
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isUploading) return;
+
+    if (stagedEntries.length === 0) {
+      setFormError('Choose at least one file to upload.');
+      return;
+    }
+    if (validPayloads.length === 0) {
+      setFormError('Resolve or remove invalid files before uploading.');
+      return;
+    }
+
+    setIsUploading(true);
+    onSubmittingChange?.(true);
+    setFormError(null);
+    setProgress({
+      completed: 0,
+      total: validPayloads.length,
+      currentFileName: validPayloads[0].name,
+    });
+
+    try {
+      const result = await onUpload(validPayloads, resolvedTargetId, (nextProgress) => {
+        setProgress(nextProgress);
+      });
+
+      const uploadedNames = new Set(result.uploaded.map((f) => f.name));
+      const failedByName = new Map(result.failed.map((f) => [f.name, f.error]));
+
+      setStagedEntries((prev) =>
+        prev
+          .filter((entry) => !uploadedNames.has(entry.name.trim()))
+          .map((entry) => {
+            const failReason = failedByName.get(entry.name.trim()) ?? failedByName.get(entry.name);
+            return failReason ? { ...entry, serverError: failReason } : entry;
+          })
+      );
+
+      if (result.failed.length === 0 && result.uploaded.length > 0) {
+        onClose();
+      } else {
+        setFormError(
+          result.error ??
+            `${result.failed.length} file(s) could not be uploaded. Review the details below.`
+        );
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to upload files.');
+    } finally {
+      setIsUploading(false);
+      onSubmittingChange?.(false);
+      setProgress(null);
+    }
+  };
+
+  return (
+    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+      <Dropdown<string>
+        label="Destination Folder"
+        value={targetValue}
+        disabled={isUploading}
+        onChange={(val) => {
+          setTargetValue(val);
+          setFormError(null);
+          setStagedEntries((prev) => prev.map((e) => ({ ...e, serverError: undefined })));
+        }}
+        options={destinationOptions}
+      />
+
+      <div>
+        <div
+          role="button"
+          tabIndex={isUploading ? -1 : 0}
+          aria-label="Select or drop files to upload"
+          onClick={() => {
+            if (!isUploading) inputRef.current?.click();
+          }}
+          onKeyDown={(e) => {
+            if (!isUploading && (e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              inputRef.current?.click();
+            }
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isUploading) setIsDraggingOver(true);
+          }}
+          onDragLeave={() => setIsDraggingOver(false)}
+          onDrop={handleDrop}
+          className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed px-4 py-5 text-center transition-colors focus-visible:outline-2 focus-visible:outline-[var(--cs-coral)] ${
+            isDraggingOver
+              ? 'border-[var(--cs-logo-emerald)] bg-[var(--cs-emerald)]/10'
+              : 'border-[var(--cs-border-hover)] bg-[var(--cs-surface)] hover:border-[var(--cs-logo-emerald)]'
+          } ${isUploading ? 'cursor-not-allowed opacity-60' : ''}`}
+        >
+          <Upload className="mb-2 h-5 w-5 text-[var(--cs-logo-emerald)]" aria-hidden="true" />
+          <p className="text-xs font-semibold text-[var(--cs-navy)]">
+            Click to browse or drag & drop files
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--cs-muted)]">
+            UTF-8 source/text files up to {formatByteSize(MAX_UPLOAD_FILE_BYTES)} each • Supports multi-file selection
+          </p>
+          <input
+            ref={inputRef}
+            type="file"
+            multiple
+            accept={UPLOAD_ACCEPT_ATTR}
+            disabled={isUploading}
+            onChange={handleFileInputChange}
+            className="hidden"
+            aria-hidden="true"
+          />
+        </div>
+      </div>
+
+      {stagedEntries.length > 0 ? (
+        <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+          {evaluatedEntries.map(({ entry, languageId, error }) => (
+            <div
+              key={entry.id}
+              className={`flex items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                error
+                  ? 'border-[var(--cs-coral)]/40 bg-[var(--cs-coral)]/8'
+                  : 'border-[var(--cs-border)] bg-[var(--cs-surface)]'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  {error ? (
+                    <AlertCircle
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--cs-coral-text)]"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <CheckCircle2
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--cs-logo-emerald)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--cs-muted)]" aria-hidden="true" />
+                  <span className="truncate font-medium text-[var(--cs-navy)]">{entry.name}</span>
+                  <span className="shrink-0 text-[10px] text-[var(--cs-muted)]">
+                    {formatByteSize(entry.sizeBytes)}
+                  </span>
+                  {!error ? (
+                    <span className="shrink-0 rounded border border-[var(--cs-border)] px-1.5 py-0.2 text-[10px] uppercase text-[var(--cs-logo-emerald)]">
+                      {languageId}
+                    </span>
+                  ) : null}
+                </div>
+                {error ? (
+                  <p className="mt-1 text-[11px] font-medium text-[var(--cs-coral-text)]">
+                    {error}
+                  </p>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                disabled={isUploading}
+                onClick={() => {
+                  setStagedEntries((prev) => prev.filter((item) => item.id !== entry.id));
+                  setFormError(null);
+                }}
+                aria-label={`Remove ${entry.name}`}
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--cs-muted)] hover:text-[var(--cs-navy)] disabled:opacity-40"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {isUploading && progress ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2 rounded-lg border border-[var(--cs-border)] bg-[var(--cs-surface)] px-3 py-2 text-xs text-[var(--cs-navy)]"
+        >
+          <Spinner size="sm" label="Uploading files" />
+          <span>
+            Uploading {Math.min(progress.completed + 1, progress.total)} of {progress.total}
+            {progress.currentFileName ? ` (${progress.currentFileName})` : ''}...
+          </span>
+        </div>
+      ) : null}
+
+      {formError ? (
+        <p role="alert" className="text-xs font-medium text-[var(--cs-coral-text)]">
+          {formError}
+        </p>
+      ) : null}
+
+      <div className="flex items-center justify-between gap-2 pt-2">
+        <span className="text-[11px] text-[var(--cs-muted)]">
+          {isRemoteMode ? 'Persists to backend project' : 'Saves in local browser workspace'}
+        </span>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" size="sm" disabled={isUploading} onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            disabled={validPayloads.length === 0 || isUploading}
+            loading={isUploading}
+            loadingText="Uploading..."
+          >
+            {validPayloads.length > 0 ? `Upload (${validPayloads.length})` : 'Upload Files'}
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+interface UploadFilesModalProps {
+  open: boolean;
+  folders: ReadonlyArray<WorkspaceFolder>;
+  files: ReadonlyArray<WorkspaceFile>;
+  defaultFolderId: string | null;
+  defaultLanguageId: LanguageId;
+  isRemoteMode?: boolean;
+  onClose: () => void;
+  onUpload: (
+    items: ReadonlyArray<UploadFilePayload>,
+    targetFolderId: string | null,
+    onProgress?: (progress: UploadBatchProgress) => void
+  ) => Promise<UploadFilesBatchResult>;
+}
+
+export function UploadFilesModal({
+  open,
+  folders,
+  files,
+  defaultFolderId,
+  defaultLanguageId,
+  isRemoteMode = false,
+  onClose,
+  onUpload,
+}: UploadFilesModalProps) {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  return (
+    <Modal
+      open={open}
+      onClose={isSubmitting ? () => undefined : onClose}
+      title="Upload Files"
+      description="Upload one or more source files into your selected project folder."
+      size="md"
+    >
+      {open ? (
+        <UploadFilesForm
+          key={defaultFolderId ?? ROOT_PARENT_VALUE}
+          folders={folders}
+          files={files}
+          defaultFolderId={defaultFolderId}
+          defaultLanguageId={defaultLanguageId}
+          isRemoteMode={isRemoteMode}
+          onClose={onClose}
+          onSubmittingChange={setIsSubmitting}
+          onUpload={onUpload}
+        />
+      ) : null}
     </Modal>
   );
 }
@@ -466,12 +1254,15 @@ export function PlaceholderDestinationModal({
   title: string | null;
   onClose: () => void;
 }) {
+  const endpointHint =
+    title === 'Activity' ? 'GET /activity' : title === 'Achievements' ? 'GET /achievements' : 'backend telemetry API';
+
   return (
     <Modal
       open={title !== null}
       onClose={onClose}
       title={title ?? ''}
-      description="Module status"
+      description="Backend API Dependency"
       size="sm"
       footer={
         <Button variant="primary" size="sm" onClick={onClose}>
@@ -479,10 +1270,98 @@ export function PlaceholderDestinationModal({
         </Button>
       }
     >
-      <p className="text-sm text-[var(--cs-muted)]">
-        The <strong className="text-[var(--cs-navy)]">{title}</strong> view is a placeholder in Phase
-        2 and will be implemented in an upcoming phase once backend project storage is connected.
+      <p className="text-sm leading-relaxed text-[var(--cs-muted)]">
+        The <strong className="text-[var(--cs-navy)]">{title}</strong> panel requires a persistent
+        backend endpoint (<code className="font-mono text-xs">{endpointHint}</code>) that is not
+        yet implemented on the FastAPI server.
       </p>
+    </Modal>
+  );
+}
+
+export function ProjectsSwitcherModal({
+  open,
+  projects,
+  activeProjectId,
+  isLoading,
+  error,
+  onSelectProject,
+  onOpenDashboard,
+  onClose,
+}: {
+  open: boolean;
+  projects: ReadonlyArray<DashboardProject>;
+  activeProjectId?: string;
+  isLoading: boolean;
+  error: string | null;
+  onSelectProject: (project: DashboardProject) => void;
+  onOpenDashboard: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="My Projects"
+      description="Switch between your CodeSpacce projects or open the Dashboard."
+      size="md"
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
+          <Button variant="secondary" size="sm" onClick={onOpenDashboard}>
+            Open Dashboard
+          </Button>
+          <Button variant="primary" size="sm" onClick={onClose}>
+            Close
+          </Button>
+        </div>
+      }
+    >
+      {isLoading ? (
+        <div className="flex items-center justify-center py-8">
+          <Spinner size="md" label="Loading projects" />
+        </div>
+      ) : error ? (
+        <p className="rounded-lg border border-[var(--cs-coral)]/40 bg-[var(--cs-coral)]/12 px-3 py-2 text-xs text-[var(--cs-coral-text)]">
+          {error}
+        </p>
+      ) : projects.length === 0 ? (
+        <p className="py-4 text-center text-xs text-[var(--cs-muted)]">
+          No projects found yet. Open the Dashboard to create your first project.
+        </p>
+      ) : (
+        <ul className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+          {projects.map((project) => {
+            const isCurrent = project.id === activeProjectId;
+            return (
+              <li key={project.id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectProject(project);
+                    onClose();
+                  }}
+                  className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors ${
+                    isCurrent
+                      ? 'border-[var(--cs-emerald)] bg-[var(--cs-emerald)]/10 text-[var(--cs-navy)]'
+                      : 'border-[var(--cs-border)] bg-[var(--cs-surface)] text-[var(--cs-navy)] hover:border-[var(--cs-border-hover)]'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold">{project.name}</p>
+                    <p className="mt-0.5 truncate text-[11px] text-[var(--cs-muted)]">
+                      {getLanguageById(project.languageId).name} • {project.fileCount}{' '}
+                      {project.fileCount === 1 ? 'file' : 'files'}
+                    </p>
+                  </div>
+                  <span className="shrink-0 text-[11px] font-medium text-[var(--cs-logo-emerald)]">
+                    {isCurrent ? 'Active' : 'Open →'}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </Modal>
   );
 }

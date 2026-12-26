@@ -16,12 +16,36 @@ export const API_ENDPOINTS = {
   },
   compiler: {
     execute: '/execute',
+    debug: '/debug',
     languages: '/languages',
     health: '/health',
   },
-  workspace: {
-    project: '/workspace/project',
-    files: '/workspace/files',
-    fileById: (fileId: string) => `/workspace/files/${encodeURIComponent(fileId)}`,
+  projects: {
+    list: '/projects',
+    // Expected shared-projects listing endpoint (currently unavailable/unmounted on backend :8000)
+    shared: '/projects/shared',
+    create: '/projects',
+    byId: (projectId: string | number) => `/projects/${encodeURIComponent(String(projectId))}`,
+    files: (projectId: string | number) => `/projects/${encodeURIComponent(String(projectId))}/files`,
+    fileById: (projectId: string | number, fileId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}`,
+    moveFile: (projectId: string | number, fileId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}/move`,
+    folders: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders`,
+    folderById: (projectId: string | number, folderId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders/${encodeURIComponent(String(folderId))}`,
+    exportZip: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/export`,
+    exportFolderZip: (projectId: string | number, folderId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders/${encodeURIComponent(String(folderId))}/export`,
+    members: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/members`,
+    memberById: (projectId: string | number, userId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/members/${encodeURIComponent(String(userId))}`,
+    shareLinks: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/share-links`,
+    shareLinkById: (projectId: string | number, linkId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/share-links/${encodeURIComponent(String(linkId))}`,
   },
 } as const;

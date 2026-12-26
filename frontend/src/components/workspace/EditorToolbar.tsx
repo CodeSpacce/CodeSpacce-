@@ -1,5 +1,6 @@
 import {
   Braces,
+  Bug,
   Columns2,
   Map as MapIcon,
   Maximize2,
@@ -10,11 +11,13 @@ import {
   Redo2,
   Search,
   Settings,
+  Square,
   Undo2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import type { WorkspaceFile } from '../../types/workspace';
+import { isDebugSupportedLanguage } from '../../utils/debugger';
 import { getLanguageById } from '../../utils/languages';
 import {
   DEFAULT_EDITOR_FONT_SIZE,
@@ -26,13 +29,21 @@ interface EditorToolbarProps {
   activeFile: WorkspaceFile | null;
   fontSize: number;
   isRunning: boolean;
+  isStopping?: boolean;
+  isDebugging?: boolean;
   isEditorExpanded: boolean;
   isExplorerCollapsed: boolean;
   isCompilerCollapsed: boolean;
   isMinimapEnabled: boolean;
   isSplitView: boolean;
+  canEditFiles?: boolean;
+  canFormatCode?: boolean;
+  canChangeCompilerVersion?: boolean;
+  readOnlyReason?: string;
   onChangeCompilerVersion: (version: string) => void;
   onRun: () => void;
+  onStop?: () => void;
+  onDebug?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onFind: () => void;
@@ -52,13 +63,21 @@ export default function EditorToolbar({
   activeFile,
   fontSize,
   isRunning,
+  isStopping = false,
+  isDebugging = false,
   isEditorExpanded,
   isExplorerCollapsed,
   isCompilerCollapsed,
   isMinimapEnabled,
   isSplitView,
+  canEditFiles = true,
+  canFormatCode = true,
+  canChangeCompilerVersion = true,
+  readOnlyReason,
   onChangeCompilerVersion,
   onRun,
+  onStop,
+  onDebug,
   onUndo,
   onRedo,
   onFind,
@@ -74,6 +93,7 @@ export default function EditorToolbar({
   onToggleCompiler,
 }: EditorToolbarProps) {
   const language = activeFile ? getLanguageById(activeFile.languageId) : null;
+  const canDebugLanguage = activeFile ? isDebugSupportedLanguage(activeFile.languageId) : false;
   const canZoomOut = fontSize > MIN_EDITOR_FONT_SIZE;
   const canZoomIn = fontSize < MAX_EDITOR_FONT_SIZE;
   const isDefaultZoom = fontSize === DEFAULT_EDITOR_FONT_SIZE;
@@ -86,8 +106,14 @@ export default function EditorToolbar({
           <select
             aria-label="Editor compiler version"
             value={activeFile.compilerVersion}
+            disabled={!canChangeCompilerVersion}
+            title={
+              canChangeCompilerVersion
+                ? 'Select compiler version'
+                : readOnlyReason ?? 'Read-only mode: compiler setting changes disabled'
+            }
             onChange={(e) => onChangeCompilerVersion(e.target.value)}
-            className="h-7 max-w-[180px] shrink-0 rounded border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-2 text-xs font-medium text-[var(--ide-text)] focus:border-[var(--ide-accent-bright)] focus:outline-none"
+            className="h-7 max-w-[180px] shrink-0 rounded border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-2 text-xs font-medium text-[var(--ide-text)] focus:border-[var(--ide-accent-bright)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
           >
             {language.compilers.map((compiler) => (
               <option key={compiler} value={compiler}>
@@ -103,7 +129,7 @@ export default function EditorToolbar({
 
         <button
           type="button"
-          disabled={!activeFile || isRunning}
+          disabled={!activeFile || isRunning || isDebugging}
           onClick={onRun}
           title="Run code (Ctrl+Enter)"
           aria-label="Run code"
@@ -112,11 +138,43 @@ export default function EditorToolbar({
           <Play className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
 
+        {activeFile && canDebugLanguage && onDebug ? (
+          <button
+            type="button"
+            disabled={isRunning || isDebugging}
+            onClick={onDebug}
+            title="Debug Python breakpoints via POST /debug"
+            aria-label="Debug Python file"
+            data-testid="toolbar-debug-button"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-warn)] transition-colors hover:bg-[var(--ide-warn-soft)] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Bug className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+
+        {isRunning && onStop ? (
+          <button
+            type="button"
+            disabled={isStopping}
+            onClick={onStop}
+            title="Stop active execution request (client-side HTTP abort only)"
+            aria-label="Stop execution"
+            data-testid="toolbar-stop-button"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-danger)] transition-colors hover:bg-[var(--ide-danger-soft)] disabled:cursor-not-allowed disabled:opacity-45"
+          >
+            <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+          </button>
+        ) : null}
+
         <button
           type="button"
-          disabled={!activeFile}
+          disabled={!activeFile || !canEditFiles}
           onClick={onUndo}
-          title="Undo (Ctrl+Z)"
+          title={
+            canEditFiles
+              ? 'Undo (Ctrl+Z)'
+              : readOnlyReason ?? 'Read-only mode: Undo is disabled'
+          }
           aria-label="Undo"
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] disabled:cursor-not-allowed disabled:opacity-45"
         >
@@ -125,9 +183,13 @@ export default function EditorToolbar({
 
         <button
           type="button"
-          disabled={!activeFile}
+          disabled={!activeFile || !canEditFiles}
           onClick={onRedo}
-          title="Redo (Ctrl+Shift+Z)"
+          title={
+            canEditFiles
+              ? 'Redo (Ctrl+Shift+Z)'
+              : readOnlyReason ?? 'Read-only mode: Redo is disabled'
+          }
           aria-label="Redo"
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] disabled:cursor-not-allowed disabled:opacity-45"
         >
@@ -147,9 +209,13 @@ export default function EditorToolbar({
 
         <button
           type="button"
-          disabled={!activeFile}
+          disabled={!activeFile || !canFormatCode}
           onClick={onFormat}
-          title="Format Document (Shift+Alt+F)"
+          title={
+            canFormatCode
+              ? 'Format Document (Shift+Alt+F)'
+              : readOnlyReason ?? 'Read-only mode: Format is disabled'
+          }
           aria-label="Format document"
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] disabled:cursor-not-allowed disabled:opacity-45"
         >

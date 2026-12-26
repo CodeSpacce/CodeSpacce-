@@ -33,7 +33,7 @@ export function buildStaticCompletions(
   const cppKeywords = [
     ...cKeywords.map((entry) => ({ ...entry, detail: 'C++ keyword' })),
     ...[
-      'auto', 'bool', 'catch', 'class', 'constexpr', 'delete', 'explicit',
+      'bool', 'catch', 'class', 'constexpr', 'delete', 'explicit',
       'false', 'friend', 'inline', 'namespace', 'new', 'noexcept', 'nullptr',
       'operator', 'override', 'private', 'protected', 'public', 'template',
       'this', 'throw', 'true', 'try', 'typename', 'using', 'virtual',
@@ -162,6 +162,22 @@ export function buildStaticCompletions(
         detail: 'Header',
         documentation: 'C string manipulation utilities.',
         kind: CompletionItemKind.Module,
+      },
+      {
+        label: 'memset',
+        insertText: 'memset(${1:ptr}, ${2:0}, ${3:size});',
+        detail: '<string.h>',
+        documentation: 'Fill block of memory with a constant byte.',
+        kind: CompletionItemKind.Function,
+        isSnippet: true,
+      },
+      {
+        label: 'while-loop',
+        insertText: 'while (${1:condition}) {\n    ${2}\n}',
+        detail: 'Control flow',
+        documentation: 'Standard C while loop.',
+        kind: CompletionItemKind.Snippet,
+        isSnippet: true,
       },
     ],
     cpp: [
@@ -292,6 +308,31 @@ export function buildStaticCompletions(
         kind: CompletionItemKind.Method,
         memberOnly: true,
       },
+      {
+        label: 'emplace_back',
+        insertText: 'emplace_back(${1:args})',
+        detail: 'STL method',
+        documentation: 'Construct element in-place at the end of vector.',
+        kind: CompletionItemKind.Method,
+        isSnippet: true,
+        memberOnly: true,
+      },
+      {
+        label: 'map',
+        insertText: 'map<${1:string}, ${2:int}> ${3:mp};',
+        detail: '<map>',
+        documentation: 'Ordered associative key-value container.',
+        kind: CompletionItemKind.Class,
+        isSnippet: true,
+      },
+      {
+        label: 'pair',
+        insertText: 'pair<${1:int}, ${2:int}> ${3:p} = {${4:0}, ${5:0}};',
+        detail: '<utility>',
+        documentation: 'Pair of two values.',
+        kind: CompletionItemKind.Class,
+        isSnippet: true,
+      },
     ],
     python: [
       ...pythonKeywords,
@@ -401,6 +442,40 @@ export function buildStaticCompletions(
         kind: CompletionItemKind.Method,
         memberOnly: true,
       },
+      {
+        label: 'get',
+        insertText: 'get(${1:key}, ${2:None})',
+        detail: 'dict method',
+        documentation: 'Return value for key if present, else default.',
+        kind: CompletionItemKind.Method,
+        isSnippet: true,
+        memberOnly: true,
+      },
+      {
+        label: 'join',
+        insertText: 'join(${1:iterable})',
+        detail: 'str method',
+        documentation: 'Concatenate iterable strings with separator.',
+        kind: CompletionItemKind.Method,
+        isSnippet: true,
+        memberOnly: true,
+      },
+      {
+        label: 'zip',
+        insertText: 'zip(${1:iter_a}, ${2:iter_b})',
+        detail: 'built-in',
+        documentation: 'Iterate multiple iterables in parallel tuples.',
+        kind: CompletionItemKind.Function,
+        isSnippet: true,
+      },
+      {
+        label: 'try-except',
+        insertText: 'try:\n    ${1:pass}\nexcept ${2:Exception} as ${3:err}:\n    ${4:print(err)}',
+        detail: 'Error handling',
+        documentation: 'Python try/except block snippet.',
+        kind: CompletionItemKind.Snippet,
+        isSnippet: true,
+      },
     ],
     java: [
       ...javaKeywords,
@@ -478,6 +553,41 @@ export function buildStaticCompletions(
         isSnippet: true,
         memberOnly: true,
       },
+      {
+        label: 'charAt',
+        insertText: 'charAt(${1:0})',
+        detail: 'String method',
+        documentation: 'Return char value at index.',
+        kind: CompletionItemKind.Method,
+        isSnippet: true,
+        memberOnly: true,
+      },
+      {
+        label: 'substring',
+        insertText: 'substring(${1:begin}, ${2:end})',
+        detail: 'String method',
+        documentation: 'Extract substring between indices.',
+        kind: CompletionItemKind.Method,
+        isSnippet: true,
+        memberOnly: true,
+      },
+      {
+        label: 'getOrDefault',
+        insertText: 'getOrDefault(${1:key}, ${2:0})',
+        detail: 'Map method',
+        documentation: 'Return mapped value or default when key is absent.',
+        kind: CompletionItemKind.Method,
+        isSnippet: true,
+        memberOnly: true,
+      },
+      {
+        label: 'Arrays.sort',
+        insertText: 'Arrays.sort(${1:arr});',
+        detail: 'java.util.Arrays',
+        documentation: 'Sort array in ascending order.',
+        kind: CompletionItemKind.Function,
+        isSnippet: true,
+      },
     ],
   };
 }
@@ -511,8 +621,15 @@ export function extractDocumentSymbols(
   };
 
   if (languageId === 'python') {
-    for (const match of source.matchAll(/^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm)) {
+    for (const match of source.matchAll(/^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/gm)) {
       add(match[1], 'function');
+      const rawParams = match[2]?.split(',') ?? [];
+      for (const param of rawParams) {
+        const cleanParam = param.trim().split(/[:=]/)[0]?.replace(/^\*{1,2}/, '').trim();
+        if (cleanParam && cleanParam !== 'self' && cleanParam !== 'cls') {
+          add(cleanParam, 'variable');
+        }
+      }
     }
     for (const match of source.matchAll(/^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
       add(match[1], 'type');
@@ -520,7 +637,13 @@ export function extractDocumentSymbols(
     for (const match of source.matchAll(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=/gm)) {
       add(match[1], 'variable');
     }
+    for (const match of source.matchAll(/^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b/gm)) {
+      add(match[1], 'variable');
+    }
   } else {
+    for (const match of source.matchAll(/^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
+      add(match[1], 'variable');
+    }
     for (const match of source.matchAll(/\b(?:class|struct|enum|interface)\s+([A-Za-z_][A-Za-z0-9_]*)/g)) {
       add(match[1], 'type');
     }
