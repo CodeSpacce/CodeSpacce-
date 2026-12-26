@@ -1,0 +1,22 @@
+#!/usr/sbin/nft -f
+# Dedicated Execution-Worker VM Host Firewall Template (nftables)
+# Apply on the isolated Worker VM host to enforce strict blast-radius containment.
+
+table inet codespacce_worker {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+    # Allow HTTPS/TLS compiler API traffic strictly from Control-Plane VM IP (replace 10.200.0.1)
+    ip saddr 10.200.0.1 tcp dport 8443 accept
+  }
+
+  chain output {
+    type filter hook output priority 0; policy drop;
+    oif "lo" accept
+    ct state established,related accept
+    # Block cloud metadata endpoints (AWS/GCP/Azure IMDS) and Control-Plane DB ports
+    ip daddr 169.254.169.254 drop
+    ip daddr 10.200.0.1 tcp dport 5432 drop
+  }
+}

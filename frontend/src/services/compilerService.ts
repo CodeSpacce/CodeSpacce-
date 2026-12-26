@@ -1,7 +1,10 @@
 import {
   ApiClientError,
+  apiRequest,
   compilerRequest,
+  getApiBaseUrl,
   getCompilerBaseUrl,
+  isApiConfigured,
   isCompilerApiConfigured,
 } from '../api/client';
 import { API_ENDPOINTS } from '../api/endpoints';
@@ -20,15 +23,33 @@ import {
 
 export { formatMemoryValue, normalizeExecutionMemoryKb };
 
-export type CompilerApiLanguage = Extract<
-  LanguageId,
-  'c' | 'cpp' | 'python' | 'java' | 'javascript' | 'php' | 'ruby' | 'go'
->;
+export type ServerCompilerLanguage =
+  | 'c'
+  | 'cpp'
+  | 'python'
+  | 'java'
+  | 'javascript'
+  | 'php'
+  | 'ruby'
+  | 'go';
+
+export type CompilerApiLanguage = ServerCompilerLanguage;
 
 export interface CompilerExecutePayload {
-  language: CompilerApiLanguage;
-  source_code: string;
+  language: ServerCompilerLanguage;
+  source_code?: string;
+  entry_point?: string;
+  files?: Array<{ path: string; content: string }>;
   stdin: string;
+  project_id?: number;
+}
+
+export interface CompilerExecuteOptions {
+  signal?: AbortSignal;
+  accessToken?: string | null;
+  projectId?: number | null;
+  entryPoint?: string;
+  files?: Array<{ path: string; content: string }>;
 }
 
 export interface BackendExecutionResponse {
@@ -39,6 +60,8 @@ export interface BackendExecutionResponse {
   time?: number | null;
   memory?: number | null;
 }
+
+const COMPILER_PROXY_TIMEOUT_MS = 95_000;
 
 const COMPILER_API_LANGUAGES = new Set<LanguageId>([
   'c',
@@ -138,8 +161,6 @@ function parseDiagnosticProblems(
   const lines = text.split(/\r?\n/);
 
   for (const rawLine of lines) {
-    // Matches GCC/Clang/Java lines like: main.c:4:12: error: expected ';'
-    // or Main.java:3: error: ';' expected
     const cStyleMatch = rawLine.match(
       /^(?:.*[/\\])?([^:\s]+):(\d+):(?:(\d+):)?\s*(?:(warning|error|note):\s*)?(.+)$/i
     );
@@ -167,7 +188,6 @@ function parseDiagnosticProblems(
       continue;
     }
 
-    // Matches Python traceback lines like: File "main.py", line 2
     const pyMatch = rawLine.match(/File\s+"[^"]+",\s+line\s+(\d+)/i);
     if (pyMatch) {
       const line = Math.max(1, Number.parseInt(pyMatch[1], 10));
@@ -189,7 +209,6 @@ function parseDiagnosticProblems(
       continue;
     }
 
-    // Matches PHP errors like: Parse error: ... in /workspace/main.php on line 4
     const phpMatch = rawLine.match(/\bin\s+\S+\s+on\s+line\s+(\d+)\b/i);
     if (phpMatch) {
       const line = Math.max(1, Number.parseInt(phpMatch[1], 10));
@@ -413,8 +432,8 @@ function executeBrowserRuntime(file: WorkspaceFile, stdin: string): CompilerRunR
 }
 
 /**
- * Offline fallback mock execution adapter used ONLY when VITE_COMPILER_API_BASE_URL
- * is unconfigured.
+ * Offline fallback mock execution adapter used ONLY when neither the backend
+ * compiler proxy nor a standalone compiler URL is configured.
  */
 async function runMockCompilerAdapter(
   file: WorkspaceFile,
@@ -543,12 +562,8 @@ export function normalizeBackendResponse(
   };
 }
 
-export interface CompilerExecuteOptions {
-  signal?: AbortSignal;
-}
-
 export const CLIENT_CANCELLED_NOTICE =
-  'Execution request aborted in browser (client-side only). The compiler service (:8001) does not expose a server-side process or container termination endpoint; if execution had already started on the server, it cannot be halted remotely.';
+  'Execution cancelled in the browser (client-side only). The compiler service does not expose a server-side process or container termination endpoint; if execution had already started on the server, it cannot be halted remotely.';
 
 export function createCancelledCompilerResult(
   file: WorkspaceFile,
@@ -571,7 +586,8 @@ export function createCancelledCompilerResult(
 
 export function mapCompilerClientError(
   error: unknown,
-  file: WorkspaceFile
+  file: WorkspaceFile,
+  context: { viaProxy?: boolean } = {}
 ): CompilerRunResult {
   if (error instanceof ApiClientError) {
     let executionStatus: CompilerExecutionStatus = 'internal_error';
@@ -586,15 +602,21 @@ export function mapCompilerClientError(
       message = 'Compiler request timed out before execution finished.';
     } else if (error.code === 'NETWORK_ERROR') {
       executionStatus = 'service_unavailable';
-      const url = getCompilerBaseUrl() || 'configured compiler service';
-      message = `Compiler execution service (${url}) is unavailable. Ensure the compiler engine is running on port 8001.`;
+      const url = context.viaProxy
+        ? getApiBaseUrl() || 'backend compiler proxy'
+        : getCompilerBaseUrl() || 'configured compiler service';
+      message = context.viaProxy
+        ? `Backend compiler proxy (${url}) is unavailable. Ensure the backend (:8000) and compiler engine (:8001) are running.`
+        : `Compiler execution service (${url}) is unavailable. Ensure the compiler engine is running on port 8001.`;
     } else if (error.code === 'INVALID_RESPONSE') {
       executionStatus = 'invalid_response';
     } else if (error.code === 'VALIDATION_ERROR') {
       executionStatus = 'validation_error';
     } else if (error.code === 'NOT_FOUND') {
       executionStatus = 'internal_error';
-      message = `Compiler endpoint (${API_ENDPOINTS.compiler.execute}) returned 404 Not Found. Verify VITE_COMPILER_API_BASE_URL points to the Compiler Engine (:8001).`;
+      message = context.viaProxy
+        ? `Compiler proxy endpoint (${API_ENDPOINTS.compilerProxy.execute}) returned 404 Not Found. Verify backend compiler routes are mounted.`
+        : `Compiler endpoint (${API_ENDPOINTS.compiler.execute}) returned 404 Not Found. Verify VITE_COMPILER_API_BASE_URL points to the Compiler Engine (:8001).`;
     }
 
     return {
@@ -630,27 +652,79 @@ export function mapCompilerClientError(
   };
 }
 
+function buildExecutePayload(
+  file: WorkspaceFile,
+  stdin: string,
+  options: CompilerExecuteOptions,
+  includeProjectId: boolean
+): CompilerExecutePayload {
+  const payload: CompilerExecutePayload = {
+    language: file.languageId as ServerCompilerLanguage,
+    stdin,
+  };
+
+  if (options.files && options.files.length > 0 && options.entryPoint?.trim()) {
+    payload.entry_point = options.entryPoint.trim();
+    payload.files = options.files;
+  } else {
+    payload.source_code = file.content;
+  }
+
+  if (
+    includeProjectId &&
+    typeof options.projectId === 'number' &&
+    Number.isInteger(options.projectId) &&
+    options.projectId >= 1
+  ) {
+    payload.project_id = options.projectId;
+  }
+
+  return payload;
+}
+
 export const compilerService = {
   isCompilerEngineConfigured(): boolean {
-    return isCompilerApiConfigured();
+    return isCompilerApiConfigured() || isApiConfigured();
   },
 
   getCompilerEngineUrl(): string {
-    return getCompilerBaseUrl();
+    return getCompilerBaseUrl() || getApiBaseUrl();
   },
 
-  async checkHealth(): Promise<{ status: string; service?: string; docker_available?: boolean }> {
+  async checkHealth(
+    options: CompilerExecuteOptions = {}
+  ): Promise<{ status: string; service?: string; docker_available?: boolean }> {
+    if (isApiConfigured() && options.accessToken) {
+      return apiRequest<{ status: string; service?: string; docker_available?: boolean }>(
+        API_ENDPOINTS.compilerProxy.health,
+        {
+          method: 'GET',
+          signal: options.signal,
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${options.accessToken}` },
+        }
+      );
+    }
     return compilerRequest<{ status: string; service?: string; docker_available?: boolean }>(
       API_ENDPOINTS.compiler.health,
-      { method: 'GET' }
+      { method: 'GET', signal: options.signal }
     );
   },
 
-  async fetchSupportedLanguages(): Promise<string[]> {
-    const response = await compilerRequest<{ languages?: unknown }>(
-      API_ENDPOINTS.compiler.languages,
-      { method: 'GET' }
-    );
+  async fetchSupportedLanguages(options: CompilerExecuteOptions = {}): Promise<string[]> {
+    const useBackendProxy = Boolean(isApiConfigured() && options.accessToken);
+    const response = useBackendProxy
+      ? await apiRequest<{ languages?: unknown }>(API_ENDPOINTS.compilerProxy.languages, {
+          method: 'GET',
+          signal: options.signal,
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${options.accessToken}` },
+        })
+      : await compilerRequest<{ languages?: unknown }>(API_ENDPOINTS.compiler.languages, {
+          method: 'GET',
+          signal: options.signal,
+        });
+
     if (!Array.isArray(response?.languages)) {
       return [];
     }
@@ -660,13 +734,14 @@ export const compilerService = {
   async execute(
     file: WorkspaceFile,
     stdin: string,
-    options?: CompilerExecuteOptions
+    options: CompilerExecuteOptions = {}
   ): Promise<CompilerRunResult> {
-    if (options?.signal?.aborted) {
+    if (options.signal?.aborted) {
       return createCancelledCompilerResult(file, CLIENT_CANCELLED_NOTICE);
     }
 
-    if (!file.content.trim()) {
+    const hasMultiFile = Boolean(options.files && options.files.length > 0 && options.entryPoint?.trim());
+    if (!hasMultiFile && !file.content.trim()) {
       return {
         isMock: false,
         executionSource: 'error',
@@ -694,42 +769,116 @@ export const compilerService = {
       };
     }
 
-    // Preserve Browser JS and HTML/CSS live browser execution regardless of backend config
-    if (options?.signal?.aborted) {
+    if (options.signal?.aborted) {
       return createCancelledCompilerResult(file, CLIENT_CANCELLED_NOTICE);
     }
-    const browserResult = executeBrowserRuntime(file, stdin);
+    const browserResult = hasMultiFile ? null : executeBrowserRuntime(file, stdin);
     if (browserResult) {
       return browserResult;
     }
 
-    // Compiled & server-executed languages: C, C++, Python, Java, PHP, Ruby, Go, and Node.js JavaScript
-    if (isRemoteCompiledFile(file) && isCompilerApiConfigured()) {
-      try {
-        const response = await compilerRequest<BackendExecutionResponse>(
-          API_ENDPOINTS.compiler.execute,
-          {
-            method: 'POST',
-            signal: options?.signal,
-            body: JSON.stringify({
-              language: file.languageId as CompilerApiLanguage,
-              source_code: file.content,
-              stdin,
-            } satisfies CompilerExecutePayload),
-          }
-        );
+    if (isRemoteCompiledFile(file)) {
+      const useBackendProxy = Boolean(isApiConfigured() && options.accessToken);
 
-        return normalizeBackendResponse(response, file);
-      } catch (error) {
-        return mapCompilerClientError(error, file);
+      if (useBackendProxy) {
+        const proxyPayload = buildExecutePayload(file, stdin, options, true);
+        try {
+          const response = await apiRequest<BackendExecutionResponse>(
+            API_ENDPOINTS.compilerProxy.execute,
+            {
+              method: 'POST',
+              timeoutMs: COMPILER_PROXY_TIMEOUT_MS,
+              signal: options.signal,
+              credentials: 'include',
+              headers: {
+                Authorization: `Bearer ${options.accessToken}`,
+              },
+              body: JSON.stringify(proxyPayload),
+            }
+          );
+          return normalizeBackendResponse(response, file);
+        } catch (error) {
+          // Security invariant: never bypass the authenticated backend proxy by falling back to :8001.
+          return mapCompilerClientError(error, file, { viaProxy: true });
+        }
+      }
+
+      if (isCompilerApiConfigured()) {
+        const directPayload = buildExecutePayload(file, stdin, options, false);
+        try {
+          const response = await compilerRequest<BackendExecutionResponse>(
+            API_ENDPOINTS.compiler.execute,
+            {
+              method: 'POST',
+              timeoutMs: COMPILER_PROXY_TIMEOUT_MS,
+              signal: options.signal,
+              body: JSON.stringify(directPayload),
+            }
+          );
+          return normalizeBackendResponse(response, file);
+        } catch (error) {
+          return mapCompilerClientError(error, file, { viaProxy: false });
+        }
       }
     }
 
-    if (options?.signal?.aborted) {
+    if (options.signal?.aborted) {
       return createCancelledCompilerResult(file, CLIENT_CANCELLED_NOTICE);
     }
 
-    // Offline fallback only when no compiler URL is configured
     return runMockCompilerAdapter(file, stdin);
+  },
+
+  async submitAsync(
+    file: WorkspaceFile,
+    stdin: string,
+    options: CompilerExecuteOptions = {}
+  ): Promise<{ job_id: string; status: string }> {
+    const useBackendProxy = Boolean(isApiConfigured() && options.accessToken);
+
+    if (useBackendProxy) {
+      const payload = buildExecutePayload(file, stdin, options, true);
+      return apiRequest<{ job_id: string; status: string }>(
+        API_ENDPOINTS.compilerProxy.executeAsync,
+        {
+          method: 'POST',
+          timeoutMs: COMPILER_PROXY_TIMEOUT_MS,
+          signal: options.signal,
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${options.accessToken}` },
+          body: JSON.stringify(payload),
+        }
+      );
+    }
+
+    const payload = buildExecutePayload(file, stdin, options, false);
+    return compilerRequest<{ job_id: string; status: string }>(
+      API_ENDPOINTS.compiler.executeAsync,
+      {
+        method: 'POST',
+        timeoutMs: COMPILER_PROXY_TIMEOUT_MS,
+        signal: options.signal,
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
+  async getJobStatus(
+    jobId: string,
+    options: CompilerExecuteOptions = {}
+  ): Promise<{ job_id: string; status: string; result?: BackendExecutionResponse | null }> {
+    if (isApiConfigured() && options.accessToken) {
+      return apiRequest(API_ENDPOINTS.compilerProxy.executionStatus(jobId), {
+        method: 'GET',
+        signal: options.signal,
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${options.accessToken}` },
+      });
+    }
+
+    return compilerRequest(API_ENDPOINTS.compiler.executionStatus(jobId), {
+      method: 'GET',
+      signal: options.signal,
+    });
   },
 };

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.database.config import Settings
 from app.integrations.backend_contracts import (
-    Developer4Settings,
     FileDTO,
     ProjectRole,
     RepositoryLinkDTO,
@@ -91,7 +91,7 @@ def _compute_local_changed_paths(
 def push_project_to_github(
     store: WorkspaceStoreProtocol,
     client: GitHubClient,
-    settings: Developer4Settings,
+    settings: Settings,
     *,
     project_id: int,
     user_id: int,
@@ -185,7 +185,7 @@ def push_project_to_github(
 def get_sync_status(
     store: WorkspaceStoreProtocol,
     client: GitHubClient,
-    settings: Developer4Settings,
+    settings: Settings,
     *,
     project_id: int,
     user_id: int,
@@ -215,7 +215,7 @@ def get_sync_status(
 def pull_from_github(
     store: WorkspaceStoreProtocol,
     client: GitHubClient,
-    settings: Developer4Settings,
+    settings: Settings,
     *,
     project_id: int,
     user_id: int,

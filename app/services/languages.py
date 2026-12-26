@@ -1,6 +1,7 @@
 """Centralized compiler language specifications and service availability policy."""
 
 from dataclasses import dataclass
+import json
 import logging
 import os
 import subprocess
@@ -10,6 +11,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TMPFS_SPEC = "/tmp:rw,nosuid,nodev,size=64m"
 _GO_TMPFS_SPEC = "/tmp:rw,nosuid,nodev,size=128m"
+_BUILD_DIR_PATH = "/workspace/__codespacce_build__"
 _GO_SANDBOX_ENV = (
     ("HOME", "/tmp"),
     ("TMPDIR", "/tmp"),
@@ -40,10 +42,18 @@ class LanguageSpec:
     memory_limit: str
     runtime_version: str
     runtime_verified: bool
+    docker_digest: str = ""
     tmpfs_spec: str = _DEFAULT_TMPFS_SPEC
     env_vars: tuple[tuple[str, str], ...] = ()
     allowed_entry_extensions: tuple[str, ...] = ()
     supports_multi_file: bool = True
+
+    @property
+    def pinned_image_ref(self) -> str:
+        """Return the immutable digest-pinned image reference when available."""
+        if self.docker_digest:
+            return f"{self.docker_image}@{self.docker_digest}"
+        return self.docker_image
 
 
 LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
@@ -53,6 +63,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         extension=".py",
         source_filename="main.py",
         docker_image="python:3.13-slim",
+        docker_digest="sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
         runtime_type="interpreted",
         compile_command=None,
         execute_command=("python", "main.py"),
@@ -68,9 +79,10 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         extension=".c",
         source_filename="main.c",
         docker_image="gcc:14",
+        docker_digest="sha256:6c530332472c90f01c645c37b849518d5d26e450ff7812d49ace44fade708727",
         runtime_type="compiled",
-        compile_command=("gcc", "main.c", "-O2", "-o", "main"),
-        execute_command=("sh", "-c", "./main"),
+        compile_command=("gcc", "/workspace/main.c", "-O2", "-o", f"{_BUILD_DIR_PATH}/main"),
+        execute_command=("sh", "-c", f"{_BUILD_DIR_PATH}/main"),
         timeout_seconds=5,
         memory_limit="256m",
         runtime_version="GCC 14.4.0",
@@ -83,9 +95,10 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         extension=".cpp",
         source_filename="main.cpp",
         docker_image="gcc:14",
+        docker_digest="sha256:6c530332472c90f01c645c37b849518d5d26e450ff7812d49ace44fade708727",
         runtime_type="compiled",
-        compile_command=("g++", "main.cpp", "-O2", "-o", "main"),
-        execute_command=("sh", "-c", "./main"),
+        compile_command=("g++", "/workspace/main.cpp", "-O2", "-o", f"{_BUILD_DIR_PATH}/main"),
+        execute_command=("sh", "-c", f"{_BUILD_DIR_PATH}/main"),
         timeout_seconds=5,
         memory_limit="256m",
         runtime_version="G++ 14.4.0",
@@ -98,9 +111,10 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         extension=".java",
         source_filename="Main.java",
         docker_image="eclipse-temurin:21-jdk",
+        docker_digest="sha256:e96f80a2a47215f3bab2927bbdae032cbd0bee7a402a5efd0a6b55e8dc55771a",
         runtime_type="compiled",
-        compile_command=("javac", "Main.java"),
-        execute_command=("java", "Main"),
+        compile_command=("javac", "-d", _BUILD_DIR_PATH, "/workspace/Main.java"),
+        execute_command=("java", "-cp", _BUILD_DIR_PATH, "Main"),
         timeout_seconds=8,
         memory_limit="512m",
         runtime_version="OpenJDK 21.0.13.1 LTS",
@@ -113,6 +127,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         extension=".js",
         source_filename="main.js",
         docker_image="node:24-bookworm-slim",
+        docker_digest="sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202",
         runtime_type="interpreted",
         compile_command=None,
         execute_command=("node", "/workspace/main.js"),
@@ -128,6 +143,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         extension=".php",
         source_filename="main.php",
         docker_image="php:8.4-cli",
+        docker_digest="sha256:cc6198488c02913c0d13f530f3033180d5754c4da03f232d79432483f418add3",
         runtime_type="interpreted",
         compile_command=None,
         execute_command=("php", "/workspace/main.php"),
@@ -143,6 +159,7 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         extension=".rb",
         source_filename="main.rb",
         docker_image="ruby:3.4-slim",
+        docker_digest="sha256:b52345aadece7434239b7d331ac4e812e79ebbb1d27b9180b2c2685e880fdd8d",
         runtime_type="interpreted",
         compile_command=None,
         execute_command=("ruby", "/workspace/main.rb"),
@@ -158,9 +175,10 @@ LANGUAGE_REGISTRY: dict[str, LanguageSpec] = {
         extension=".go",
         source_filename="main.go",
         docker_image="golang:1.26-bookworm",
+        docker_digest="sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0",
         runtime_type="compiled",
-        compile_command=("go", "build", "-o", "/workspace/main", "/workspace/main.go"),
-        execute_command=("/workspace/main",),
+        compile_command=("go", "build", "-o", f"{_BUILD_DIR_PATH}/main", "/workspace/main.go"),
+        execute_command=(f"{_BUILD_DIR_PATH}/main",),
         timeout_seconds=50,
         memory_limit="512m",
         runtime_version="Go 1.26.12",
@@ -188,8 +206,14 @@ def supported_languages_detail() -> str:
     return f"Currently supported languages: {names}"
 
 
-def is_docker_image_local(image: str, timeout: float = 1.5) -> bool:
-    """Check read-only whether a runtime image exists locally without pulling."""
+def _strict_digest_check_enabled() -> bool:
+    return os.environ.get("COMPILER_VERIFY_IMAGE_DIGESTS", "false").strip().lower() in {
+        "1", "true", "yes"
+    }
+
+
+def is_docker_image_local(image: str, timeout: float = 5.0, *, expected_digest: str = "") -> bool:
+    """Check read-only whether a runtime image exists locally (and optionally verify digest)."""
     try:
         res = subprocess.run(
             ["docker", "image", "inspect", image],
@@ -197,7 +221,24 @@ def is_docker_image_local(image: str, timeout: float = 1.5) -> bool:
             capture_output=True,
             timeout=timeout,
         )
-        return res.returncode == 0
+        if res.returncode != 0:
+            return False
+        if expected_digest and _strict_digest_check_enabled():
+            raw = res.stdout.decode("utf-8", errors="replace").strip() if isinstance(res.stdout, bytes) else (res.stdout or "").strip()
+            if not raw:
+                return False
+            data = json.loads(raw)
+            if not isinstance(data, list) or not data:
+                return False
+            meta = data[0]
+            if meta.get("Os") != "linux" or meta.get("Architecture") != "amd64":
+                return False
+            repo_digests = meta.get("RepoDigests") or []
+            img_id = meta.get("Id") or ""
+            return img_id == expected_digest or any(
+                isinstance(d, str) and d.endswith(f"@{expected_digest}") for d in repo_digests
+            )
+        return True
     except Exception:
         return False
 
@@ -217,15 +258,22 @@ def get_operational_languages() -> list[str]:
             logger.warning("Ignoring unknown language IDs in COMPILER_OPERATIONAL_LANGUAGES: %s", unknown)
         allowed = {item for item in raw_items if item in LANGUAGE_REGISTRY}
 
-    image_cache: dict[str, bool] = {}
+    strict_digests = _strict_digest_check_enabled()
+    image_cache: dict[tuple[str, str], bool] = {}
     operational: list[str] = []
     for lang_id, spec in LANGUAGE_REGISTRY.items():
         if not spec.runtime_verified:
             continue
         if allowed is not None and lang_id not in allowed:
             continue
-        if spec.docker_image not in image_cache:
-            image_cache[spec.docker_image] = is_docker_image_local(spec.docker_image)
-        if image_cache[spec.docker_image]:
+        cache_key = (spec.docker_image, spec.docker_digest if strict_digests else "")
+        if cache_key not in image_cache:
+            if strict_digests and spec.docker_digest:
+                image_cache[cache_key] = is_docker_image_local(
+                    spec.docker_image, expected_digest=spec.docker_digest
+                )
+            else:
+                image_cache[cache_key] = is_docker_image_local(spec.docker_image)
+        if image_cache[cache_key]:
             operational.append(lang_id)
     return operational

@@ -1,4 +1,10 @@
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.database import Settings
+from app.integrations.backend_contracts import ProjectRole
+from app.models.project_member import ProjectMember
+from tests.conftest import issue_auth_headers
 
 
 def _setup_project_and_folders(
@@ -353,3 +359,182 @@ def test_file_validation_duplicates_and_cross_project_protection(
         headers=owner_headers,
     )
     assert too_long_res.status_code == 400
+
+
+def test_file_rbac_permissions_and_cross_project_isolation(
+    workspace_client: TestClient,
+    workspace_db: Session,
+    workspace_settings: Settings,
+    owner_headers: dict[str, str],
+) -> None:
+    viewer_user, viewer_headers = issue_auth_headers(
+        workspace_db,
+        workspace_settings,
+        name="File Viewer",
+        email="file-viewer@example.com",
+        google_id="google-file-viewer",
+    )
+    editor_user, editor_headers = issue_auth_headers(
+        workspace_db,
+        workspace_settings,
+        name="File Editor",
+        email="file-editor@example.com",
+        google_id="google-file-editor",
+    )
+    _stranger, stranger_headers = issue_auth_headers(
+        workspace_db,
+        workspace_settings,
+        name="File Stranger",
+        email="file-stranger@example.com",
+        google_id="google-file-stranger",
+    )
+
+    p1 = workspace_client.post(
+        "/projects",
+        json={"name": "File RBAC P1"},
+        headers=owner_headers,
+    ).json()
+    p1_id = p1["id"]
+    owner_id = p1["owner_id"]
+    p1_src = workspace_client.post(
+        f"/projects/{p1_id}/folders",
+        json={"name": "src"},
+        headers=owner_headers,
+    ).json()["id"]
+
+    p2_id, p2_src, _p2_tests = _setup_project_and_folders(workspace_client, owner_headers)
+    p2_file_id = workspace_client.post(
+        f"/projects/{p2_id}/files",
+        json={"name": "secret.py", "language": "python", "folder_id": p2_src},
+        headers=owner_headers,
+    ).json()["id"]
+
+    workspace_db.add_all(
+        [
+            ProjectMember(
+                project_id=p1_id,
+                user_id=viewer_user.id,
+                role=ProjectRole.VIEWER.value,
+                invited_by=owner_id,
+            ),
+            ProjectMember(
+                project_id=p1_id,
+                user_id=editor_user.id,
+                role=ProjectRole.EDITOR.value,
+                invited_by=owner_id,
+            ),
+        ]
+    )
+    workspace_db.flush()
+
+    # Owner creates initial file
+    owner_file_id = workspace_client.post(
+        f"/projects/{p1_id}/files",
+        json={"name": "app.py", "language": "python", "content": "v1"},
+        headers=owner_headers,
+    ).json()["id"]
+
+    # Viewer: list & read allowed; create, update, move, delete return 403
+    assert workspace_client.get(f"/projects/{p1_id}/files", headers=viewer_headers).status_code == 200
+    assert (
+        workspace_client.get(f"/projects/{p1_id}/files/{owner_file_id}", headers=viewer_headers).status_code
+        == 200
+    )
+    assert (
+        workspace_client.post(
+            f"/projects/{p1_id}/files",
+            json={"name": "blocked.py", "language": "python"},
+            headers=viewer_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        workspace_client.patch(
+            f"/projects/{p1_id}/files/{owner_file_id}",
+            json={"content": "blocked"},
+            headers=viewer_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        workspace_client.patch(
+            f"/projects/{p1_id}/files/{owner_file_id}/move",
+            json={"folder_id": p1_src},
+            headers=viewer_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        workspace_client.delete(
+            f"/projects/{p1_id}/files/{owner_file_id}",
+            headers=viewer_headers,
+        ).status_code
+        == 403
+    )
+
+    # Non-member gets 403, missing project gets 404
+    assert workspace_client.get(f"/projects/{p1_id}/files", headers=stranger_headers).status_code == 403
+    assert workspace_client.get("/projects/999999/files", headers=owner_headers).status_code == 404
+
+    # Editor: list, read, create, update, move, delete allowed
+    assert workspace_client.get(f"/projects/{p1_id}/files", headers=editor_headers).status_code == 200
+    assert (
+        workspace_client.get(f"/projects/{p1_id}/files/{owner_file_id}", headers=editor_headers).status_code
+        == 200
+    )
+    ed_file = workspace_client.post(
+        f"/projects/{p1_id}/files",
+        json={"name": "helper.py", "language": "python", "content": "x = 1"},
+        headers=editor_headers,
+    )
+    assert ed_file.status_code == 201
+    ed_file_id = ed_file.json()["id"]
+
+    ed_upd = workspace_client.patch(
+        f"/projects/{p1_id}/files/{ed_file_id}",
+        json={"content": "x = 2"},
+        headers=editor_headers,
+    )
+    assert ed_upd.status_code == 200
+    assert ed_upd.json()["content"] == "x = 2"
+
+    ed_move = workspace_client.patch(
+        f"/projects/{p1_id}/files/{ed_file_id}/move",
+        json={"folder_id": p1_src},
+        headers=editor_headers,
+    )
+    assert ed_move.status_code == 200
+    assert ed_move.json()["file_path"] == "src/helper.py"
+
+    # Cross-project file IDs and folder IDs remain rejected (404) for Editor
+    assert (
+        workspace_client.get(
+            f"/projects/{p1_id}/files/{p2_file_id}",
+            headers=editor_headers,
+        ).status_code
+        == 404
+    )
+    assert (
+        workspace_client.post(
+            f"/projects/{p1_id}/files",
+            json={"name": "cross.py", "language": "python", "folder_id": p2_src},
+            headers=editor_headers,
+        ).status_code
+        == 404
+    )
+    assert (
+        workspace_client.patch(
+            f"/projects/{p1_id}/files/{ed_file_id}/move",
+            json={"folder_id": p2_src},
+            headers=editor_headers,
+        ).status_code
+        == 404
+    )
+
+    assert (
+        workspace_client.delete(
+            f"/projects/{p1_id}/files/{ed_file_id}",
+            headers=editor_headers,
+        ).status_code
+        == 204
+    )

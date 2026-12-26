@@ -8,12 +8,11 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import AfterValidator
 
+from app.database.config import Settings, get_settings
 from app.integrations.backend_contracts import (
-    Developer4Settings,
     UserDTO,
     WorkspaceStoreProtocol,
     get_authenticated_user,
-    get_d4_settings,
     get_workspace_store,
 )
 from app.schemas.github import (
@@ -64,12 +63,12 @@ router = APIRouter(tags=["github"])
 
 
 def get_github_client(
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> GitHubClient:
     return GitHubClient(settings)
 
 
-def _oauth_cookie_samesite(settings: Developer4Settings) -> str:
+def _oauth_cookie_samesite(settings: Settings) -> str:
     # Top-level GET redirects from github.com require SameSite=Lax (or None with Secure=True).
     if settings.cookie_samesite == "none" and settings.cookie_secure:
         return "none"
@@ -80,7 +79,7 @@ def _set_github_state_cookie(
     response: Response,
     *,
     state_cookie_token: str,
-    settings: Developer4Settings,
+    settings: Settings,
 ) -> None:
     response.set_cookie(
         key=settings.github_oauth_state_cookie_name,
@@ -97,7 +96,7 @@ def _set_github_state_cookie(
 def _clear_github_state_cookie(
     response: Response,
     *,
-    settings: Developer4Settings,
+    settings: Settings,
 ) -> None:
     response.delete_cookie(
         key=settings.github_oauth_state_cookie_name,
@@ -114,7 +113,7 @@ def connect_github(
     response: Response,
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
     redirect_to: str | None = Query(default=None),
 ) -> GitHubConnectResponse:
     """Initiate GitHub OAuth linking for the currently authenticated user."""
@@ -137,7 +136,7 @@ def github_callback(
     request: Request,
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
     code: str | None = Query(default=None),
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
@@ -222,7 +221,7 @@ def list_github_repositories(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
     page: int = Query(default=1, ge=1, le=100),
     per_page: int = Query(default=30, ge=1, le=100),
     q: str | None = Query(default=None, max_length=100),
@@ -261,7 +260,7 @@ def list_github_branches(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
     page: int = Query(default=1, ge=1, le=100),
     per_page: int = Query(default=30, ge=1, le=100),
 ) -> list[GitHubBranchSummary]:
@@ -290,7 +289,7 @@ def create_github_branch(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> GitHubBranchCreateResponse:
     """Create a new branch in an authorized GitHub repository."""
     created = github_branch_service.create_repository_branch(
@@ -323,7 +322,7 @@ def delete_github_branch(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> GitHubBranchDeleteResponse:
     """Delete a non-default, non-protected branch in an authorized GitHub repository."""
     repo_full_name, deleted_branch = github_branch_service.delete_repository_branch(
@@ -380,7 +379,7 @@ def list_github_commits(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
     sha: Annotated[str, AfterValidator(validate_github_commit_ref)] | None = Query(
         default=None, min_length=1, max_length=255
     ),
@@ -427,7 +426,7 @@ def get_github_commit_details(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> GitHubCommitDetailResponse:
     """Retrieve individual commit details and bounded changed-file metadata."""
     detail = github_commit_service.get_repository_commit_details(
@@ -482,7 +481,7 @@ def import_github_repository(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> GitHubImportResponse:
     """Import a GitHub repository/branch into a new CodeSpacce project."""
     result = github_import_service.import_github_repository(
@@ -513,7 +512,7 @@ def github_sync_status(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> GitHubSyncStatusResponse:
     """Check synchronization status between project and linked GitHub branch."""
     result = github_sync_service.get_sync_status(
@@ -541,7 +540,7 @@ def push_to_github(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> GitHubPushResponse:
     """Commit and push project changes to the linked GitHub repository."""
     result = github_sync_service.push_project_to_github(
@@ -568,7 +567,7 @@ def pull_from_github(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     client: Annotated[GitHubClient, Depends(get_github_client)],
-    settings: Annotated[Developer4Settings, Depends(get_d4_settings)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> GitHubPullResponse:
     """Pull upstream GitHub changes into the linked project safely."""
     result = github_sync_service.pull_from_github(

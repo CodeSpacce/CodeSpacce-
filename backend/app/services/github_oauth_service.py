@@ -15,8 +15,8 @@ from urllib.parse import urlencode, urlparse
 import jwt
 from jwt import InvalidTokenError
 
+from app.database.config import Settings
 from app.integrations.backend_contracts import (
-    Developer4Settings,
     GitHubConnectionDTO,
     WorkspaceStoreProtocol,
 )
@@ -53,7 +53,7 @@ def _generate_pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def _validate_safe_redirect(redirect_to: str | None, settings: Developer4Settings) -> str:
+def _validate_safe_redirect(redirect_to: str | None, settings: Settings) -> str:
     default_url = f"{settings.frontend_url.rstrip('/')}/dashboard"
     if not redirect_to:
         return default_url
@@ -78,7 +78,7 @@ def initiate_github_connect(
     store: WorkspaceStoreProtocol,
     *,
     user_id: int,
-    settings: Developer4Settings,
+    settings: Settings,
     redirect_to: str | None = None,
 ) -> tuple[str, str]:
     """Generate GitHub OAuth URL, store server-side PKCE transaction, and sign state cookie."""
@@ -168,7 +168,7 @@ def _best_effort_consume_on_decline(
 def complete_github_callback(
     store: WorkspaceStoreProtocol,
     client: GitHubClient,
-    settings: Developer4Settings,
+    settings: Settings,
     *,
     code: str | None,
     state: str | None,
@@ -285,7 +285,7 @@ def get_decrypted_user_token(
     store: WorkspaceStoreProtocol,
     *,
     user_id: int,
-    settings: Developer4Settings,
+    settings: Settings,
 ) -> tuple[GitHubConnectionDTO, str]:
     """Retrieve and decrypt only the calling user's own GitHub token."""
     connection = store.get_github_connection(user_id)

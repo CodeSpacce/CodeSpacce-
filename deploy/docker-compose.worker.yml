@@ -1,0 +1,109 @@
+# Dedicated Isolated Execution-Worker VM Stack
+# Security Boundary:
+#   - ZERO PostgreSQL, ZERO JWT_SECRET_KEY, ZERO OAuth/SMTP secrets, ZERO public internet exposure.
+#   - Only worker-ingress (HTTPS/mTLS on 8443 locked to CONTROL_PLANE_CIDR) is reachable externally.
+#   - The FastAPI compiler container NEVER mounts /var/run/docker.sock directly; it runs as non-root
+#     `appuser` and calls an internal least-privilege docker-socket-proxy over `socket_net`.
+#   - Recommended daemon mode on this dedicated VM: Rootless Docker (with uidmap + slirp4netns) or Kata runtime.
+#
+# Usage:
+#   cp deploy/.env.worker.example deploy/.env.worker
+#   docker compose --env-file deploy/.env.worker -f deploy/docker-compose.worker.yml up -d
+
+services:
+  docker-policy-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.policy-proxy
+    restart: unless-stopped
+    privileged: false
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POLICY_PROXY_HOST: "0.0.0.0"
+      POLICY_PROXY_PORT: "2375"
+      DOCKER_UNIX_SOCKET: "/var/run/docker.sock"
+    volumes:
+      - ${WORKER_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      - ${COMPILER_WORKSPACE_TMP:-/tmp}:/tmp:ro
+    networks:
+      - socket_net
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+
+  compiler:
+    build:
+      context: ..
+      dockerfile: Dockerfile.compiler
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on:
+      - docker-policy-proxy
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DOCKER_HOST: tcp://docker-policy-proxy:2375
+      COMPILER_INTERNAL_TOKEN: ${COMPILER_INTERNAL_TOKEN:?COMPILER_INTERNAL_TOKEN must be set}
+      COMPILER_CORS_ORIGINS: ""
+      COMPILER_MAX_CONCURRENT: ${COMPILER_MAX_CONCURRENT:-4}
+      COMPILER_MAX_QUEUE_DEPTH: ${COMPILER_MAX_QUEUE_DEPTH:-32}
+      COMPILER_MAX_REQUEST_BODY_BYTES: "16777216"
+      COMPILER_VERIFY_IMAGE_DIGESTS: "true"
+      COMPILER_SANDBOX_UID: "65534"
+      COMPILER_SANDBOX_GID: "65534"
+    volumes:
+      # Shared host-local scratch for ephemeral sandbox bind-mounts ONLY on this worker VM
+      - ${COMPILER_WORKSPACE_TMP:-/tmp}:/tmp
+    networks:
+      - socket_net
+      - worker_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+  worker-ingress:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      compiler:
+        condition: service_healthy
+    ports:
+      - "${WORKER_LISTEN_IP:-0.0.0.0}:8443:8443"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - NET_BIND_SERVICE
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./nginx.worker.tls.conf:/etc/nginx/templates/default.conf.template:ro
+      - ${WORKER_TLS_CERTS_DIR:-./worker-certs}:/etc/nginx/worker-certs:ro
+    environment:
+      CONTROL_PLANE_CIDR: ${CONTROL_PLANE_CIDR:?CONTROL_PLANE_CIDR must restrict allowed callers}
+    networks:
+      - worker_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+
+networks:
+  socket_net:
+    internal: true
+  worker_internal:
+    internal: true

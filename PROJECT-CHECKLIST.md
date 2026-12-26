@@ -1,6 +1,6 @@
 # CodeSpacce — Master Project Checklist (Tracked Status)
 
-Generated from `/home/neel/Desktop/Developer 4/checklist.pdf` against branch `integration/all-developers` (`bc281f3` + pending `.github/` CI/CD & Dockerfiles).
+Generated from `checklist.pdf` against branch `integration/all-developers` (`f06af6b`).
 
 ## Legend & Tracking Rule (Section 9 Definition of Done)
 
@@ -15,11 +15,11 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 
 | Section | Owner | Status Snapshot |
 | :--- | :--- | :--- |
-| **2. Frontend & UI/UX** | Developer 1 | UI, Monaco IDE, themes, layouts, and `tsc && vite build` working; Sharing/GitHub/Folder/ZIP UI, Forgot Password, Profile, automated JS tests, and backend API alignment pending |
-| **3. Backend, Auth & Cloud** | Developer 2 | FastAPI, Google OAuth, JWT/refresh sessions, PostgreSQL + Alembic, Project/Folder/File CRUD, CORS & Postgres test suite complete; Dev 4 wiring, quotas, version history, and cloud object storage pending |
-| **4. Compiler & Execution** | Developer 3 | Self-hosted Docker execution engine (Python, C, C++, Java), security isolation, resource limits, and unit + Docker tests complete; JS/PHP/Go/Ruby, Judge0/Redis queue, and interactive debugging not implemented |
-| **5. GitHub, Files, Sharing** | Developer 4 | All core Dev 4 modules, security rules, ZIP exports, GitHub OAuth/discovery/import/push/pull, sharing/RBAC, optimistic concurrency, and 44 automated unit/security tests complete; SQLAlchemy/Alembic wiring and real-time collab pending |
-| **6–10. Shared, Product, Integration, Release** | All Developers | Branches merged into `integration/all-developers`; CI/CD workflows authored; runtime cross-service integration (`frontend` ↔ `backend` ↔ `compiler`) and production launch pending |
+| **2. Frontend & UI/UX** | Developer 1 | UI, Monaco IDE, themes, layouts, Google Sign-In, Forgot/Reset Password, Profile Setup, Dashboard views, and `tsc && vite build` working; Folder/ZIP/Sharing UI, automated JS tests, and backend project/file/proxy API alignment pending |
+| **3. Backend, Auth & Cloud** | Developer 2 | FastAPI, Google OAuth, email/password + OTP registration & login, SMTP password reset, JWT/refresh sessions, PostgreSQL + Alembic, Project/Folder/File CRUD, CORS & Postgres test suite complete; Dev 4 wiring, quotas, version history, and S3 object storage pending |
+| **4. Compiler & Execution** | Developer 3 | **Complete across applicable scope** — 8 languages (Python, C, C++, Java, JS, PHP, Ruby, Go; Rust/TS/Kotlin/C# evaluated), multi-file execution, async queue (`POST /execute/async`, `GET /executions/{id}`), batch (`POST /execute/batch`), Python scripted `bdb` debugging (`POST /debug`), Phase 8A security + container escape + split worker-VM topology + fail-closed `DockerPolicyBroker` (`deploy/docker_policy_proxy.py`, smuggling/traversal/TOCTOU/symlink/JSON hardened), split Control-Plane / Execution-Worker VM deployment (`deploy/`), cgroup peak memory & Prometheus/JSON metrics, backend `:8000` proxy + quotas, frontend 8-lang wiring, live Chromium E2E, and `337` compiler + `125` live Postgres backend tests complete; local rootless Docker NOT enabled (`uidmap`/`slirp4netns` absent), real TLS certs & remote Worker VM not provisioned locally, and Judge0/Redis/WebSocket DAP remain architectural alt/deferred |
+| **5. GitHub, Files, Sharing** | Developer 4 | All Dev 4 modules (OAuth PKCE/hardening, branch creation/deletion, commit history/details, ZIP exports, sharing/RBAC, optimistic concurrency) and `52` automated unit/security tests complete; SQLAlchemy/Alembic wiring & router registration pending |
+| **6–10. Shared, Product, Integration, Release** | All Developers | Branches merged into `integration/all-developers` (`f06af6b`); CI/CD workflows active; live Chromium E2E verified across `Frontend (:5173) -> Backend (:8000, PostgreSQL) -> Compiler (:8001) -> Docker -> UI`; `124` live Postgres backend tests passing; production TLS/Compose runbook (`deploy/`, `PRODUCTION-DEPLOYMENT.md`) authored; Dev 4 DB/GitHub/Sharing router wiring & frontend `/projects` CRUD sync pending |
 
 ---
 
@@ -49,10 +49,10 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 
 ### B. Authentication screens
 - [x] Login page (`frontend/src/pages/Login.tsx`).
-- [ ] Google sign-in interface *(UI uses email/password/OTP flow in `authService.ts`; backend implements Google OAuth `/auth/google/login` — alignment pending)*.
-- [x] Registration page (`frontend/src/pages/Register.tsx`).
-- [ ] Forgot password page *(not present in `frontend/src/pages/`)*.
-- [ ] Profile setup *(not present as a dedicated page)*.
+- [x] Google sign-in interface (`frontend/src/components/auth/GoogleSignInButton.tsx` wired to `GET /auth/google/login` & `POST /auth/refresh`; live consent requires OAuth `.env` credentials).
+- [x] Registration page (`frontend/src/pages/Register.tsx` + `VerifyOTP.tsx` + `PasswordStrengthMeter.tsx`).
+- [x] Forgot password page (`frontend/src/pages/ForgotPassword.tsx` & `ResetPassword.tsx` wired to `/auth/forgot-password` & `/auth/reset-password`; live email requires SMTP config).
+- [ ] Profile setup **`(In Progress / Integration Pending)`** *(`frontend/src/pages/ProfileSetup.tsx` exists under `ProtectedRoute`; updates local context only — backend `PATCH /auth/me` not implemented)*.
 - [x] Logout functionality (`frontend/src/services/authService.ts`).
 - [x] Authentication error states (`AuthField.tsx`, `AuthShell.tsx`, `validation.ts`).
 
@@ -63,9 +63,9 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 - [x] Open existing project (`Dashboard.tsx` -> `/workspace`).
 - [x] Search projects (`Dashboard.tsx` / `CommandPalette.tsx`).
 - [x] Project cards or list view (`Dashboard.tsx`).
-- [ ] Recent activity *(pending backend activity telemetry)*.
-- [ ] User profile menu *(pending connected user profile/auth alignment)*.
-- [ ] Notifications interface *(toast notifications exist in `components/ui/Toast.tsx`; dedicated inbox/notification center not implemented)*.
+- [ ] Recent activity **`(In Progress / Integration Pending)`** *(`RecentActivityPanel.tsx` displays local demo activity; backend telemetry API pending)*.
+- [x] User profile menu (`DashboardHeader.tsx` & `WorkspaceHeader.tsx` connected to `AuthContext` `/auth/me` & `/auth/logout`).
+- [ ] Notifications interface **`(In Progress / Integration Pending)`** *(bell popover in `DashboardHeader.tsx` & `Toast.tsx` exist with `localStorage` demo feed; backend notifications API pending)*.
 
 ### D. Code editor
 - [x] Integrate Monaco Editor (`frontend/src/components/workspace/MonacoCodeEditor.tsx`, `@monaco-editor/react`).
@@ -164,10 +164,10 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 
 ### B. Authentication
 - [x] Google OAuth integration (`backend/app/routes/auth.py`, `app/services/google_oauth.py`).
-- [ ] User registration *(handled automatically on first Google OAuth login; email/password registration not implemented)*.
-- [x] User login (`/auth/google/login`, `/auth/google/callback`).
+- [x] User registration (`POST /auth/register`, `POST /auth/verify-otp`, `POST /auth/resend-otp`, `EmailVerificationOtp` migration `9e4b2c18a7f1`).
+- [x] User login (`/auth/google/login`, `/auth/google/callback`, and email/password `POST /auth/login` with scrypt password verification).
 - [x] Session management (`AuthSession` model, family tracking, `alembic/versions/2d1ed3c9b8ee`).
-- [x] Secure token handling (`app/services/security.py`, HTTP-only refresh cookie, hashed refresh tokens).
+- [x] Secure token handling (`app/services/security.py`, HTTP-only refresh cookie, hashed refresh tokens, `PasswordResetToken` migration `7c3a9f10b4e2`).
 - [x] Token refresh (`POST /auth/refresh`).
 - [x] Logout (`POST /auth/logout`).
 - [ ] Account management *(profile edit/delete endpoints not implemented)*.
@@ -244,7 +244,7 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 - [x] Protect API secrets (constant-time comparisons/token hashing; `Secrets` never serialized).
 
 ### I. Backend testing
-- [ ] Run Dev 2 tests in live PostgreSQL locally/CI *(Integration Pending — `test_auth.py`, `test_database_foundation.py`, `test_projects.py`, `test_folders.py`, `test_files.py`, `test_concurrency.py` exist on branch; CI job added in `.github/workflows/ci.yml`, requires running `postgres:16` + `alembic upgrade head`)*.
+- [x] Run Dev 2 tests in live PostgreSQL locally (`alembic upgrade head` -> `9e4b2c18a7f1`, `125 passed` in `backend/tests/` against live `postgres:16-alpine`, including `test_auth.py`, `test_database_foundation.py`, `test_projects.py`, `test_folders.py`, `test_files.py`, `test_concurrency.py`, `test_compiler_proxy.py`, and `test_compiler_proxy_postgres.py`).
 - [ ] Autosave tests *(not implemented)*.
 - [ ] Cross-device synchronization tests *(not implemented)*.
 - [ ] Load tests *(not implemented)*.
@@ -269,44 +269,44 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 - [x] C support (`gcc:14`).
 - [x] C++ support (`gcc:14`).
 - [x] Java support (`eclipse-temurin:21-jdk`).
-- [ ] JavaScript support *(not implemented)*.
-- [ ] PHP support *(not implemented)*.
-- [ ] Go support *(not implemented)*.
-- [ ] Ruby support *(explicitly tested as returning 400 unsupported in `test_execution_validation.py`)*.
-- [ ] Evaluate additional languages.
-- [x] Maintain language/version registry (`GET /languages`, `README.md`).
-- [x] Test every supported language (`tests/test_execution_api.py`).
+- [x] JavaScript support (`node:24-bookworm-slim`).
+- [x] PHP support (`php:8.4-cli`).
+- [x] Go support (`golang:1.26-bookworm`).
+- [x] Ruby support (`ruby:3.4-slim`).
+- [x] Evaluate additional languages (evaluated Rust, TypeScript, Kotlin, and C# in `README.md` & `DECISIONS.md` ADR-0008; deferred from MVP due to large container footprints, dependency cache requirements, and cold AOT compile budgets).
+- [x] Maintain language/version registry (`app/services/languages.py` `LANGUAGE_REGISTRY`, `GET /languages`, `README.md`).
+- [x] Test every supported language (`tests/test_execution_api.py`, `tests/test_new_languages_docker.py`, `tests/test_multifile_docker.py`).
 
 ### D. Execution API
 - [x] Create compiler execution service (`app/main.py`, `app/routes/execution.py`, `app/services/executor.py`).
 - [x] Implement language listing endpoint (`GET /languages`).
 - [x] Implement code execution endpoint (`POST /execute`).
-- [ ] Implement execution status endpoint *(synchronous execution returns result directly; no async token polling endpoint)*.
-- [ ] Implement batch execution endpoint *(not implemented)*.
-- [x] Implement health endpoint (`GET /health` and `GET /`).
-- [x] Implement input validation (`ExecutionRequest` in `app/schemas/execution.py`).
-- [x] Implement source-code size limits (`max_length=1048576` on `source_code` and `stdin`).
-- [x] Implement stdin handling.
+- [x] Implement execution status endpoint (`GET /executions/{job_id}` & `/compiler/executions/{job_id}` returning `queued`/`running`/`completed`/`failed` + result).
+- [x] Implement batch execution endpoint (`POST /execute/batch` & `/compiler/execute/batch`, `1..10` items with `fail_fast`).
+- [x] Implement health endpoint (`GET /health`, `GET /health/workers`, `GET /`, `GET /compiler/health`).
+- [x] Implement input validation (`ExecutionRequest`, ASGI 16 MiB pre-parse cap, `SEC-06` strict UTF-8 `1 MiB` byte caps).
+- [x] Implement source-code size limits (`1,048,576` UTF-8 bytes single-file & per project file; `4,194,304` UTF-8 bytes multi-file total; `16 MiB` raw ASGI body cap).
+- [x] Implement stdin handling (`1,048,576` UTF-8 bytes bounded chunked streaming).
 - [x] Implement stdout handling (`262,144` char output cap).
 - [x] Implement stderr handling (`262,144` char output cap).
 - [x] Implement compilation output handling (`compile_output` field).
 - [x] Implement exit-code handling (separates Docker exit codes `125`/`126`/`127` from program/compiler failures).
-- [x] Implement execution metadata (`status`, `time`, `memory: null`).
-- [ ] Normalize Judge0 responses *(not applicable — direct schema implemented)*.
-- [ ] Implement asynchronous job processing *(synchronous bounded execution via `BoundedSemaphore(4)`)*.
+- [x] Implement execution metadata (`status`, `time`, and host cgroup v2 `memory` peak KiB telemetry).
+- [ ] Normalize Judge0 responses *(Alternative Architecture — canonical native `ExecutionResponse` schema used directly per ADR-0008)*.
+- [x] Implement asynchronous job processing (`POST /execute/async` + `ExecutionJobQueue` backed by bounded `ThreadPoolExecutor` & `BoundedSemaphore(4)`).
 
 ### E. Compilation and execution
 - [x] Execute Python programs.
 - [x] Compile and execute C programs.
 - [x] Compile and execute C++ programs.
 - [x] Compile and execute Java programs.
-- [ ] Execute JavaScript programs *(not implemented)*.
-- [ ] Support multiple source files *(single-file `main.*` / `Main.java` only)*.
+- [x] Execute JavaScript programs (`node:24-bookworm-slim` verified in unit + Docker tests).
+- [x] Support multiple source files (`app/services/project_workspace.py`, `app/schemas/execution.py`, `app/services/executor.py` — 8 languages verified with real Docker tests).
 - [x] Handle missing input (`stdin` defaults to `""`).
 - [x] Handle invalid source code (`422` validation errors).
 - [x] Handle compilation failures (`status: "compilation_error"`).
 - [x] Handle runtime failures (`status: "runtime_error"`).
-- [x] Handle execution timeouts (`5s` Python/C/C++, `8s` Java -> `time_limit_exceeded` + `docker kill`).
+- [x] Handle execution timeouts (`5s` Python/JS/PHP/Ruby/C/C++, `8s` Java, `50s` Go -> `time_limit_exceeded` + `docker kill`).
 - [x] Handle memory-limit violations (`256m` / `512m` with `--memory-swap` equal to `--memory`).
 - [x] Handle process-limit violations (`--pids-limit 64`).
 
@@ -314,32 +314,33 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 - [x] Isolate untrusted code (ephemeral Docker containers `--rm`).
 - [x] Configure CPU limits (`--cpus 1`).
 - [x] Configure memory limits (`256m`/`512m`).
-- [x] Configure execution time limits (`5s`/`8s` shared compile+run deadline).
+- [x] Configure execution time limits (`5s`/`8s`/`50s` shared compile+run deadline).
 - [x] Configure process limits (`--pids-limit 64`).
-- [x] Restrict filesystem access (`--read-only`, `--tmpfs /tmp:rw,nosuid,nodev,size=64m`, isolated bind `/workspace`).
-- [x] Prevent access to application secrets (separate container environment + isolated `/workspace`).
+- [x] Restrict filesystem access (`--read-only`, `/workspace` mounted read-only, size/file-capped `/workspace/__codespacce_build__` mounted RO at runtime, `--tmpfs /tmp:rw,nosuid,nodev,size=64m/128m`).
+- [x] Prevent access to application secrets (separate container environment, RO `/workspace`, `X-Compiler-Internal-Token` guard).
 - [x] Restrict outbound network access (`--network none`).
-- [x] Restrict container privileges (`--cap-drop ALL`, `--security-opt no-new-privileges`, `--user <uid>:<gid>`).
-- [x] Configure worker isolation (fresh container & temp dir per request).
-- [ ] Configure execution quotas / per-user limits *(global semaphore `4` implemented; per-user rate/quota requires backend proxy integration)*.
-- [x] Test malicious execution attempts (`tests/test_docker_integration.py` verifies network block, RO filesystem, CapEff=0, memory/tmpfs/pid limits).
-- [x] Review container escape risks / Document security architecture (`README.md`).
+- [x] Restrict container privileges (`--cap-drop ALL`, `--security-opt no-new-privileges`, `--user <uid>:<gid>` with `65534:65534` root fallback).
+- [x] Configure worker isolation (fresh container & temp dir per request, `com.codespacce.*` labels, `reconcile_orphans()` startup cleanup).
+- [x] Configure execution quotas / per-user limits (global semaphore `4` + queue depth `32`, build artifact `32 MiB`/`256`-file cap, plus per-user rate limit & concurrency slots in `backend/app/services/rate_limiter.py`).
+- [x] Test malicious execution attempts (`tests/test_docker_integration.py`, `tests/test_phase8a_security.py`, and `tests/test_container_escape_security.py`: socket/procfs/sysfs blocks, `CAP_DROP ALL`, `NoNewPrivs=1`, C `setuid`/`mount`/`chroot`/`unshare`/`ptrace`, IPv4/IPv6/UDP/raw socket blocks, cross-container isolation).
+- [x] Review container escape risks / Document security architecture (`README.md`, `DECISIONS.md` ADR-0009, `PRODUCTION-DEPLOYMENT.md` — documents rootless prerequisites & Worker VM limits, replaces URL-only proxy with fail-closed `DockerPolicyBroker` in `deploy/docker_policy_proxy.py` enforcing `POST /containers/create` JSON invariants, and validates backend HTTP(S)-only `COMPILER_SERVICE_URL`).
 
 ### G. Execution queue and scalability
-- [ ] Configure Redis job processing *(Alternative Architecture — uses `threading.BoundedSemaphore(4)` in-process)*.
-- [x] Configure concurrency limits (`BoundedSemaphore(4)`, `30s` wait).
-- [ ] Configure queue monitoring / worker health checks / load tests *(unit concurrency tests pass; distributed queue & load tests not implemented)*.
+- [ ] Configure Redis job processing *(Alternative Architecture — uses bounded in-process `ExecutionJobQueue` + `BoundedSemaphore(4)` documented in ADR-0008; Redis swap path abstracted behind queue interface)*.
+- [x] Configure concurrency limits (`BoundedSemaphore(4)`, `30s` wait, `MAX_QUEUE_DEPTH=32`, per-user backend concurrency cap).
+- [x] Configure queue monitoring / worker health checks / load tests (`GET /queue/status`, `GET /health/workers`, `tests/test_load_and_scale.py` burst load verified cleanly).
 
 ### H. Debugging infrastructure
-- [ ] Research/implement interactive debugging (GDB, Python/Java/JS breakpoints, step-over/into/out, variable inspection) *(explicitly deferred in checklist & out of MVP scope)*.
+- [x] Research debugging architecture & implement agreed MVP (`DECISIONS.md` ADR-0008 evaluates GDB/`gcc:14` & interactive DAP; implements sandboxed Python `bdb` scripted breakpoint/variable tracing at `POST /debug` & `/compiler/debug`; multi-language interactive WebSocket PTY debugging deferred post-MVP).
 
 ### I. Compiler monitoring
-- [ ] Execution logs / worker logs / failed job tracking / execution time & memory metrics / queue & worker monitoring *(only elapsed `time` returned per response; Prometheus/structured metrics & centralized logging not implemented)*.
+- [x] Execution logs, failed-job tracking, latency/memory metrics, queue & worker monitoring (`app/services/telemetry.py` structured JSON logs, `recent_failures`, `GET /metrics` JSON + Prometheus, cgroup v2 `memory` KiB, `GET /health/workers`).
 
 ### J. Compiler testing
-- [x] Unit & validation tests (`54 passed` verified via `-m "not docker"` on `integration/all-developers` before `ci-verify` container build; `tests/test_execution_route.py`, `test_execution_validation.py`, `test_executor_failures.py`).
-- [ ] JavaScript & multi-file execution tests *(not implemented)*.
-- [ ] Real Docker execution tests & load tests *(tests exist in `tests/test_execution_api.py` & `tests/test_docker_integration.py` and are configured in `.github/workflows/ci.yml`; not executed yet in this session)*.
+- [x] Unit & validation tests (`212 passed` via `-m "not docker"` across unit, Phase 8A security, queue, telemetry & validation suites).
+- [x] JavaScript & multi-file execution tests (`tests/test_languages_phase4.py`, `tests/test_new_languages_docker.py`, `tests/test_multifile_validation.py`, `tests/test_multifile_docker.py`).
+- [x] Real Docker execution, escape security, worker policy broker, cross-service E2E & load tests (`120` Docker tests + `217` unit/topology tests = `337 passed` in `tests/` including live `tests/test_policy_proxy_adversarial.py` smuggling/traversal/symlink/escape checks + `125 passed` live Postgres `backend/tests/`, live headless Chromium E2E, and 42-run performance/kill-recovery benchmark with `0` leaked containers/dirs).
+- [x] Load tests (`tests/test_load_and_scale.py`: 24-request unit concurrency burst & 12-container Docker burst with zero leaks).
 
 ---
 
@@ -356,8 +357,8 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 - [x] Implement file retrieval (`github_client.py`).
 - [x] Implement commit & push functionality (`POST /projects/{project_id}/github/push`, `github_sync_service.py`).
 - [x] Implement pull functionality (`POST /projects/{project_id}/github/pull`, `github_sync_service.py`).
-- [ ] Implement branch management *(creating/deleting branches via API not implemented; branch listing/selection implemented)*.
-- [ ] Implement commit history *(log browsing endpoint not implemented)*.
+- [x] Implement branch management (`POST` & `DELETE /github/repositories/{owner}/{repo}/branches` in `backend/app/routes/github.py` & `github_branch_service.py`; router wiring in `backend/app/main.py` pending).
+- [x] Implement commit history (`GET /github/repositories/{owner}/{repo}/commits` & `GET .../commits/{sha}` in `backend/app/routes/github.py` & `github_commit_service.py`; router wiring in `backend/app/main.py` pending).
 - [x] Handle merge/sync conflicts (`409` conflict detection in `github_sync_service.py` on diverged SHAs / dirty local state).
 - [x] Handle authorization errors (401/403/502 handling + token redaction verified in tests).
 - [x] Implement GitHub disconnect (`DELETE /github/connection`).
@@ -404,7 +405,7 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 - [x] File download, ZIP export, security traversal/size/null-byte tests (`tests/test_file_security.py`, `tests/test_exports.py`).
 - [x] Sharing permission, link expiry, revocation, escalation tests (`tests/test_sharing.py`, `tests/test_developer4_e2e_security.py`).
 - [x] Optimistic concurrency & token crypto tests (`tests/test_developer4_concurrency.py`, `tests/test_token_crypto.py`).
-- [ ] End-to-end tests against live PostgreSQL, live GitHub OAuth, and mounted routers *(Integration Pending — `tests/test_developer4_*.py` passed 44/44 against `InMemoryWorkspaceStore`; full DB integration tests pending wiring)*.
+- [ ] End-to-end tests against live PostgreSQL, live GitHub OAuth, and mounted routers *(Integration Pending — Dev 4 suites pass `52/52` against `InMemoryWorkspaceStore`; full DB integration tests pending wiring)*.
 
 ---
 
@@ -424,15 +425,15 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 - [ ] Cross-component duplication & API contract discrepancies resolved *(frontend `/workspace/*` vs backend `/projects/*`, `:8000` vs `:8001` compiler proxy still need alignment)*.
 
 ### C. Integration & CI/CD
-- [x] CI/CD pipeline authored (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `.github/dependabot.yml`, `Dockerfile`s verified locally via `docker build`).
-- [ ] Frontend ↔ Main backend API contract connected end-to-end.
-- [ ] Backend ↔ Compiler `:8000` -> `:8001` HTTP execution bridge implemented.
+- [x] CI/CD pipeline authored (`.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `.github/dependabot.yml`, `Dockerfile`s verified).
+- [ ] Frontend ↔ Main backend API contract connected end-to-end *(auth login/register/OTP/reset routes & `/compiler/*` aligned; `/projects` & `/files` still use localStorage/pending contract)*.
+- [x] Backend ↔ Compiler `:8000` -> `:8001` HTTP execution bridge implemented (`backend/app/routes/compiler.py`, `compiler_client.py`, `rate_limiter.py`; verified live across `:8000 -> :8001 -> Docker` in `tests/test_cross_service_e2e.py`).
 - [ ] GitHub / Exports / Sharing routers mounted in `backend/app/main.py` with PostgreSQL `SqlAlchemyWorkspaceRepository`.
-- [ ] End-to-end multi-service workflows tested live.
+- [x] End-to-end multi-service workflows tested live (real headless Chromium CDP drove `Frontend :5173 -> Backend :8000 (PostgreSQL) -> Compiler :8001 -> Docker -> UI` across login, 8 languages, stdin, runtime/compile errors, multi-file, async, batch, timeouts, memory limits, and `401` checks).
 
 ### D. Security, QA & Documentation
-- [x] Component-level security audits & architecture docs completed (`DEVELOPER4-SECURITY-AUDIT.md`, `SECURITY-CHECKLIST.md`, `DECISIONS.md`, `API-CONTRACTS.md`, `RELEASE-READINESS.md`).
-- [ ] Cross-service E2E tests, load tests, and live CI execution on GitHub Actions completed.
+- [x] Component-level security audits & architecture docs completed (`DEVELOPER4-SECURITY-AUDIT.md`, `SECURITY-CHECKLIST.md`, `DECISIONS.md`, `API-CONTRACTS.md`, `RELEASE-READINESS.md`, `PRODUCTION-DEPLOYMENT.md`).
+- [x] Cross-service E2E tests and load/performance benchmarks executed locally (`337` compiler tests, `125` backend Postgres tests, 42-run perf/saturation/kill-recovery benchmark, live Chromium E2E); GitHub Actions CI run on final commit and real Worker-VM TLS deployment pending.
 
 ---
 
@@ -441,8 +442,8 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 ### Phase 1 — Core MVP
 - [x] User dashboard (`frontend/src/pages/Dashboard.tsx` — client-side until wired).
 - [x] Monaco code editor (`MonacoCodeEditor.tsx`).
-- [x] Multiple programming languages (`python`, `c`, `cpp`, `java`).
-- [ ] Compile and run functionality end-to-end *(backend compiler proxy missing; direct frontend <-> compiler endpoints differ)*.
+- [x] Multiple programming languages (`python`, `c`, `cpp`, `java`, `javascript`, `php`, `ruby`, `go`).
+- [x] Compile and run functionality end-to-end (`frontend` `compilerService.ts` <-> `backend` `/compiler/execute` <-> `compiler` `/execute` <-> Docker verified across Python/C/multi-file & 8 languages).
 - [x] Standard input/output & compilation/runtime errors (implemented in both `CompilerPanel.tsx` and `app/`).
 - [x] Project, file CRUD, download, GitHub integration, sharing, execution security *(implemented per service; cross-service runtime wiring pending)*.
 - [ ] Automatic cloud saving, Ctrl+S cloud sync, and cross-device recovery end-to-end *(pending frontend/backend wiring)*.
@@ -457,8 +458,8 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 | Integration | Responsible Developers | Contract Defined? | Wired End-to-End? |
 | :--- | :--- | :--- | :--- |
 | Frontend ↔ Main backend | Developer 1 + Developer 2 | Documented in `API-CONTRACTS.md` (discrepancies noted) | [ ] Pending (`endpoints.ts` mismatch) |
-| Backend ↔ Compiler service | Developer 2 + Developer 3 | Port `:8000` -> `:8001` documented in `BACKEND-INTEGRATION-PREP.md` | [ ] Pending HTTP adapter in `backend/` |
-| Frontend ↔ Compiler API | Developer 1 + Developer 3 (via Dev 2) | `/compiler/execute` vs `/execute` | [ ] Pending proxy route |
+| Backend ↔ Compiler service | Developer 2 + Developer 3 | Port `:8000` -> `:8001` (`backend/app/routes/compiler.py`) | [x] Live HTTP bridge verified |
+| Frontend ↔ Compiler API | Developer 1 + Developer 3 (via Dev 2) | `/compiler/execute` & `/execute` aligned (`compilerService.ts`) | [x] Proxy + standalone wired |
 | Backend ↔ Cloud storage | Developer 2 | PostgreSQL `files.content` | [x] DB model & CRUD ready |
 | Backend ↔ GitHub | Developer 2 + Developer 4 | `ADR-0005`, `github.py` | [ ] Pending `SqlAlchemyWorkspaceRepository` + migration |
 | File management ↔ Storage | Developer 2 + Developer 4 | `WorkspaceStoreProtocol` | [ ] Pending wiring `file_security.py` into `file_service.py` |
@@ -492,7 +493,7 @@ Per Section 9 of the Master Development Checklist, a checkbox is marked `[x]` **
 
 | Developer | Ownership | Scope Status | Sign-off / Date |
 | :--- | :--- | :--- | :--- |
-| Developer 1 | Frontend and UI/UX | Merged into `frontend/`; build green; API wiring pending | *Pending* |
-| Developer 2 | Backend and Cloud | Merged into `backend/`; Postgres suite ready; Dev 4 wiring & compiler proxy pending | *Pending* |
-| Developer 3 | Compiler Infrastructure | Merged into `app/` & `tests/`; 54 unit tests pass; Docker CI job configured | *Pending* |
-| Developer 4 | GitHub and Integrations | Dev 4 modules & 44 tests pass; DB adapter, migrations & router mount pending | *Pending* |
+| Developer 1 | Frontend and UI/UX | Merged into `frontend/`; build green; auth routes updated; project/file/proxy API wiring pending | *Pending* |
+| Developer 2 | Backend and Cloud | Merged into `backend/`; auth/OTP/reset + Postgres suite ready; Dev 4 wiring & compiler proxy pending | *Pending* |
+| Developer 3 | Compiler Infrastructure | Complete across applicable scope (`app/`, `tests/`, `backend/` proxy, `frontend/` 8-lang UI, `deploy/` split Worker-VM + `docker_policy_proxy.py`, `PRODUCTION-DEPLOYMENT.md`, `DECISIONS.md` ADR-0009); `337` compiler tests + `125` live Postgres backend tests + live Chromium E2E + perf benchmarks verified | Verified 2026-12-24 |
+| Developer 4 | GitHub and Integrations | Dev 4 modules & `52` tests pass; DB adapter, migrations & router mount pending | *Pending* |

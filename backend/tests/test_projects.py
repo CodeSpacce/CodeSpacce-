@@ -1,4 +1,13 @@
 from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy.orm import Session
+
+from app.database import Settings
+from app.integrations.backend_contracts import ProjectRole
+from app.models.project_member import ProjectMember
+from app.services import project_service
+from app.services.exceptions import PermissionDeniedError, ResourceNotFoundError
+from tests.conftest import issue_auth_headers
 
 
 def test_projects_require_authentication(workspace_client: TestClient) -> None:
@@ -125,3 +134,159 @@ def test_project_validation_missing_id_and_cross_user_isolation(
         == 403
     )
     assert workspace_client.delete(f"/projects/{project_id}", headers=other_user_headers).status_code == 403
+
+
+def test_project_role_authorization_and_shared_project_listing(
+    workspace_client: TestClient,
+    workspace_db: Session,
+    workspace_settings: Settings,
+    owner_headers: dict[str, str],
+) -> None:
+    viewer_user, viewer_headers = issue_auth_headers(
+        workspace_db,
+        workspace_settings,
+        name="Viewer User",
+        email="proj-viewer@example.com",
+        google_id="google-proj-viewer",
+    )
+    editor_user, editor_headers = issue_auth_headers(
+        workspace_db,
+        workspace_settings,
+        name="Editor User",
+        email="proj-editor@example.com",
+        google_id="google-proj-editor",
+    )
+    stranger_user, stranger_headers = issue_auth_headers(
+        workspace_db,
+        workspace_settings,
+        name="Stranger User",
+        email="proj-stranger@example.com",
+        google_id="google-proj-stranger",
+    )
+
+    shared_proj = workspace_client.post(
+        "/projects",
+        json={"name": "Shared Project", "description": "Collab"},
+        headers=owner_headers,
+    ).json()
+    shared_id = shared_proj["id"]
+    owner_id = shared_proj["owner_id"]
+
+    unrelated_proj = workspace_client.post(
+        "/projects",
+        json={"name": "Private Owner Project"},
+        headers=owner_headers,
+    ).json()
+    unrelated_id = unrelated_proj["id"]
+
+    viewer_own_proj = workspace_client.post(
+        "/projects",
+        json={"name": "Viewer Own Project"},
+        headers=viewer_headers,
+    ).json()
+
+    workspace_db.add_all(
+        [
+            ProjectMember(
+                project_id=shared_id,
+                user_id=viewer_user.id,
+                role=ProjectRole.VIEWER.value,
+                invited_by=owner_id,
+            ),
+            ProjectMember(
+                project_id=shared_id,
+                user_id=editor_user.id,
+                role=ProjectRole.EDITOR.value,
+                invited_by=owner_id,
+            ),
+        ]
+    )
+    workspace_db.flush()
+
+    # Service-level role checks
+    assert (
+        project_service.get_project_for_role(
+            workspace_db,
+            project_id=shared_id,
+            user_id=owner_id,
+            min_role=ProjectRole.OWNER,
+            for_update=True,
+        ).id
+        == shared_id
+    )
+    assert (
+        project_service.get_project_for_role(
+            workspace_db,
+            project_id=shared_id,
+            user_id=editor_user.id,
+            min_role=ProjectRole.VIEWER,
+        ).id
+        == shared_id
+    )
+    assert (
+        project_service.get_project_for_role(
+            workspace_db,
+            project_id=shared_id,
+            user_id=editor_user.id,
+            min_role=ProjectRole.EDITOR,
+        ).id
+        == shared_id
+    )
+    assert (
+        project_service.get_project_for_role(
+            workspace_db,
+            project_id=shared_id,
+            user_id=viewer_user.id,
+            min_role=ProjectRole.VIEWER,
+        ).id
+        == shared_id
+    )
+    with pytest.raises(PermissionDeniedError):
+        project_service.get_project_for_role(
+            workspace_db,
+            project_id=shared_id,
+            user_id=viewer_user.id,
+            min_role=ProjectRole.EDITOR,
+        )
+    with pytest.raises(PermissionDeniedError):
+        project_service.get_project_for_role(
+            workspace_db,
+            project_id=shared_id,
+            user_id=stranger_user.id,
+            min_role=ProjectRole.VIEWER,
+        )
+    with pytest.raises(ResourceNotFoundError):
+        project_service.get_project_for_role(
+            workspace_db,
+            project_id=999_999,
+            user_id=owner_id,
+            min_role=ProjectRole.VIEWER,
+        )
+
+    # HTTP GET /projects includes shared projects without duplicates or unrelated projects
+    viewer_list_ids = [p["id"] for p in workspace_client.get("/projects", headers=viewer_headers).json()]
+    assert len(viewer_list_ids) == len(set(viewer_list_ids))
+    assert set(viewer_list_ids) == {shared_id, viewer_own_proj["id"]}
+    assert unrelated_id not in viewer_list_ids
+
+    editor_list_ids = [p["id"] for p in workspace_client.get("/projects", headers=editor_headers).json()]
+    assert editor_list_ids == [shared_id]
+
+    assert workspace_client.get("/projects", headers=stranger_headers).json() == []
+
+    # HTTP GET /projects/{id} allows viewer+ and denies stranger
+    assert workspace_client.get(f"/projects/{shared_id}", headers=viewer_headers).status_code == 200
+    assert workspace_client.get(f"/projects/{shared_id}", headers=editor_headers).status_code == 200
+    assert workspace_client.get(f"/projects/{shared_id}", headers=stranger_headers).status_code == 403
+
+    # PATCH and DELETE remain owner-only
+    for member_headers in (viewer_headers, editor_headers, stranger_headers):
+        assert (
+            workspace_client.patch(
+                f"/projects/{shared_id}",
+                json={"name": "Nope"},
+                headers=member_headers,
+            ).status_code
+            == 403
+        )
+        assert workspace_client.delete(f"/projects/{shared_id}", headers=member_headers).status_code == 403

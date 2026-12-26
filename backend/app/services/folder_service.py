@@ -2,6 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.integrations.backend_contracts import ProjectRole
 from app.models.file import File
 from app.models.folder import Folder
 from app.schemas.folder import FolderCreate, FolderUpdate
@@ -10,7 +11,7 @@ from app.services.exceptions import (
     ValidationFailedError,
     handle_pg_integrity_error,
 )
-from app.services.project_service import get_owned_project
+from app.services.project_service import get_project_for_role
 
 
 def get_project_folder(db: Session, *, project_id: int, folder_id: int) -> Folder:
@@ -113,8 +114,14 @@ def create_folder(
     owner_id: int,
     data: FolderCreate,
 ) -> Folder:
-    """Create a folder (optionally nested) inside an owned project."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id, for_update=True)
+    """Create a folder (optionally nested) inside an editor-accessible project."""
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.EDITOR,
+        for_update=True,
+    )
     if data.parent_folder_id is not None:
         get_project_folder(db, project_id=project_id, folder_id=data.parent_folder_id)
 
@@ -143,8 +150,13 @@ def list_project_folders(
     project_id: int,
     owner_id: int,
 ) -> list[Folder]:
-    """List all folders within an owned project."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id)
+    """List all folders within a viewer-accessible project."""
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.VIEWER,
+    )
     stmt = (
         select(Folder)
         .where(Folder.project_id == project_id)
@@ -160,8 +172,13 @@ def get_folder_details(
     folder_id: int,
     owner_id: int,
 ) -> Folder:
-    """Retrieve details for a folder belonging to an owned project."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id)
+    """Retrieve details for a folder belonging to a viewer-accessible project."""
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.VIEWER,
+    )
     return get_project_folder(db, project_id=project_id, folder_id=folder_id)
 
 
@@ -174,7 +191,13 @@ def update_folder(
     data: FolderUpdate,
 ) -> Folder:
     """Rename or reparent a folder while preventing cycles and keeping file paths synced."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id, for_update=True)
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.EDITOR,
+        for_update=True,
+    )
     folder = get_project_folder(db, project_id=project_id, folder_id=folder_id)
     changed = False
 
@@ -241,7 +264,13 @@ def delete_folder(
     owner_id: int,
 ) -> None:
     """Delete a folder and cascade to its nested subfolders and files."""
-    get_owned_project(db, project_id=project_id, user_id=owner_id, for_update=True)
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.EDITOR,
+        for_update=True,
+    )
     folder = get_project_folder(db, project_id=project_id, folder_id=folder_id)
     db.delete(folder)
     db.commit()

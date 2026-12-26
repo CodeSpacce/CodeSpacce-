@@ -745,8 +745,19 @@ function WorkspaceInner({
       `Running ${targetFile.name} (${targetFile.compilerVersion})...`
     );
 
+    const useProxy = Boolean(isApiConfigured() && accessToken);
+    const resolvedProjectIdStr = activeProject?.id ?? projectIdParam;
+    const numericProjectId =
+      resolvedProjectIdStr && /^\d+$/.test(resolvedProjectIdStr)
+        ? Number.parseInt(resolvedProjectIdStr, 10)
+        : undefined;
+
     try {
-      const result = await compilerService.execute(targetFile, stdin, { signal });
+      const result = await compilerService.execute(targetFile, stdin, {
+        signal,
+        accessToken,
+        projectId: numericProjectId,
+      });
       if (!executionCoordinatorRef.current.isCurrent(executionId)) {
         return;
       }
@@ -777,7 +788,7 @@ function WorkspaceInner({
       if (!executionCoordinatorRef.current.isCurrent(executionId)) {
         return;
       }
-      const fallback = mapCompilerClientError(error, targetFile);
+      const fallback = mapCompilerClientError(error, targetFile, { viaProxy: useProxy });
       syncCompilerProblems(targetFile.id, fallback.problems);
       setCompilerResultsByFile((prev) => setFileExecutionResult(prev, targetFile.id, fallback));
       setCompilerTab(fallback.executionStatus === 'cancelled' ? 'output' : 'errors');
@@ -794,6 +805,9 @@ function WorkspaceInner({
     }
   }, [
     activeFile,
+    activeProject?.id,
+    projectIdParam,
+    accessToken,
     isDebugging,
     stdin,
     appendConsoleLog,
@@ -892,11 +906,20 @@ function WorkspaceInner({
     );
 
     try {
+      const resolvedProjectIdStr = activeProject?.id ?? projectIdParam;
+      const numericProjectId =
+        resolvedProjectIdStr && /^\d+$/.test(resolvedProjectIdStr)
+          ? Number.parseInt(resolvedProjectIdStr, 10)
+          : undefined;
       const result = await debuggerService.runDebugSession(
         targetFile,
         normalized.breakpoints,
         stdin,
-        { signal }
+        {
+          signal,
+          accessToken,
+          projectId: numericProjectId,
+        }
       );
       if (!debugCoordinatorRef.current.isCurrent(debugId)) {
         return;
@@ -926,7 +949,7 @@ function WorkspaceInner({
         setIsDebugging(false);
       }
     }
-  }, [activeFile, appendConsoleLog, breakpointsByFile, isRunning, notify, stdin]);
+  }, [activeFile, activeProject?.id, projectIdParam, accessToken, appendConsoleLog, breakpointsByFile, isRunning, notify, stdin]);
 
   const handleSelectDebugStep = useCallback(
     (stepIndex: number) => {

@@ -8,6 +8,9 @@ from app.database.base import Base, TimestampMixin
 if TYPE_CHECKING:
     from app.models.file import File
     from app.models.folder import Folder
+    from app.models.project_member import ProjectMember
+    from app.models.repository_link import RepositoryLink
+    from app.models.share_link import ShareLink
     from app.models.user import User
 
 
@@ -33,6 +36,19 @@ class Project(TimestampMixin, Base):
     files: Mapped[list["File"]] = relationship(
         back_populates="project",
         cascade="all, delete-orphan",
+    )
+    members: Mapped[list["ProjectMember"]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+    )
+    share_links: Mapped[list["ShareLink"]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+    )
+    repository_link: Mapped["RepositoryLink | None"] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        uselist=False,
     )
 
     def __repr__(self) -> str:

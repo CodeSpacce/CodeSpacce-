@@ -1,7 +1,10 @@
 import {
   ApiClientError,
+  apiRequest,
   compilerRequest,
+  getApiBaseUrl,
   getCompilerBaseUrl,
+  isApiConfigured,
   isCompilerApiConfigured,
 } from '../api/client';
 import { API_ENDPOINTS } from '../api/endpoints';
@@ -18,6 +21,7 @@ import {
 } from '../utils/debugger';
 
 export interface DebugExecutePayload {
+  project_id?: number;
   language: 'python';
   source_code: string;
   breakpoints: number[];
@@ -45,7 +49,11 @@ export interface BackendDebugResponse {
 export interface DebugSessionOptions {
   signal?: AbortSignal;
   maxEvents?: number;
+  accessToken?: string | null;
+  projectId?: number | null;
 }
+
+const DEBUG_PROXY_TIMEOUT_MS = 95_000;
 
 function makeDebugErrorResult(
   file: Pick<WorkspaceFile, 'compilerVersion'>,
@@ -177,14 +185,17 @@ export function normalizeDebugResponse(
 
 export function mapDebugClientError(
   error: unknown,
-  file: Pick<WorkspaceFile, 'compilerVersion'>
+  file: Pick<WorkspaceFile, 'compilerVersion'>,
+  context: { viaProxy?: boolean } = {}
 ): DebugSessionResult {
   if (error instanceof ApiClientError) {
     if (error.code === 'NOT_FOUND') {
       return makeDebugErrorResult(
         file,
         'endpoint_unavailable',
-        `Debugger endpoint (${API_ENDPOINTS.compiler.debug}) returned 404 Not Found. The running compiler engine does not expose sandboxed Python debugging yet.`
+        context.viaProxy
+          ? `Debugger proxy endpoint (${API_ENDPOINTS.compilerProxy.debug}) returned 404 Not Found. Ensure backend compiler proxy routes are mounted.`
+          : `Debugger endpoint (${API_ENDPOINTS.compiler.debug}) returned 404 Not Found. The running compiler engine does not expose sandboxed Python debugging yet.`
       );
     }
     if (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN') {
@@ -209,11 +220,15 @@ export function mapDebugClientError(
       );
     }
     if (error.code === 'NETWORK_ERROR' || error.code === 'NOT_CONFIGURED') {
-      const url = getCompilerBaseUrl() || 'configured compiler service';
+      const url = context.viaProxy
+        ? getApiBaseUrl() || 'backend compiler proxy'
+        : getCompilerBaseUrl() || 'configured compiler service';
       return makeDebugErrorResult(
         file,
         'service_unavailable',
-        `Compiler debugger service (${url}) is unavailable. Ensure VITE_COMPILER_API_BASE_URL points to the Compiler Engine (:8001).`
+        context.viaProxy
+          ? `Backend debugger proxy (${url}) is unavailable. Ensure backend (:8000) and compiler engine (:8001) are running.`
+          : `Compiler debugger service (${url}) is unavailable. Ensure VITE_COMPILER_API_BASE_URL points to the Compiler Engine (:8001).`
       );
     }
     if (error.code === 'INVALID_RESPONSE') {
@@ -243,7 +258,7 @@ export const debuggerService = {
   },
 
   isDebuggerConfigured(): boolean {
-    return isCompilerApiConfigured();
+    return isCompilerApiConfigured() || isApiConfigured();
   },
 
   async runDebugSession(
@@ -261,6 +276,41 @@ export const debuggerService = {
 
     if (!validation.valid) {
       return makeDebugErrorResult(file, validation.reason, validation.message);
+    }
+
+    const accessToken = options?.accessToken ?? null;
+    const useBackendProxy = Boolean(isApiConfigured() && accessToken);
+
+    if (useBackendProxy && accessToken) {
+      const proxyPayload: DebugExecutePayload = {
+        language: 'python',
+        source_code: file.content,
+        breakpoints: validation.normalizedBreakpoints,
+        stdin,
+        max_events: validation.maxEvents,
+      };
+      if (
+        typeof options?.projectId === 'number' &&
+        Number.isInteger(options.projectId) &&
+        options.projectId >= 1
+      ) {
+        proxyPayload.project_id = options.projectId;
+      }
+
+      try {
+        const response = await apiRequest<BackendDebugResponse>(API_ENDPOINTS.compilerProxy.debug, {
+          method: 'POST',
+          timeoutMs: DEBUG_PROXY_TIMEOUT_MS,
+          signal: options?.signal,
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${accessToken}` },
+          body: JSON.stringify(proxyPayload),
+        });
+        return normalizeDebugResponse(response, file);
+      } catch (error) {
+        // Security invariant: do not bypass backend auth/RBAC by falling back directly to :8001/debug.
+        return mapDebugClientError(error, file, { viaProxy: true });
+      }
     }
 
     if (!isCompilerApiConfigured()) {
@@ -282,13 +332,13 @@ export const debuggerService = {
     try {
       const response = await compilerRequest<BackendDebugResponse>(API_ENDPOINTS.compiler.debug, {
         method: 'POST',
+        timeoutMs: DEBUG_PROXY_TIMEOUT_MS,
         signal: options?.signal,
         body: JSON.stringify(payload),
       });
-
       return normalizeDebugResponse(response, file);
     } catch (error) {
-      return mapDebugClientError(error, file);
+      return mapDebugClientError(error, file, { viaProxy: false });
     }
   },
 };

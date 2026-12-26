@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from app.database.config import Settings
 from app.integrations.backend_contracts import (
-    Developer4Settings,
     FileDTO,
     ProjectRole,
     WorkspaceStoreProtocol,
@@ -25,7 +25,7 @@ def update_file_with_concurrency(
     file_id: int,
     user_id: int,
     payload: OptimisticFileUpdateRequest,
-    settings: Developer4Settings,
+    settings: Settings,
 ) -> FileDTO:
     """Update a file atomically while verifying editor+ role and expected version."""
     require_project_role(

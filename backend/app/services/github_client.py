@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import httpx
 
-from app.integrations.backend_contracts import Developer4Settings
+from app.database.config import Settings
 from app.services.d4_exceptions import (
     ConfigurationError,
     PermissionDeniedError,
@@ -192,7 +192,7 @@ class GitHubClient:
 
     def __init__(
         self,
-        settings: Developer4Settings,
+        settings: Settings,
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> None:

@@ -254,20 +254,18 @@ def redeem_share_link(
     if project.owner_id == user_id:
         return project.id, ProjectRole.OWNER, False
 
-    existing = store.get_member(project.id, user_id)
-    if existing is not None and ROLE_RANK[existing.role] >= ROLE_RANK[link.permission]:
-        if link.single_use:
-            with store.transaction():
-                store.mark_share_link_redeemed(link.id, now)
-        return project.id, existing.role, False
-
     with store.transaction():
+        if link.single_use and not store.mark_share_link_redeemed(link.id, now):
+            raise PermissionDeniedError("Share link has already been used.")
+
+        existing = store.get_member(project.id, user_id)
+        if existing is not None and ROLE_RANK[existing.role] >= ROLE_RANK[link.permission]:
+            return project.id, existing.role, False
+
         member = store.upsert_member(
             project_id=project.id,
             user_id=user_id,
             role=link.permission,
             invited_by=link.created_by,
         )
-        if link.single_use:
-            store.mark_share_link_redeemed(link.id, now)
     return project.id, member.role, True

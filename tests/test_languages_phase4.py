@@ -77,8 +77,8 @@ def test_language_registry_contains_eight_canonical_specs():
     assert go.extension == ".go"
     assert go.docker_image == "golang:1.26-bookworm"
     assert go.runtime_type == "compiled"
-    assert go.compile_command == ("go", "build", "-o", "/workspace/main", "/workspace/main.go")
-    assert go.execute_command == ("/workspace/main",)
+    assert go.compile_command == ("go", "build", "-o", "/workspace/__codespacce_build__/main", "/workspace/main.go")
+    assert go.execute_command == ("/workspace/__codespacce_build__/main",)
     assert go.memory_limit == "512m"
     assert go.timeout_seconds == 50
     assert go.tmpfs_spec == "/tmp:rw,nosuid,nodev,size=128m"
@@ -287,8 +287,8 @@ def test_go_compile_and_run_commands_env_tmpfs_and_deadline(monkeypatch):
         assert "GOTMPDIR=/tmp" in cmd
         assert "HOME=/tmp" in cmd
 
-    assert compile_cmd[-5:] == ["go", "build", "-o", "/workspace/main", "/workspace/main.go"]
-    assert run_cmd[-1:] == ["/workspace/main"]
+    assert compile_cmd[-5:] == ["go", "build", "-o", "/workspace/__codespacce_build__/main", "/workspace/main.go"]
+    assert run_cmd[-1:] == ["/workspace/__codespacce_build__/main"]
     assert compile_cmd[compile_cmd.index("--name") + 1].endswith("-compile")
     assert run_cmd[run_cmd.index("--name") + 1].endswith("-run")
     assert not os.path.exists(workspaces[0])
