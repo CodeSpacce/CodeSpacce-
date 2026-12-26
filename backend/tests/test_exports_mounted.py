@@ -12,12 +12,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import get_db
-from app.integrations.backend_contracts import UserDTO
-from app.integrations.sqlalchemy_export_store import get_live_authenticated_user
+from app.integrations.backend_contracts import UserDTO, get_authenticated_user
 from app.main import app
 from app.models.file import File
 from app.models.folder import Folder
 from app.models.project import Project
+from app.models.project_member import ProjectMember
 from app.models.user import User
 
 
@@ -27,7 +27,13 @@ def _build_sqlite_test_session_factory():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    tables = [User.__table__, Project.__table__, Folder.__table__, File.__table__]
+    tables = [
+        User.__table__,
+        Project.__table__,
+        ProjectMember.__table__,
+        Folder.__table__,
+        File.__table__,
+    ]
     for table in tables:
         table.create(bind=engine)
     return engine, sessionmaker(bind=engine, autocommit=False, autoflush=False, expire_on_commit=False)
@@ -96,7 +102,7 @@ def test_mounted_sqlalchemy_export_routes_zip_hierarchy_empty_missing_and_forbid
             return UserDTO(id=u.id, name=u.name, email=u.email)
 
         app.dependency_overrides[get_db] = _override_db
-        app.dependency_overrides[get_live_authenticated_user] = _override_user
+        app.dependency_overrides[get_authenticated_user] = _override_user
 
         with TestClient(app) as client:
             # CORS exposes Content-Disposition header
