@@ -516,3 +516,150 @@ export function buildFolderTree(
     autoExpandedIds,
   };
 }
+
+export interface VisibleExplorerTreeItem {
+  key: string;
+  kind: 'folder' | 'file';
+  id: string;
+  parentKey: string | null;
+  isExpanded: boolean;
+  isVirtual: boolean;
+  hasChildren: boolean;
+  depth: number;
+}
+
+export function flattenVisibleTreeItems(
+  tree: Pick<FolderTreeResult, 'nodes' | 'files'>,
+  expandedIds: ReadonlySet<string>
+): VisibleExplorerTreeItem[] {
+  const result: VisibleExplorerTreeItem[] = [];
+
+  const visitFolder = (node: FolderTreeNode, parentKey: string | null) => {
+    const folderKey = `folder:${node.folder.id}`;
+    const isExpanded = expandedIds.has(node.folder.id);
+    const hasChildren = node.children.length > 0 || node.files.length > 0;
+
+    result.push({
+      key: folderKey,
+      kind: 'folder',
+      id: node.folder.id,
+      parentKey,
+      isExpanded,
+      isVirtual: node.folder.id.startsWith('vfolder:'),
+      hasChildren,
+      depth: node.depth,
+    });
+
+    if (isExpanded) {
+      for (const child of node.children) {
+        visitFolder(child, folderKey);
+      }
+      for (const file of node.files) {
+        result.push({
+          key: `file:${file.id}`,
+          kind: 'file',
+          id: file.id,
+          parentKey: folderKey,
+          isExpanded: false,
+          isVirtual: false,
+          hasChildren: false,
+          depth: node.depth + 1,
+        });
+      }
+    }
+  };
+
+  for (const node of tree.nodes) {
+    visitFolder(node, null);
+  }
+  for (const file of tree.files) {
+    result.push({
+      key: `file:${file.id}`,
+      kind: 'file',
+      id: file.id,
+      parentKey: null,
+      isExpanded: false,
+      isVirtual: false,
+      hasChildren: false,
+      depth: 0,
+    });
+  }
+
+  return result;
+}
+
+export type TreeKeyboardAction =
+  | { type: 'focus'; targetKey: string }
+  | { type: 'toggle-expand'; folderId: string }
+  | { type: 'navigate-folder'; folderId: string | null }
+  | null;
+
+export function resolveTreeKeyboardAction(
+  items: ReadonlyArray<VisibleExplorerTreeItem>,
+  currentKey: string,
+  key: string,
+  options: {
+    shiftKey?: boolean;
+    scopedFolderId: string | null;
+    scopeParentFolderId: string | null;
+  }
+): TreeKeyboardAction {
+  const index = items.findIndex((item) => item.key === currentKey);
+  if (index === -1) return null;
+  const current = items[index];
+
+  switch (key) {
+    case 'ArrowDown': {
+      const next = items[index + 1];
+      return next ? { type: 'focus', targetKey: next.key } : null;
+    }
+    case 'ArrowUp': {
+      const prev = items[index - 1];
+      return prev ? { type: 'focus', targetKey: prev.key } : null;
+    }
+    case 'Home': {
+      const first = items[0];
+      return first ? { type: 'focus', targetKey: first.key } : null;
+    }
+    case 'End': {
+      const last = items[items.length - 1];
+      return last ? { type: 'focus', targetKey: last.key } : null;
+    }
+    case 'ArrowRight': {
+      if (current.kind !== 'folder') return null;
+      if (!current.isExpanded) {
+        return { type: 'toggle-expand', folderId: current.id };
+      }
+      if (current.hasChildren && items[index + 1]) {
+        return { type: 'focus', targetKey: items[index + 1].key };
+      }
+      return null;
+    }
+    case 'ArrowLeft': {
+      if (current.kind === 'folder' && current.isExpanded) {
+        return { type: 'toggle-expand', folderId: current.id };
+      }
+      if (current.parentKey) {
+        return { type: 'focus', targetKey: current.parentKey };
+      }
+      if (options.scopedFolderId !== null) {
+        return { type: 'navigate-folder', folderId: options.scopeParentFolderId };
+      }
+      return null;
+    }
+    case 'Backspace': {
+      if (options.scopedFolderId !== null) {
+        return { type: 'navigate-folder', folderId: options.scopeParentFolderId };
+      }
+      return null;
+    }
+    case 'Enter': {
+      if (options.shiftKey && current.kind === 'folder' && !current.isVirtual) {
+        return { type: 'navigate-folder', folderId: current.id };
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}

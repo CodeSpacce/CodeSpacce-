@@ -86,8 +86,8 @@ import {
 } from './codeFormatter';
 import {
   buildStaticCompletions,
-  type CustomCompletionLanguageId,
-  extractDocumentSymbols,
+  CUSTOM_COMPLETION_LANGUAGES,
+  resolveCodeSpacceSuggestions,
 } from './editorCompletions';
 
 let monacoConfigured = false;
@@ -196,62 +196,39 @@ export function registerCodeSpacceMonaco(monacoInstance: typeof monaco): void {
     completionProvidersRegistered = true;
     const staticCompletions = buildStaticCompletions(monacoInstance);
 
-    (Object.keys(staticCompletions) as Array<CustomCompletionLanguageId>).forEach((langId) => {
+    CUSTOM_COMPLETION_LANGUAGES.forEach((langId) => {
       monacoInstance.languages.registerCompletionItemProvider(langId, {
-        triggerCharacters: ['.', ':', '#'],
+        triggerCharacters: ['.', ':', '#', '>'],
         provideCompletionItems(model, position) {
           const word = model.getWordUntilPosition(position);
-          const range = {
-            startLineNumber: position.lineNumber,
-            endLineNumber: position.lineNumber,
-            startColumn: word.startColumn,
-            endColumn: word.endColumn,
-          };
+          const allModels = monacoInstance.editor?.getModels?.() ?? [];
+          const peerSources: string[] = [];
+          const activeUri = model.uri?.toString?.();
 
-          const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
-          const isMemberContext = /(?:\.|->|::)\s*[A-Za-z_0-9]*$/.test(linePrefix);
-
-          const seenLabels = new Set<string>();
-          const suggestions: monaco.languages.CompletionItem[] = [];
-
-          for (const item of staticCompletions[langId]) {
-            if (item.memberOnly && !isMemberContext) continue;
-            if (seenLabels.has(item.label)) continue;
-            seenLabels.add(item.label);
-            suggestions.push({
-              label: item.label,
-              kind: item.kind,
-              insertText: item.insertText,
-              insertTextRules: item.isSnippet
-                ? monacoInstance.languages.CompletionItemInsertTextRule.InsertAsSnippet
-                : undefined,
-              detail: item.detail,
-              documentation: item.documentation,
-              range,
-            });
-          }
-
-          if (!isMemberContext) {
-            const symbols = extractDocumentSymbols(model.getValue(), langId);
-            for (const sym of symbols) {
-              if (seenLabels.has(sym.name)) continue;
-              seenLabels.add(sym.name);
-              suggestions.push({
-                label: sym.name,
-                kind:
-                  sym.kind === 'function'
-                    ? monacoInstance.languages.CompletionItemKind.Function
-                    : sym.kind === 'type'
-                      ? monacoInstance.languages.CompletionItemKind.Struct
-                      : monacoInstance.languages.CompletionItemKind.Variable,
-                insertText: sym.name,
-                detail: `Local ${sym.kind} (current file)`,
-                range,
-              });
+          for (const candidate of allModels) {
+            if (!candidate || candidate.isDisposed?.()) continue;
+            if (candidate.uri?.toString?.() === activeUri) continue;
+            if (candidate.getLanguageId?.() === langId) {
+              peerSources.push(candidate.getValue());
             }
           }
 
-          return { suggestions };
+          return {
+            suggestions: resolveCodeSpacceSuggestions(
+              monacoInstance,
+              langId,
+              staticCompletions[langId],
+              {
+                lineNumber: position.lineNumber,
+                column: position.column,
+                lineContent: model.getLineContent(position.lineNumber),
+                wordStartColumn: word.startColumn,
+                wordEndColumn: word.endColumn,
+                sourceText: model.getValue(),
+                peerSources,
+              }
+            ),
+          };
         },
       });
     });

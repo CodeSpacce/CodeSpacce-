@@ -5,6 +5,7 @@ import type {
   WorkspacePreferences,
 } from '../types/workspace';
 import { getLanguageById } from './languages';
+import { clampPanelSize, PANEL_SIZE_BOUNDS } from './panelResize';
 
 export const WORKSPACE_PREFS_STORAGE_KEY = 'codespacce-workspace-prefs';
 export const WORKSPACE_FILES_STORAGE_KEY = 'codespacce-workspace-files';
@@ -31,9 +32,9 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
 };
 
 export const DEFAULT_WORKSPACE_PREFERENCES: WorkspacePreferences = {
-  explorerWidth: 210,
-  compilerWidth: 340,
-  terminalHeight: 155,
+  explorerWidth: PANEL_SIZE_BOUNDS.explorer.defaultSize,
+  compilerWidth: PANEL_SIZE_BOUNDS.compiler.defaultSize,
+  terminalHeight: PANEL_SIZE_BOUNDS.terminal.defaultSize,
   isExplorerCollapsed: false,
   isCompilerCollapsed: false,
   isTerminalCollapsed: false,
@@ -69,6 +70,18 @@ export function loadWorkspacePreferences(): WorkspacePreferences {
     return {
       ...DEFAULT_WORKSPACE_PREFERENCES,
       ...parsed,
+      explorerWidth: clampPanelSize(
+        'explorer',
+        parsed.explorerWidth ?? DEFAULT_WORKSPACE_PREFERENCES.explorerWidth
+      ),
+      compilerWidth: clampPanelSize(
+        'compiler',
+        parsed.compilerWidth ?? DEFAULT_WORKSPACE_PREFERENCES.compilerWidth
+      ),
+      terminalHeight: clampPanelSize(
+        'terminal',
+        parsed.terminalHeight ?? DEFAULT_WORKSPACE_PREFERENCES.terminalHeight
+      ),
       editorSettings: {
         ...DEFAULT_EDITOR_SETTINGS,
         ...(parsed.editorSettings ?? {}),

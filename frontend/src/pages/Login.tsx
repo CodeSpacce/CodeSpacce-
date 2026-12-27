@@ -42,7 +42,9 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(() => Boolean(rememberedEmail));
   const [errors, setErrors] = useState<LoginErrors>({});
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(
+    () => routeState?.error ?? oauthQueryError ?? authError ?? null
+  );
   const [needsVerificationEmail, setNeedsVerificationEmail] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(
     () => routeState?.notice ?? null
@@ -163,8 +165,12 @@ export default function Login() {
         />
 
         <div className="cs-rise cs-delay-4 mt-1 flex items-center justify-between gap-2 text-[13px]">
-          <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--cs-muted)] select-none">
+          <label
+            htmlFor="login-remember-email"
+            className="inline-flex cursor-pointer items-center gap-2 text-[var(--cs-muted)] select-none"
+          >
             <input
+              id="login-remember-email"
               type="checkbox"
               checked={rememberMe}
               onChange={(e) => {

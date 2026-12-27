@@ -43,7 +43,9 @@ export default function Register() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [errors, setErrors] = useState<RegisterErrors>({});
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(
+    () => locationState?.error ?? oauthQueryError ?? null
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {

@@ -136,7 +136,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (error instanceof ApiClientError && error.status === 401) {
           refreshBlockedAfter401Ref.current = true;
         }
-        if (!silent || (error instanceof ApiClientError && error.status !== 401)) {
+        if (!silent) {
           setAuthError(mapAuthErrorMessage(error, 'session'));
         }
         return false;

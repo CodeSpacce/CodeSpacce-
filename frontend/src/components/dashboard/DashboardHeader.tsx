@@ -27,6 +27,7 @@ type OpenHeaderMenu = 'notifications' | 'profile' | null;
 interface DashboardHeaderProps {
   sessionUser?: RegisterLocationState['registration'];
   isRemoteBackend?: boolean;
+  activeNav?: 'dashboard' | 'activity' | 'achievements';
   notifications: ReadonlyArray<DashboardNotification>;
   viewMode: ProjectViewMode;
   onChangeViewMode: (mode: ProjectViewMode) => void;
@@ -41,6 +42,7 @@ interface DashboardHeaderProps {
 export default function DashboardHeader({
   sessionUser,
   isRemoteBackend = false,
+  activeNav = 'dashboard',
   notifications,
   viewMode,
   onChangeViewMode,
@@ -93,18 +95,49 @@ export default function DashboardHeader({
             </Link>
 
             <nav aria-label="Dashboard navigation" className="hidden items-center gap-1 lg:flex">
-              <span
-                aria-current="page"
-                className="whitespace-nowrap rounded-lg bg-[var(--cs-emerald)]/12 px-3 py-1.5 text-xs font-semibold text-[var(--cs-logo-emerald)]"
-              >
-                Dashboard
-              </span>
+              {activeNav === 'dashboard' ? (
+                <span
+                  aria-current="page"
+                  className="whitespace-nowrap rounded-lg bg-[var(--cs-emerald)]/12 px-3 py-1.5 text-xs font-semibold text-[var(--cs-logo-emerald)]"
+                >
+                  Dashboard
+                </span>
+              ) : (
+                <Link
+                  to="/dashboard"
+                  className="whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--cs-muted)] transition-colors hover:bg-[var(--cs-surface)] hover:text-[var(--cs-navy)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
+                >
+                  Dashboard
+                </Link>
+              )}
               <a
-                href="#shared-with-me"
+                href={activeNav === 'dashboard' ? '#shared-with-me' : '/dashboard#shared-with-me'}
                 className="whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--cs-muted)] transition-colors hover:bg-[var(--cs-surface)] hover:text-[var(--cs-navy)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)]"
               >
                 Shared With Me
               </a>
+              <Link
+                to="/activity"
+                aria-current={activeNav === 'activity' ? 'page' : undefined}
+                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)] ${
+                  activeNav === 'activity'
+                    ? 'bg-[var(--cs-emerald)]/12 font-semibold text-[var(--cs-logo-emerald)]'
+                    : 'font-medium text-[var(--cs-muted)] hover:bg-[var(--cs-surface)] hover:text-[var(--cs-navy)]'
+                }`}
+              >
+                Activity
+              </Link>
+              <Link
+                to="/achievements"
+                aria-current={activeNav === 'achievements' ? 'page' : undefined}
+                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--cs-coral)] ${
+                  activeNav === 'achievements'
+                    ? 'bg-[var(--cs-emerald)]/12 font-semibold text-[var(--cs-logo-emerald)]'
+                    : 'font-medium text-[var(--cs-muted)] hover:bg-[var(--cs-surface)] hover:text-[var(--cs-navy)]'
+                }`}
+              >
+                Achievements
+              </Link>
               <button
                 type="button"
                 onClick={onOpenIde}

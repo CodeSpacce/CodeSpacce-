@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiClientError } from '../api/client';
 import { Button, Card, EmptyState, Spinner, useToast } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
@@ -28,6 +28,8 @@ import LanguageIcon from '../components/workspace/LanguageIcon';
 import {
   dashboardService,
   formatRelativeTime,
+  normalizeProjectViewMode,
+  VIEW_MODE_STORAGE_KEY,
 } from '../services/dashboardService';
 import { sharingService } from '../services/sharingService';
 import { workspaceService } from '../services/workspaceService';
@@ -70,9 +72,10 @@ export default function Dashboard() {
   });
   const sharedRequestIdRef = useRef(0);
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<ProjectViewMode>(() =>
-    dashboardService.loadViewMode()
+    dashboardService.resolveInitialViewMode(searchParams.toString())
   );
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -163,7 +166,36 @@ export default function Dashboard() {
   const handleChangeViewMode = (mode: ProjectViewMode) => {
     setViewMode(mode);
     dashboardService.saveViewMode(mode);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.set('view', mode);
+        return next;
+      },
+      { replace: true }
+    );
   };
+
+  const queryView = normalizeProjectViewMode(searchParams.get('view'));
+
+  useEffect(() => {
+    if (!queryView) return;
+    setViewMode(queryView);
+    dashboardService.saveViewMode(queryView);
+  }, [queryView]);
+
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== VIEW_MODE_STORAGE_KEY) return;
+      const nextMode = normalizeProjectViewMode(event.newValue);
+      if (nextMode) {
+        setViewMode(nextMode);
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
 
   const handleCreateProject = async (input: CreateProjectInput) => {
     setIsCreating(true);
@@ -537,7 +569,8 @@ export default function Dashboard() {
                     <div
                       role="group"
                       aria-label="Project view layout"
-                      className="inline-flex items-center rounded-xl border border-[var(--cs-border)] bg-[var(--cs-surface)] p-1"
+                      data-view-mode={viewMode}
+                      className="inline-flex shrink-0 items-center rounded-xl border border-[var(--cs-border)] bg-[var(--cs-surface)] p-1"
                     >
                       <button
                         type="button"
@@ -545,7 +578,7 @@ export default function Dashboard() {
                         aria-label="Grid view"
                         aria-pressed={viewMode === 'grid'}
                         title="Grid view"
-                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cs-emerald)] ${
                           viewMode === 'grid'
                             ? 'bg-[var(--cs-emerald)] text-white'
                             : 'text-[var(--cs-muted)] hover:text-[var(--cs-navy)]'
@@ -560,7 +593,7 @@ export default function Dashboard() {
                         aria-label="List view"
                         aria-pressed={viewMode === 'list'}
                         title="List view"
-                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                        className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cs-emerald)] ${
                           viewMode === 'list'
                             ? 'bg-[var(--cs-emerald)] text-white'
                             : 'text-[var(--cs-muted)] hover:text-[var(--cs-navy)]'

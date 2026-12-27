@@ -78,11 +78,15 @@
   background: transparent;
   transition: background-color 0.15s ease;
   flex-shrink: 0;
+  touch-action: none;
 }
 
 .cs-resize-handle-x:hover,
+.cs-resize-handle-x:focus-visible,
 .cs-resize-handle-x[data-dragging='true'] {
   background: var(--ide-accent-bright);
+  outline: 2px solid var(--ide-accent-bright);
+  outline-offset: 1px;
 }
 
 .cs-resize-handle-y {
@@ -91,11 +95,15 @@
   background: transparent;
   transition: background-color 0.15s ease;
   flex-shrink: 0;
+  touch-action: none;
 }
 
 .cs-resize-handle-y:hover,
+.cs-resize-handle-y:focus-visible,
 .cs-resize-handle-y[data-dragging='true'] {
   background: var(--ide-accent-bright);
+  outline: 2px solid var(--ide-accent-bright);
+  outline-offset: 1px;
 }
 
 /* Python Breakpoint & Debug Trace Decorations in Monaco */

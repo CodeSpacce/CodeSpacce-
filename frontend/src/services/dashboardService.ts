@@ -8,6 +8,7 @@ import type {
   DashboardNotification,
   DashboardProject,
   DashboardSnapshot,
+  ProjectViewMode,
 } from '../types/dashboard';
 import type { LanguageId } from '../types/workspace';
 import { detectLanguageFromFilename, getLanguageById, LANGUAGES } from '../utils/languages';
@@ -19,7 +20,7 @@ const NOTIFICATIONS_STORAGE_KEY = 'codespacce-dashboard-notifications-v1';
 const SESSION_NOTIFICATIONS_KEY = 'codespacce-backend-session-notifications-v1';
 const LAST_OPENED_STORAGE_KEY = 'codespacce-project-last-opened-v1';
 const PROJECT_LANG_CACHE_KEY = 'codespacce-project-language-cache-v1';
-const VIEW_MODE_STORAGE_KEY = 'codespacce-dashboard-view-mode';
+export const VIEW_MODE_STORAGE_KEY = 'codespacce-dashboard-view-mode';
 
 export const PROJECT_NAME_MIN_LENGTH = 2;
 export const PROJECT_NAME_MAX_LENGTH = 60;
@@ -46,6 +47,15 @@ export interface BackendFileSummaryResponse {
 }
 
 const VALID_LANGUAGE_IDS = new Set<string>(LANGUAGES.map((lang) => lang.id));
+
+export function normalizeProjectViewMode(value: string | null | undefined): ProjectViewMode | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'grid' || normalized === 'list') {
+    return normalized;
+  }
+  return null;
+}
 
 export function normalizeBackendLanguage(rawLanguage: string | null | undefined, fileName?: string): LanguageId {
   const normalized = rawLanguage?.trim().toLowerCase() ?? '';
@@ -251,17 +261,36 @@ export const dashboardService = {
     return isApiConfigured();
   },
 
-  loadViewMode(): 'grid' | 'list' {
+  loadViewMode(): ProjectViewMode {
     if (typeof window === 'undefined') return 'grid';
     try {
       const saved = window.localStorage.getItem(VIEW_MODE_STORAGE_KEY);
-      return saved === 'list' ? 'list' : 'grid';
+      return normalizeProjectViewMode(saved) ?? 'grid';
     } catch {
       return 'grid';
     }
   },
 
-  saveViewMode(mode: 'grid' | 'list'): void {
+  resolveInitialViewMode(search?: string | null): ProjectViewMode {
+    const rawSearch =
+      search !== undefined
+        ? search
+        : typeof window !== 'undefined'
+          ? window.location.search
+          : '';
+    if (rawSearch) {
+      try {
+        const params = new URLSearchParams(rawSearch);
+        const queryView = normalizeProjectViewMode(params.get('view'));
+        if (queryView) return queryView;
+      } catch {
+        // Fall through to stored preference
+      }
+    }
+    return this.loadViewMode();
+  },
+
+  saveViewMode(mode: ProjectViewMode): void {
     if (typeof window === 'undefined') return;
     try {
       window.localStorage.setItem(VIEW_MODE_STORAGE_KEY, mode);

@@ -337,3 +337,135 @@ test('LanguageExplorer renders nested folder tree, breadcrumbs, empty folder sta
   );
   assert.match(loadingHtml, /Loading explorer/);
 });
+
+test('D1-E3 keyboard navigation resolves ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Home/End/Backspace/Shift+Enter and ARIA tree levels', () => {
+  const {
+    resolveFolderPaths,
+    buildFolderTree,
+    flattenVisibleTreeItems,
+    resolveTreeKeyboardAction,
+  } = folderTreeMod;
+
+  const folders = resolveFolderPaths([
+    { id: '1', name: 'src', parentFolderId: null, createdAt: 1, updatedAt: 1 },
+    { id: '2', name: 'utils', parentFolderId: '1', createdAt: 1, updatedAt: 1 },
+  ]);
+  const files = [
+    {
+      id: '11',
+      name: 'helpers.py',
+      filePath: 'src/utils/helpers.py',
+      folderId: '2',
+      languageId: 'python',
+      content: '',
+      savedContent: '',
+      compilerVersion: 'Python 3.13.18',
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    {
+      id: '12',
+      name: 'main.py',
+      filePath: 'main.py',
+      folderId: null,
+      languageId: 'python',
+      content: '',
+      savedContent: '',
+      compilerVersion: 'Python 3.13.18',
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ];
+
+  const tree = buildFolderTree(folders, files, null, '');
+  const collapsedItems = flattenVisibleTreeItems(tree, new Set());
+  assert.deepEqual(
+    collapsedItems.map((i) => i.key),
+    ['folder:1', 'file:12']
+  );
+
+  const expandedItems = flattenVisibleTreeItems(tree, new Set(['1', '2']));
+  assert.deepEqual(
+    expandedItems.map((i) => `${i.key}@${i.depth}`),
+    ['folder:1@0', 'folder:2@1', 'file:11@2', 'file:12@0']
+  );
+
+  const navOpts = { scopedFolderId: null, scopeParentFolderId: null };
+  // ArrowDown moves across folders and nested files
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'folder:1', 'ArrowDown', navOpts),
+    { type: 'focus', targetKey: 'folder:2' }
+  );
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'folder:2', 'ArrowDown', navOpts),
+    { type: 'focus', targetKey: 'file:11' }
+  );
+  // ArrowUp returns from nested file to parent folder
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'file:11', 'ArrowUp', navOpts),
+    { type: 'focus', targetKey: 'folder:2' }
+  );
+  // Home & End jump to first and last visible items
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'file:11', 'Home', navOpts),
+    { type: 'focus', targetKey: 'folder:1' }
+  );
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'folder:1', 'End', navOpts),
+    { type: 'focus', targetKey: 'file:12' }
+  );
+  // ArrowRight expands collapsed folder, and focuses child when expanded
+  assert.deepEqual(
+    resolveTreeKeyboardAction(collapsedItems, 'folder:1', 'ArrowRight', navOpts),
+    { type: 'toggle-expand', folderId: '1' }
+  );
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'folder:1', 'ArrowRight', navOpts),
+    { type: 'focus', targetKey: 'folder:2' }
+  );
+  // ArrowLeft collapses expanded folder, and moves focus from file to parent folder
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'folder:2', 'ArrowLeft', navOpts),
+    { type: 'toggle-expand', folderId: '2' }
+  );
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'file:11', 'ArrowLeft', navOpts),
+    { type: 'focus', targetKey: 'folder:2' }
+  );
+  // Shift+Enter drills into non-virtual folder
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'folder:2', 'Enter', { ...navOpts, shiftKey: true }),
+    { type: 'navigate-folder', folderId: '2' }
+  );
+  // Backspace navigates up when scoped into a folder
+  assert.deepEqual(
+    resolveTreeKeyboardAction(expandedItems, 'file:12', 'Backspace', {
+      scopedFolderId: '2',
+      scopeParentFolderId: '1',
+    }),
+    { type: 'navigate-folder', folderId: '1' }
+  );
+
+  // Verify ARIA tree level & tree-key attributes render on LanguageExplorer
+  const rendered = renderToStaticMarkup(
+    React.createElement(LanguageExplorer, {
+      selectedLanguageId: 'python',
+      files,
+      folders,
+      currentFolderId: null,
+      expandedFolderIds: ['1', '2'],
+      activeFileId: '11',
+      onSelectLanguage: () => {},
+      onSelectFile: () => {},
+      onRenameFile: () => {},
+      onDeleteFile: () => {},
+      onNewFile: () => {},
+      onNavigateFolder: () => {},
+      onToggleFolderExpanded: () => {},
+    })
+  );
+  assert.match(rendered, /data-tree-key="folder:1"/);
+  assert.match(rendered, /aria-level="1"/);
+  assert.match(rendered, /data-tree-key="file:11"/);
+  assert.match(rendered, /aria-level="3"/);
+});

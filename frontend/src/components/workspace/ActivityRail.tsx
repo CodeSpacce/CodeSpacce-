@@ -29,8 +29,8 @@ const RAIL_ITEMS: ReadonlyArray<{
   { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid, isImplemented: true },
   { id: 'projects', label: 'My Projects', icon: FolderKanban, isImplemented: true },
   { id: 'files', label: 'My Files', icon: Files, isImplemented: true },
-  { id: 'activity', label: 'Activity', icon: Activity },
-  { id: 'achievements', label: 'Achievements', icon: Award },
+  { id: 'activity', label: 'Activity', icon: Activity, isImplemented: true },
+  { id: 'achievements', label: 'Achievements', icon: Award, isImplemented: true },
   { id: 'settings', label: 'Settings', icon: Settings, isImplemented: true },
   { id: 'help', label: 'Help & Shortcuts', icon: HelpCircle, isImplemented: true },
 ];

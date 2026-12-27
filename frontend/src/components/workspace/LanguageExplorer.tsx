@@ -24,9 +24,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { type KeyboardEvent, useMemo, useState } from 'react';
+import { type KeyboardEvent, useMemo, useRef, useState } from 'react';
 import type { LanguageId, WorkspaceFile, WorkspaceFolder } from '../../types/workspace';
-import { buildFolderTree, type FolderTreeNode } from '../../utils/folderTree';
+import {
+  buildFolderTree,
+  flattenVisibleTreeItems,
+  type FolderTreeNode,
+  resolveTreeKeyboardAction,
+} from '../../utils/folderTree';
 import { LANGUAGES } from '../../utils/languages';
 import type { EffectiveProjectPermissions } from '../../utils/projectPermissions';
 import { Spinner } from '../ui';
@@ -97,6 +102,7 @@ export default function LanguageExplorer({
   const [internalFolderId, setInternalFolderId] = useState<string | null>(null);
   const [internalExpandedIds, setInternalExpandedIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const treeButtonRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
 
   const scopedFolderId = currentFolderId !== undefined ? currentFolderId : internalFolderId;
   const effectiveExpandedIds =
@@ -163,39 +169,57 @@ export default function LanguageExplorer({
     return merged;
   }, [effectiveExpandedIds, tree.autoExpandedIds]);
 
+  const visibleTreeItems = useMemo(
+    () => flattenVisibleTreeItems(tree, expandedSet),
+    [tree, expandedSet]
+  );
+
   const hasFolders = folders.length > 0 || tree.nodes.length > 0 || scopedFolderId !== null;
   const allExpanded = folders.length > 0 && folders.every((f) => expandedSet.has(f.id));
   const currentBreadcrumb = tree.breadcrumbs[tree.breadcrumbs.length - 1];
   const isScopedInFolder = scopedFolderId !== null && tree.breadcrumbs.length > 1;
 
-  const handleFolderKeyDown = (
+  const setTreeButtonRef = (key: string) => (el: HTMLButtonElement | null) => {
+    if (el) {
+      treeButtonRefs.current.set(key, el);
+    } else {
+      treeButtonRefs.current.delete(key);
+    }
+  };
+
+  const handleTreeKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
-    folderId: string,
-    isExpanded: boolean
+    itemKey: string
   ) => {
-    if (event.key === 'ArrowRight' && !isExpanded) {
-      event.preventDefault();
-      handleToggleExpanded(folderId);
-    } else if (event.key === 'ArrowLeft') {
-      if (isExpanded) {
-        event.preventDefault();
-        handleToggleExpanded(folderId);
-      } else if (scopedFolderId !== null) {
-        event.preventDefault();
-        handleNavigateFolder(tree.parentFolderId);
-      }
+    const action = resolveTreeKeyboardAction(visibleTreeItems, itemKey, event.key, {
+      shiftKey: event.shiftKey,
+      scopedFolderId,
+      scopeParentFolderId: tree.parentFolderId,
+    });
+    if (!action) return;
+
+    event.preventDefault();
+    if (action.type === 'focus') {
+      treeButtonRefs.current.get(action.targetKey)?.focus();
+    } else if (action.type === 'toggle-expand') {
+      handleToggleExpanded(action.folderId);
+    } else if (action.type === 'navigate-folder') {
+      handleNavigateFolder(action.folderId);
     }
   };
 
   const renderFileRow = (file: WorkspaceFile, depth: number) => {
     const isActive = file.id === activeFileId;
     const isDirty = file.content !== file.savedContent;
+    const itemKey = `file:${file.id}`;
 
     return (
       <li
         key={file.id}
         role="treeitem"
+        aria-level={depth + 1}
         aria-selected={isActive}
+        data-tree-key={itemKey}
         style={{ paddingLeft: `${8 + depth * 12}px` }}
         className={`group flex items-center justify-between rounded-md pr-2 py-1 text-xs transition-colors ${
           isActive
@@ -204,8 +228,10 @@ export default function LanguageExplorer({
         }`}
       >
         <button
+          ref={setTreeButtonRef(itemKey)}
           type="button"
           onClick={() => onSelectFile(file.id)}
+          onKeyDown={(e) => handleTreeKeyDown(e, itemKey)}
           title={file.filePath || file.name}
           className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-[var(--ide-accent-bright)]"
         >
@@ -266,12 +292,16 @@ export default function LanguageExplorer({
     const isExpanded = expandedSet.has(node.folder.id);
     const isVirtual = node.folder.id.startsWith('vfolder:');
     const hasChildren = node.children.length > 0 || node.files.length > 0;
+    const folderKey = `folder:${node.folder.id}`;
 
     return (
       <li
         key={node.folder.id}
         role="treeitem"
+        aria-level={node.depth + 1}
         aria-expanded={isExpanded}
+        aria-selected={scopedFolderId === node.folder.id}
+        data-tree-key={folderKey}
         className="space-y-0.5"
       >
         <div
@@ -279,12 +309,13 @@ export default function LanguageExplorer({
           className="group flex items-center justify-between rounded-md pr-1.5 py-1 text-xs text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)]"
         >
           <button
+            ref={setTreeButtonRef(folderKey)}
             type="button"
             onClick={() => handleToggleExpanded(node.folder.id)}
             onDoubleClick={() => {
               if (!isVirtual) handleNavigateFolder(node.folder.id);
             }}
-            onKeyDown={(e) => handleFolderKeyDown(e, node.folder.id, isExpanded)}
+            onKeyDown={(e) => handleTreeKeyDown(e, folderKey)}
             title={
               isVirtual
                 ? node.folder.path

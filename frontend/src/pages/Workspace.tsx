@@ -56,7 +56,6 @@ import {
   MoveFileModal,
   NewFileModal,
   NewFolderModal,
-  PlaceholderDestinationModal,
   ProfileModal,
   ProjectsSwitcherModal,
   RenameFileModal,
@@ -141,6 +140,12 @@ import {
   saveWorkspacePreferences,
 } from '../utils/workspace';
 import {
+  computePointerResizeSize,
+  PANEL_SIZE_BOUNDS,
+  type ResizablePanelId,
+  resolveSeparatorKeyResize,
+} from '../utils/panelResize';
+import {
   formatWithLocalFormatter,
   MONACO_WORKER_FORMAT_LANGUAGES,
 } from '../utils/codeFormatter';
@@ -148,10 +153,6 @@ import {
   filterPaletteCommandsByPermissions,
   getPermissionBlockedMessage,
 } from '../utils/projectPermissions';
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 function nowTimeLabel(): string {
   return new Date().toLocaleTimeString([], {
@@ -469,7 +470,6 @@ function WorkspaceInner({
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
-  const [placeholderSection, setPlaceholderSection] = useState<string | null>(null);
   const [isProjectsSwitcherOpen, setIsProjectsSwitcherOpen] = useState(false);
   const [switcherProjects, setSwitcherProjects] = useState<DashboardProject[]>([]);
   const [isSwitcherLoading, setIsSwitcherLoading] = useState(false);
@@ -499,25 +499,18 @@ function WorkspaceInner({
       const drag = dragStateRef.current;
       if (!drag) return;
 
-      if (drag.type === 'explorer') {
-        const delta = event.clientX - drag.startPos;
-        setPreferences((prev) => ({
-          ...prev,
-          explorerWidth: clamp(drag.startSize + delta, 180, 340),
-        }));
-      } else if (drag.type === 'compiler') {
-        const delta = drag.startPos - event.clientX;
-        setPreferences((prev) => ({
-          ...prev,
-          compilerWidth: clamp(drag.startSize + delta, 270, 520),
-        }));
-      } else if (drag.type === 'terminal') {
-        const delta = drag.startPos - event.clientY;
-        setPreferences((prev) => ({
-          ...prev,
-          terminalHeight: clamp(drag.startSize + delta, 100, 340),
-        }));
-      }
+      const currentPos = drag.type === 'terminal' ? event.clientY : event.clientX;
+      const nextSize = computePointerResizeSize(
+        drag.type,
+        drag.startSize,
+        drag.startPos,
+        currentPos
+      );
+      const prefKey = PANEL_SIZE_BOUNDS[drag.type].preferenceKey;
+      setPreferences((prev) => ({
+        ...prev,
+        [prefKey]: nextSize,
+      }));
     };
 
     const handlePointerUp = () => {
@@ -529,19 +522,44 @@ function WorkspaceInner({
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
   }, []);
 
   const startResize = (
-    type: 'explorer' | 'compiler' | 'terminal',
+    type: ResizablePanelId,
     clientPos: number,
     startSize: number
   ) => {
     dragStateRef.current = { type, startPos: clientPos, startSize };
     setDraggingHandle(type);
+  };
+
+  const handleResizeSeparatorKeyDown = (
+    panel: ResizablePanelId,
+    currentSize: number,
+    event: React.KeyboardEvent<HTMLDivElement>
+  ) => {
+    const nextSize = resolveSeparatorKeyResize(panel, currentSize, event.key, event.shiftKey);
+    if (nextSize === null) return;
+    event.preventDefault();
+    const prefKey = PANEL_SIZE_BOUNDS[panel].preferenceKey;
+    setPreferences((prev) => ({
+      ...prev,
+      [prefKey]: nextSize,
+    }));
+  };
+
+  const resetPanelSize = (panel: ResizablePanelId) => {
+    const { preferenceKey, defaultSize } = PANEL_SIZE_BOUNDS[panel];
+    setPreferences((prev) => ({
+      ...prev,
+      [preferenceKey]: defaultSize,
+    }));
   };
 
   const handleSelectFile = useCallback(
@@ -783,6 +801,13 @@ function WorkspaceInner({
           'compiler',
           `Execution finished${timingNote}${memoryNote} (${result.executionSource}).`
         );
+        dashboardService.appendActivity({
+          type: 'code_executed',
+          projectId: resolvedProjectIdStr ?? undefined,
+          projectName: activeProject?.name ?? targetFile.name,
+          languageId: targetFile.languageId,
+          summary: `Executed ${targetFile.name} (${targetFile.compilerVersion})`,
+        });
       }
     } catch (error) {
       if (!executionCoordinatorRef.current.isCurrent(executionId)) {
@@ -1208,14 +1233,24 @@ function WorkspaceInner({
           setMobileView('explorer');
           break;
         case 'activity':
-          setPlaceholderSection('Activity');
+          navigate('/activity', {
+            state: {
+              ...(sessionUser ? { registration: sessionUser } : {}),
+              fromProjectId: activeProject?.id ?? projectIdParam ?? undefined,
+            },
+          });
           break;
         case 'achievements':
-          setPlaceholderSection('Achievements');
+          navigate('/achievements', {
+            state: {
+              ...(sessionUser ? { registration: sessionUser } : {}),
+              fromProjectId: activeProject?.id ?? projectIdParam ?? undefined,
+            },
+          });
           break;
       }
     },
-    [navigate, routeState]
+    [navigate, sessionUser, activeProject?.id, projectIdParam]
   );
 
   // Global keyboard shortcuts
@@ -2445,12 +2480,22 @@ function WorkspaceInner({
                   />
                   <div
                     role="separator"
+                    tabIndex={0}
                     aria-orientation="vertical"
                     aria-label="Resize Languages panel"
+                    aria-valuemin={PANEL_SIZE_BOUNDS.explorer.min}
+                    aria-valuemax={PANEL_SIZE_BOUNDS.explorer.max}
+                    aria-valuenow={preferences.explorerWidth}
+                    aria-valuetext={`${preferences.explorerWidth} pixels`}
+                    title="Drag or use Left/Right arrows to resize (Shift for larger steps, Enter or double-click to reset)"
                     data-dragging={draggingHandle === 'explorer'}
                     onPointerDown={(e) =>
                       startResize('explorer', e.clientX, preferences.explorerWidth)
                     }
+                    onKeyDown={(e) =>
+                      handleResizeSeparatorKeyDown('explorer', preferences.explorerWidth, e)
+                    }
+                    onDoubleClick={() => resetPanelSize('explorer')}
                     className="cs-resize-handle-x mx-0.5 rounded-full"
                   />
                 </>
@@ -2464,12 +2509,22 @@ function WorkspaceInner({
                 <>
                   <div
                     role="separator"
+                    tabIndex={0}
                     aria-orientation="vertical"
                     aria-label="Resize Compiler panel"
+                    aria-valuemin={PANEL_SIZE_BOUNDS.compiler.min}
+                    aria-valuemax={PANEL_SIZE_BOUNDS.compiler.max}
+                    aria-valuenow={preferences.compilerWidth}
+                    aria-valuetext={`${preferences.compilerWidth} pixels`}
+                    title="Drag or use Left/Right arrows to resize (Shift for larger steps, Enter or double-click to reset)"
                     data-dragging={draggingHandle === 'compiler'}
                     onPointerDown={(e) =>
                       startResize('compiler', e.clientX, preferences.compilerWidth)
                     }
+                    onKeyDown={(e) =>
+                      handleResizeSeparatorKeyDown('compiler', preferences.compilerWidth, e)
+                    }
+                    onDoubleClick={() => resetPanelSize('compiler')}
                     className="cs-resize-handle-x mx-0.5 rounded-full"
                   />
                   <CompilerPanel
@@ -2645,12 +2700,22 @@ function WorkspaceInner({
                 {!preferences.isTerminalCollapsed ? (
                   <div
                     role="separator"
+                    tabIndex={0}
                     aria-orientation="horizontal"
                     aria-label="Resize bottom terminal dock"
+                    aria-valuemin={PANEL_SIZE_BOUNDS.terminal.min}
+                    aria-valuemax={PANEL_SIZE_BOUNDS.terminal.max}
+                    aria-valuenow={preferences.terminalHeight}
+                    aria-valuetext={`${preferences.terminalHeight} pixels`}
+                    title="Drag or use Up/Down arrows to resize (Shift for larger steps, Enter or double-click to reset)"
                     data-dragging={draggingHandle === 'terminal'}
                     onPointerDown={(e) =>
                       startResize('terminal', e.clientY, preferences.terminalHeight)
                     }
+                    onKeyDown={(e) =>
+                      handleResizeSeparatorKeyDown('terminal', preferences.terminalHeight, e)
+                    }
+                    onDoubleClick={() => resetPanelSize('terminal')}
                     className="cs-resize-handle-y mb-0.5 rounded-full"
                   />
                 ) : null}
@@ -2776,11 +2841,6 @@ function WorkspaceInner({
       <ShortcutsModal
         open={isShortcutsOpen}
         onClose={() => setIsShortcutsOpen(false)}
-      />
-
-      <PlaceholderDestinationModal
-        title={placeholderSection}
-        onClose={() => setPlaceholderSection(null)}
       />
 
       <ProjectsSwitcherModal

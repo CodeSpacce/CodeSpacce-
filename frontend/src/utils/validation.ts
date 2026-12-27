@@ -255,20 +255,25 @@ export function mapAuthErrorMessage(
       if (context === 'session') return 'Your session has expired. Please sign in again.';
       return 'Unauthorized request. Please sign in again.';
     }
+    const meaningfulDetail =
+      error.message && !/^Request failed\b/i.test(error.message.trim())
+        ? error.message
+        : '';
+
     if (error.status === 403) {
-      return error.message || 'Access denied for this authentication action.';
+      return meaningfulDetail || 'Access denied for this authentication action.';
     }
     if (error.status === 404) {
-      return error.message || 'This authentication endpoint is not available on the configured backend yet.';
+      return meaningfulDetail || 'This authentication endpoint is not available on the configured backend yet.';
     }
     if (error.status === 409) {
-      return error.message || 'An account with this email address already exists.';
+      return meaningfulDetail || 'An account with this email address already exists.';
     }
     if (error.status === 410 && context === 'otp') {
-      return error.message || 'This verification code has expired. Please request a new OTP.';
+      return meaningfulDetail || 'This verification code has expired. Please request a new OTP.';
     }
     if (error.status === 429) {
-      return error.message || 'Too many requests. Please wait a moment and try again.';
+      return meaningfulDetail || 'Too many requests. Please wait a moment and try again.';
     }
     if (error.code === 'SERVER_ERROR') {
       return error.status === 503 && context === 'register'
