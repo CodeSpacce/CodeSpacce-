@@ -167,25 +167,41 @@ test('1. deriveAchievementsFromTelemetry computes progress strictly from real pr
   assert.equal(byId['project-architect'].unlocked, false);
 });
 
-test('2. activityService probes /activity & /achievements honestly across 404 unavailable, 200 ready, and 401 unauthorized', async () => {
+test('2. activityService probes /activity & /achievements honestly across 404 unavailable, 200 ready, and 401 unauthorized with session isolation', async () => {
   const { activityService } = activityServiceMod;
-  clientMod.setAccessTokenProvider(() => 'token-123');
+  const authHeaders = [];
+
+  // Missing credentials must fail closed with 401 rather than using hardcoded defaults
+  await assert.rejects(
+    () => activityService.loadActivityFeed(null, null),
+    (err) => err?.status === 401 && err?.code === 'UNAUTHORIZED'
+  );
+  await assert.rejects(
+    () => activityService.loadAchievementsFeed('token-user-1', null),
+    (err) => err?.status === 401 && err?.code === 'UNAUTHORIZED'
+  );
 
   // HTTP 404 from /activity -> backend-unavailable (never fakes remote sync)
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init = {}) => {
     const target = String(url);
+    authHeaders.push({
+      url: target,
+      auth: new Headers(init?.headers).get('Authorization'),
+    });
     if (target.endsWith('/projects')) return makeJsonResponse(200, []);
     if (target.endsWith('/activity')) return makeJsonResponse(404, { detail: 'Not found' });
     if (target.endsWith('/achievements')) return makeJsonResponse(404, { detail: 'Not found' });
     return makeJsonResponse(200, []);
   };
 
-  const actUnavailable = await activityService.loadActivityFeed();
+  const actUnavailable = await activityService.loadActivityFeed('token-user-1', 1);
   assert.equal(actUnavailable.backendStatus, 'backend-unavailable');
   assert.match(actUnavailable.statusNote, /not mounted yet/i);
   assert.equal(actUnavailable.errorMessage, null);
+  assert.ok(authHeaders.some((h) => h.url.endsWith('/projects') && h.auth === 'Bearer token-user-1'));
+  assert.ok(authHeaders.some((h) => h.url.endsWith('/activity') && h.auth === 'Bearer token-user-1'));
 
-  const achUnavailable = await activityService.loadAchievementsFeed();
+  const achUnavailable = await activityService.loadAchievementsFeed('token-user-1', 1);
   assert.equal(achUnavailable.backendStatus, 'backend-unavailable');
   assert.equal(achUnavailable.summary.unlockedCount, 0);
 
@@ -221,14 +237,40 @@ test('2. activityService probes /activity & /achievements honestly across 404 un
     return makeJsonResponse(200, []);
   };
 
-  const actReady = await activityService.loadActivityFeed();
+  const actReady = await activityService.loadActivityFeed('token-user-1', 1);
   assert.equal(actReady.backendStatus, 'backend-ready');
   assert.equal(actReady.items.length, 1);
   assert.equal(actReady.items[0].projectName, 'Graph Lab');
 
-  const achReady = await activityService.loadAchievementsFeed();
+  const achReady = await activityService.loadAchievementsFeed('token-user-1', 1);
   assert.equal(achReady.backendStatus, 'backend-ready');
   assert.equal(achReady.summary.unlockedCount, 1);
+
+  // User-scoped cache isolation: user 1 activity must not leak into user 2's 404 fallback
+  window.localStorage.setItem(
+    'codespacce-dashboard-activity-v2:user-1',
+    JSON.stringify([
+      {
+        id: 'secret-u1',
+        type: 'project_opened',
+        projectId: '1',
+        projectName: 'User1Secret',
+        languageId: 'python',
+        summary: 'Opened User1Secret',
+        timestamp: 1000,
+        isDemo: false,
+      },
+    ])
+  );
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.endsWith('/projects')) return makeJsonResponse(200, []);
+    if (target.endsWith('/activity')) return makeJsonResponse(404, { detail: 'Not found' });
+    return makeJsonResponse(404, { detail: 'Not found' });
+  };
+  const user2Act = await activityService.loadActivityFeed('token-user-2', 2);
+  assert.equal(user2Act.backendStatus, 'backend-unavailable');
+  assert.equal(user2Act.items.length, 0);
 
   // HTTP 401 -> explicit unauthorized error
   globalThis.fetch = async (url) => {
@@ -238,7 +280,7 @@ test('2. activityService probes /activity & /achievements honestly across 404 un
     return makeJsonResponse(401, { detail: 'Session expired' });
   };
 
-  const actUnauthorized = await activityService.loadActivityFeed();
+  const actUnauthorized = await activityService.loadActivityFeed('token-user-1', 1);
   assert.equal(actUnauthorized.backendStatus, 'unauthorized');
   assert.ok(actUnauthorized.errorMessage);
 });

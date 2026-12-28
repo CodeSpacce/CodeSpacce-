@@ -31,16 +31,71 @@ export interface WorkspaceFolder {
   updatedAt: number;
 }
 
+export interface BackendFolder {
+  id: number;
+  name: string;
+  project_id: number;
+  parent_folder_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackendFileSummary {
+  id: number;
+  name: string;
+  file_path: string;
+  language: string;
+  project_id: number;
+  folder_id: number | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackendFile extends BackendFileSummary {
+  content: string | null;
+}
+
+export interface FolderCreateInput {
+  name: string;
+  parent_folder_id?: number | null;
+}
+
+export interface FolderUpdateInput {
+  name?: string;
+  parent_folder_id?: number | null;
+}
+
+export interface FileCreateInput {
+  name: string;
+  language: string;
+  content?: string | null;
+  folder_id?: number | null;
+  file_path?: string;
+}
+
+export interface FileUpdateInput {
+  name?: string;
+  language?: string;
+  content?: string | null;
+  expected_version: number;
+}
+
+export interface FileMoveInput {
+  folder_id: number | null;
+}
+
 export interface WorkspaceFile {
   id: string;
   name: string;
   filePath?: string;
-  folderId?: string | null;
+  folderId?: string | number | null;
   languageId: LanguageId;
   content: string;
   savedContent: string;
   compilerVersion: string;
   version?: number;
+  contentLoaded?: boolean;
   createdAt: number;
   updatedAt: number;
 }

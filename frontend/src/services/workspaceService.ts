@@ -1,8 +1,22 @@
-import { apiRequest, apiRequestBlob, ApiClientError, type BlobDownloadResponse, isApiConfigured } from '../api/client';
+import {
+  apiRequest,
+  apiRequestBlob,
+  ApiClientError,
+  type BlobDownloadResponse,
+  isApiConfigured,
+} from '../api/client';
 import { API_ENDPOINTS } from '../api/endpoints';
 import type { DashboardProject } from '../types/dashboard';
 import type {
+  BackendFile,
+  BackendFileSummary,
+  BackendFolder,
+  FileCreateInput,
+  FileMoveInput,
+  FileUpdateInput,
   FileVersionConflictInfo,
+  FolderCreateInput,
+  FolderUpdateInput,
   LanguageId,
   WorkspaceFile,
   WorkspaceFolder,
@@ -15,64 +29,22 @@ import type {
 import { resolveFolderPaths } from '../utils/folderTree';
 import {
   getLanguageById,
+  inferLanguageFromFileName,
   normalizeCompilerVersion,
 } from '../utils/languages';
 import { loadWorkspaceFiles, saveWorkspaceFiles } from '../utils/workspace';
 import { createStoredZipBlob, sanitizeArchiveName } from '../utils/zipArchive';
 import {
-  type BackendFileSummaryResponse,
   type BackendProjectResponse,
   mapBackendProject,
-  normalizeBackendLanguage,
 } from './dashboardService';
 
-export interface BackendFileDetailResponse extends BackendFileSummaryResponse {
+export const WORKSPACE_CONTENT_TIMEOUT_MS = 45_000;
+export const WORKSPACE_TREE_TIMEOUT_MS = 30_000;
+
+export interface BackendFileDetailResponse extends Omit<BackendFileSummary, 'version'> {
   content: string | null;
   version?: number | null;
-}
-
-export function parseFileConflictError(
-  error: unknown,
-  file: Pick<WorkspaceFile, 'id' | 'name'>
-): FileVersionConflictInfo | null {
-  if (!(error instanceof ApiClientError) || error.status !== 409) {
-    return null;
-  }
-
-  let expectedVersion: number | null = null;
-  let currentVersion: number | null = null;
-  let currentUpdatedAt: string | null = null;
-
-  if (error.details && typeof error.details === 'object' && 'conflict' in error.details) {
-    const conflict = (error.details as { conflict?: unknown }).conflict;
-    if (conflict && typeof conflict === 'object') {
-      const record = conflict as {
-        expected_version?: unknown;
-        current_version?: unknown;
-        current_updated_at?: unknown;
-      };
-      if (typeof record.expected_version === 'number' && Number.isFinite(record.expected_version)) {
-        expectedVersion = record.expected_version;
-      }
-      if (typeof record.current_version === 'number' && Number.isFinite(record.current_version)) {
-        currentVersion = record.current_version;
-      }
-      if (typeof record.current_updated_at === 'string' && record.current_updated_at.trim()) {
-        currentUpdatedAt = record.current_updated_at.trim();
-      }
-    }
-  }
-
-  return {
-    fileId: file.id,
-    fileName: file.name,
-    message:
-      error.message ||
-      `${file.name} was modified concurrently on the server. Reload the latest version before saving.`,
-    expectedVersion,
-    currentVersion,
-    currentUpdatedAt,
-  };
 }
 
 export interface BackendFolderResponse {
@@ -90,22 +62,105 @@ export interface WorkspacePersistenceResult {
   error?: string;
 }
 
+export function parseFileConflictError(
+  error: unknown,
+  file: Pick<WorkspaceFile, 'id' | 'name'>
+): FileVersionConflictInfo | null {
+  if (!(error instanceof ApiClientError) || error.status !== 409) {
+    return null;
+  }
+
+  let expectedVersion: number | null = null;
+  let currentVersion: number | null = null;
+  let currentUpdatedAt: string | null = null;
+
+  const conflictSource =
+    error.conflict ??
+    (error.details && typeof error.details === 'object' && 'conflict' in error.details
+      ? (error.details as { conflict?: unknown }).conflict
+      : null);
+
+  if (conflictSource && typeof conflictSource === 'object') {
+    const record = conflictSource as {
+      expected_version?: unknown;
+      current_version?: unknown;
+      current_updated_at?: unknown;
+    };
+    if (typeof record.expected_version === 'number' && Number.isFinite(record.expected_version)) {
+      expectedVersion = record.expected_version;
+    }
+    if (typeof record.current_version === 'number' && Number.isFinite(record.current_version)) {
+      currentVersion = record.current_version;
+    }
+    if (typeof record.current_updated_at === 'string' && record.current_updated_at.trim()) {
+      currentUpdatedAt = record.current_updated_at.trim();
+    }
+  }
+
+  return {
+    fileId: file.id,
+    fileName: file.name,
+    message:
+      error.message ||
+      `${file.name} was modified concurrently on the server. Reload the latest version before saving.`,
+    expectedVersion,
+    currentVersion,
+    currentUpdatedAt,
+  };
+}
+
 function parseTimestamp(iso: string | undefined, fallback = Date.now()): number {
   if (!iso) return fallback;
   const parsed = Date.parse(iso);
   return Number.isNaN(parsed) ? fallback : parsed;
 }
 
+function requireWorkspaceToken(accessToken?: string | null): string {
+  if (!accessToken) {
+    throw new ApiClientError({
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required to access project files.',
+    });
+  }
+  return accessToken;
+}
+
+function normalizeLanguageId(rawLanguage: string, fileName: string): LanguageId {
+  const lowered = rawLanguage.trim().toLowerCase();
+  if (lowered === 'c++' || lowered === 'cpp') return 'cpp';
+  if (lowered === 'js' || lowered === 'javascript' || lowered === 'node') return 'javascript';
+  if (lowered === 'py' || lowered === 'python') return 'python';
+  if (lowered === 'rb' || lowered === 'ruby') return 'ruby';
+  if (lowered === 'golang' || lowered === 'go') return 'go';
+  if (lowered === 'htm' || lowered === 'html') return 'html';
+  const known: ReadonlySet<string> = new Set([
+    'c',
+    'cpp',
+    'python',
+    'html',
+    'css',
+    'javascript',
+    'java',
+    'php',
+    'ruby',
+    'go',
+  ]);
+  if (known.has(lowered)) {
+    return lowered as LanguageId;
+  }
+  return inferLanguageFromFileName(fileName) ?? 'python';
+}
+
 export function mapBackendFileToWorkspaceFile(
-  file: BackendFileDetailResponse | BackendFileSummaryResponse,
+  file: BackendFile | BackendFileDetailResponse | BackendFileSummary,
   fallbackContent = ''
 ): WorkspaceFile {
-  const languageId = normalizeBackendLanguage(file.language, file.name);
+  const languageId = normalizeLanguageId(file.language, file.name);
   const lang = getLanguageById(languageId);
   const content = 'content' in file && typeof file.content === 'string' ? file.content : fallbackContent;
   const createdAt = parseTimestamp(file.created_at);
   const updatedAt = parseTimestamp(file.updated_at, createdAt);
-
   const version =
     'version' in file && typeof file.version === 'number' && Number.isFinite(file.version)
       ? file.version
@@ -114,16 +169,15 @@ export function mapBackendFileToWorkspaceFile(
   return {
     id: String(file.id),
     name: file.name,
-    filePath: file.file_path || file.name,
-    folderId:
-      file.folder_id !== null && file.folder_id !== undefined ? String(file.folder_id) : null,
     languageId,
     content,
     savedContent: content,
     compilerVersion: lang.defaultCompiler,
-    ...(version !== undefined ? { version } : {}),
     createdAt,
     updatedAt,
+    ...(version !== undefined ? { version } : {}),
+    folderId: file.folder_id as unknown as WorkspaceFile['folderId'],
+    filePath: file.file_path || file.name,
   };
 }
 
@@ -152,15 +206,178 @@ function getLocalFoldersStorageKey(projectId?: string): string {
 }
 
 export const workspaceService = {
+  // --- A4 Backend Folder APIs ---
+
+  async listFolders(
+    projectId: string | number,
+    accessToken?: string | null,
+    signal?: AbortSignal
+  ): Promise<BackendFolder[]> {
+    const token = requireWorkspaceToken(accessToken);
+    return apiRequest<BackendFolder[]>(API_ENDPOINTS.folders.list(projectId), {
+      method: 'GET',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      retryTransientGet: true,
+      timeoutMs: WORKSPACE_TREE_TIMEOUT_MS,
+      signal,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  async createFolder(
+    projectId: string | number,
+    input: FolderCreateInput,
+    accessToken?: string | null
+  ): Promise<BackendFolder> {
+    const token = requireWorkspaceToken(accessToken);
+    return apiRequest<BackendFolder>(API_ENDPOINTS.folders.create(projectId), {
+      method: 'POST',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(input),
+    });
+  },
+
+  async renameFolder(
+    projectId: string | number,
+    folderId: string | number,
+    input: FolderUpdateInput,
+    accessToken?: string | null
+  ): Promise<BackendFolder> {
+    const token = requireWorkspaceToken(accessToken);
+    return apiRequest<BackendFolder>(API_ENDPOINTS.folders.byId(projectId, folderId), {
+      method: 'PATCH',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteFolder(
+    projectId: string | number,
+    folderId: string | number,
+    accessToken?: string | null
+  ): Promise<void> {
+    const token = requireWorkspaceToken(accessToken);
+    await apiRequest<null>(API_ENDPOINTS.folders.byId(projectId, folderId), {
+      method: 'DELETE',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      timeoutMs: WORKSPACE_TREE_TIMEOUT_MS,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  // --- A4 Backend File APIs ---
+
+  async listFiles(
+    projectId: string | number,
+    accessToken?: string | null,
+    signal?: AbortSignal
+  ): Promise<BackendFileSummary[]> {
+    const token = requireWorkspaceToken(accessToken);
+    return apiRequest<BackendFileSummary[]>(API_ENDPOINTS.files.list(projectId), {
+      method: 'GET',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      retryTransientGet: true,
+      timeoutMs: WORKSPACE_TREE_TIMEOUT_MS,
+      signal,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  async getFile(
+    projectId: string | number,
+    fileId: string | number,
+    accessToken?: string | null,
+    signal?: AbortSignal
+  ): Promise<BackendFile> {
+    const token = requireWorkspaceToken(accessToken);
+    return apiRequest<BackendFile>(API_ENDPOINTS.files.byId(projectId, fileId), {
+      method: 'GET',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      retryTransientGet: true,
+      timeoutMs: WORKSPACE_CONTENT_TIMEOUT_MS,
+      signal,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  async createFile(
+    projectId: string | number,
+    input: FileCreateInput,
+    accessToken?: string | null
+  ): Promise<BackendFile> {
+    const token = requireWorkspaceToken(accessToken);
+    return apiRequest<BackendFile>(API_ENDPOINTS.files.create(projectId), {
+      method: 'POST',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      timeoutMs: WORKSPACE_CONTENT_TIMEOUT_MS,
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(input),
+    });
+  },
+
+  async updateFile(
+    projectId: string | number,
+    fileId: string | number,
+    input: FileUpdateInput,
+    accessToken?: string | null
+  ): Promise<BackendFile> {
+    const token = requireWorkspaceToken(accessToken);
+    return apiRequest<BackendFile>(API_ENDPOINTS.files.byId(projectId, fileId), {
+      method: 'PATCH',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      timeoutMs: WORKSPACE_CONTENT_TIMEOUT_MS,
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(input),
+    });
+  },
+
+  async moveFile(
+    projectId: string | number,
+    fileId: string | number,
+    input: FileMoveInput,
+    accessToken?: string | null
+  ): Promise<BackendFile> {
+    const token = requireWorkspaceToken(accessToken);
+    return apiRequest<BackendFile>(API_ENDPOINTS.files.move(projectId, fileId), {
+      method: 'PATCH',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteFile(
+    projectId: string | number,
+    fileId: string | number,
+    accessToken?: string | null
+  ): Promise<void> {
+    const token = requireWorkspaceToken(accessToken);
+    await apiRequest<null>(API_ENDPOINTS.files.byId(projectId, fileId), {
+      method: 'DELETE',
+      credentials: 'include',
+      retryOnUnauthorized: true,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  // --- Remote / Local Persistence & ZIP Export Helpers ---
+
   isRemoteProject(projectId?: string | null, accessToken?: string | null): boolean {
     if (!isApiConfigured() || !accessToken) return false;
     return Boolean(projectId && /^\d+$/.test(projectId));
   },
 
-  /**
-   * Remote file saving requires a configured backend, an active backend session,
-   * and numeric backend project/file IDs matching /projects/{project_id}/files/{file_id}.
-   */
   isRemotePersistenceAvailable(
     projectId?: string | null,
     fileId?: string | null,
@@ -191,7 +408,11 @@ export const workspaceService = {
       const openTabIds = rawTabs ? (JSON.parse(rawTabs) as string[]) : null;
       return { files: normalizedFiles, activeFileId: activeId, openTabIds };
     } catch {
-      return { files: normalizedFiles, activeFileId: normalizedFiles[0]?.id ?? null, openTabIds: null };
+      return {
+        files: normalizedFiles,
+        activeFileId: normalizedFiles[0]?.id ?? null,
+        openTabIds: null,
+      };
     }
   },
 
@@ -204,6 +425,7 @@ export const workspaceService = {
     if (!fileSave.ok) {
       return { source: 'local', savedAt: Date.now(), error: fileSave.error };
     }
+
     try {
       if (activeFileId) {
         window.localStorage.setItem('codespacce-active-file-id', activeFileId);
@@ -221,10 +443,10 @@ export const workspaceService = {
     }
   },
 
-  async listRemoteFileSummaries(projectId: string): Promise<BackendFileSummaryResponse[]> {
-    const summaries = await apiRequest<BackendFileSummaryResponse[]>(
+  async listRemoteFileSummaries(projectId: string): Promise<BackendFileSummary[]> {
+    const summaries = await apiRequest<BackendFileSummary[]>(
       API_ENDPOINTS.projects.files(projectId),
-      { method: 'GET' }
+      { method: 'GET', retryTransientGet: true }
     );
     return Array.isArray(summaries) ? summaries : [];
   },
@@ -233,10 +455,11 @@ export const workspaceService = {
     const [project, files] = await Promise.all([
       apiRequest<BackendProjectResponse>(API_ENDPOINTS.projects.byId(projectId), {
         method: 'GET',
+        retryTransientGet: true,
       }),
       this.listRemoteFileSummaries(projectId).catch(() => []),
     ]);
-    return mapBackendProject(project, files);
+    return mapBackendProject(project, { fileCount: files.length });
   },
 
   async loadRemoteFiles(projectId: string): Promise<WorkspaceFile[]> {
@@ -250,7 +473,7 @@ export const workspaceService = {
       summaries.map((summary) =>
         apiRequest<BackendFileDetailResponse>(
           API_ENDPOINTS.projects.fileById(projectId, summary.id),
-          { method: 'GET' }
+          { method: 'GET', retryTransientGet: true }
         )
       )
     );
@@ -296,7 +519,7 @@ export const workspaceService = {
   async loadRemoteFolders(projectId: string): Promise<WorkspaceFolder[]> {
     const rawFolders = await apiRequest<BackendFolderResponse[]>(
       API_ENDPOINTS.projects.folders(projectId),
-      { method: 'GET' }
+      { method: 'GET', retryTransientGet: true }
     );
     if (!Array.isArray(rawFolders) || rawFolders.length === 0) {
       return [];
@@ -439,7 +662,7 @@ export const workspaceService = {
   async renameRemoteFile(
     projectId: string,
     fileId: string,
-    params: { name: string; languageId?: LanguageId }
+    params: { name: string; languageId?: LanguageId; expectedVersion?: number }
   ): Promise<WorkspaceFile> {
     const updated = await apiRequest<BackendFileDetailResponse>(
       API_ENDPOINTS.projects.fileById(projectId, fileId),
@@ -448,6 +671,7 @@ export const workspaceService = {
         body: JSON.stringify({
           name: params.name,
           ...(params.languageId ? { language: params.languageId } : {}),
+          expected_version: params.expectedVersion ?? 1,
         }),
       }
     );
@@ -457,7 +681,7 @@ export const workspaceService = {
   async fetchRemoteFile(projectId: string, fileId: string): Promise<WorkspaceFile> {
     const detailed = await apiRequest<BackendFileDetailResponse>(
       API_ENDPOINTS.projects.fileById(projectId, fileId),
-      { method: 'GET' }
+      { method: 'GET', retryTransientGet: true }
     );
     return mapBackendFileToWorkspaceFile(detailed);
   },
@@ -471,7 +695,7 @@ export const workspaceService = {
           name: file.name,
           language: file.languageId,
           content: file.content,
-          ...(typeof file.version === 'number' ? { expected_version: file.version } : {}),
+          expected_version: typeof file.version === 'number' ? file.version : 1,
         }),
       }
     );

@@ -258,8 +258,11 @@ export function deriveAchievementsFromTelemetry(
 }
 
 export const activityService = {
-  async loadActivityFeed(): Promise<ActivityFeedResult> {
-    const snapshot = await dashboardService.loadDashboardSnapshot();
+  async loadActivityFeed(
+    accessToken?: string | null,
+    userId?: string | number | null
+  ): Promise<ActivityFeedResult> {
+    const snapshot = await dashboardService.loadDashboardSnapshot(accessToken, userId);
 
     if (!isApiConfigured()) {
       return {
@@ -273,7 +276,13 @@ export const activityService = {
     }
 
     try {
-      const payload = await apiRequest<unknown>(ACTIVITY_ENDPOINT);
+      const payload = await apiRequest<unknown>(ACTIVITY_ENDPOINT, {
+        method: 'GET',
+        credentials: 'include',
+        retryOnUnauthorized: true,
+        retryTransientGet: true,
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+      });
       const remoteItems = normalizeRemoteActivityItems(payload);
       if (remoteItems !== null) {
         return {
@@ -319,8 +328,11 @@ export const activityService = {
     }
   },
 
-  async loadAchievementsFeed(): Promise<AchievementsFeedResult> {
-    const snapshot = await dashboardService.loadDashboardSnapshot();
+  async loadAchievementsFeed(
+    accessToken?: string | null,
+    userId?: string | number | null
+  ): Promise<AchievementsFeedResult> {
+    const snapshot = await dashboardService.loadDashboardSnapshot(accessToken, userId);
     const computed = deriveAchievementsFromTelemetry(snapshot.projects, snapshot.activities);
     const buildSummary = (items: AchievementItem[]) => ({
       unlockedCount: items.filter((item) => item.unlocked).length,
@@ -341,7 +353,13 @@ export const activityService = {
     }
 
     try {
-      const payload = await apiRequest<unknown>(ACHIEVEMENTS_ENDPOINT);
+      const payload = await apiRequest<unknown>(ACHIEVEMENTS_ENDPOINT, {
+        method: 'GET',
+        credentials: 'include',
+        retryOnUnauthorized: true,
+        retryTransientGet: true,
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+      });
       const remoteItems = normalizeRemoteAchievements(payload);
       if (remoteItems !== null) {
         return {

@@ -1,5 +1,14 @@
 import type { WorkspaceFile, WorkspaceFolder } from '../types/workspace';
 
+function normalizeFolderId(folderId: string | number | null | undefined): string | null {
+  if (folderId === null || folderId === undefined) return null;
+  if (typeof folderId === 'number') {
+    return Number.isFinite(folderId) ? String(folderId) : null;
+  }
+  const trimmed = folderId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export interface FolderBreadcrumbItem {
   id: string | null;
   name: string;
@@ -98,12 +107,13 @@ export function getParentFolderId(
 
 export function getFolderAncestorIds(
   folders: ReadonlyArray<WorkspaceFolder>,
-  folderId: string | null | undefined,
+  folderId: string | number | null | undefined,
   includeSelf = true
 ): string[] {
-  if (!folderId) return [];
+  const normalizedId = normalizeFolderId(folderId);
+  if (!normalizedId) return [];
   const byId = new Map(folders.map((f) => [f.id, f]));
-  const start = byId.get(folderId);
+  const start = byId.get(normalizedId);
   if (!start) return [];
 
   const ancestors: string[] = [];
@@ -131,7 +141,7 @@ export function getAncestorFolderIdsForFile(
   if (!file) return [];
   const pathLookup = new Map(folders.map((f) => [f.path, f.id]));
 
-  let cursorId: string | null = file.folderId ?? null;
+  let cursorId: string | null = normalizeFolderId(file.folderId);
   if (!cursorId && file.filePath && file.filePath.includes('/')) {
     const parentPath = file.filePath.slice(0, file.filePath.lastIndexOf('/'));
     cursorId = pathLookup.get(parentPath) ?? null;
@@ -183,13 +193,14 @@ export function validateFolderName(
 export function expandFolderAndAncestors(
   folders: ReadonlyArray<WorkspaceFolder>,
   existingExpandedIds: ReadonlyArray<string>,
-  targetFolderId: string | null | undefined
+  targetFolderId: string | number | null | undefined
 ): string[] {
-  if (!targetFolderId) {
+  const normalizedTargetId = normalizeFolderId(targetFolderId);
+  if (!normalizedTargetId) {
     return [...existingExpandedIds];
   }
   const nextExpanded = new Set(existingExpandedIds);
-  for (const id of getFolderAncestorIds(folders, targetFolderId, true)) {
+  for (const id of getFolderAncestorIds(folders, normalizedTargetId, true)) {
     nextExpanded.add(id);
   }
   return [...nextExpanded];
@@ -259,7 +270,7 @@ export function validateFileMove(
     return 'Selected destination folder does not exist.';
   }
 
-  const currentFolderId = file.folderId ?? null;
+  const currentFolderId = normalizeFolderId(file.folderId);
   const isVirtualPathOnly =
     currentFolderId === null && Boolean(file.filePath && file.filePath.includes('/'));
   if (currentFolderId === normalizedTargetId && !isVirtualPathOnly) {
@@ -274,7 +285,7 @@ export function validateFileMove(
   const hasDuplicate = files.some(
     (other) =>
       other.id !== file.id &&
-      (((other.folderId ?? null) === normalizedTargetId && other.name === file.name) ||
+      ((normalizeFolderId(other.folderId) === normalizedTargetId && other.name === file.name) ||
         (other.filePath !== undefined && other.filePath === resolvedPath))
   );
   if (hasDuplicate) {
@@ -333,8 +344,9 @@ export function resolveFileDisplayPath(
   if (file.filePath && file.filePath.trim()) {
     return file.filePath;
   }
-  if (file.folderId) {
-    const folder = folders.find((f) => f.id === file.folderId);
+  const normalizedFolderId = normalizeFolderId(file.folderId);
+  if (normalizedFolderId) {
+    const folder = folders.find((f) => f.id === normalizedFolderId);
     if (folder) {
       return `${folder.path}/${file.name}`;
     }
@@ -357,8 +369,9 @@ function mergeVirtualFoldersFromFiles(
   const resolvedFileFolderMap = new Map<string, string | null>();
 
   for (const file of files) {
-    if (file.folderId && folderById.has(file.folderId)) {
-      resolvedFileFolderMap.set(file.id, file.folderId);
+    const normalizedFolderId = normalizeFolderId(file.folderId);
+    if (normalizedFolderId && folderById.has(normalizedFolderId)) {
+      resolvedFileFolderMap.set(file.id, normalizedFolderId);
       continue;
     }
 

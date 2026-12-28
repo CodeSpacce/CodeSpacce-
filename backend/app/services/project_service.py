@@ -1,4 +1,4 @@
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.integrations.backend_contracts import ROLE_RANK, ProjectRole
@@ -82,21 +82,21 @@ def create_project(db: Session, *, owner_id: int, data: ProjectCreate) -> Projec
     return project
 
 
-def list_user_projects(
+def list_user_projects_paginated(
     db: Session,
     *,
     owner_id: int,
+    limit: int | None = None,
+    offset: int = 0,
     q: str | None = None,
-) -> list[Project]:
-    """Return all projects owned by or shared with the authenticated user."""
+) -> tuple[list[Project], int | None]:
+    """Return projects accessible to the user with optional search and SQL pagination."""
     member_project_ids = select(ProjectMember.project_id).where(
         ProjectMember.user_id == owner_id
     )
-    stmt = select(Project).where(
-        or_(
-            Project.owner_id == owner_id,
-            Project.id.in_(member_project_ids),
-        )
+    where_clause = or_(
+        Project.owner_id == owner_id,
+        Project.id.in_(member_project_ids),
     )
     cleaned_q = q.strip() if q else ""
     if cleaned_q:
@@ -106,14 +106,39 @@ def list_user_projects(
             .replace("_", "\\_")
         )
         pattern = f"%{escaped_q}%"
-        stmt = stmt.where(
+        where_clause = and_(
+            where_clause,
             or_(
                 Project.name.ilike(pattern, escape="\\"),
                 Project.description.ilike(pattern, escape="\\"),
-            )
+            ),
         )
-    stmt = stmt.order_by(Project.created_at.desc(), Project.id.desc())
-    return list(db.scalars(stmt).all())
+    total: int | None = None
+    if limit is not None:
+        total = db.scalar(select(func.count(Project.id)).where(where_clause)) or 0
+
+    stmt = (
+        select(Project)
+        .where(where_clause)
+        .order_by(Project.created_at.desc(), Project.id.desc())
+    )
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+
+    return list(db.scalars(stmt).all()), total
+
+
+def list_user_projects(
+    db: Session,
+    *,
+    owner_id: int,
+    q: str | None = None,
+) -> list[Project]:
+    """Return all projects owned by or shared with the authenticated user."""
+    projects, _ = list_user_projects_paginated(db, owner_id=owner_id, q=q)
+    return projects
 
 
 def update_project(

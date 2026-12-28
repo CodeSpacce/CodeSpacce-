@@ -34,6 +34,11 @@ export default function Modal({
   const descriptionId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -43,13 +48,17 @@ export default function Modal({
     document.body.style.overflow = 'hidden';
 
     const focusTimer = window.requestAnimationFrame(() => {
-      dialogRef.current?.focus({ preventScroll: true });
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      if (!dialog.contains(document.activeElement)) {
+        dialog.focus({ preventScroll: true });
+      }
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
 
@@ -61,7 +70,7 @@ export default function Modal({
       document.body.style.overflow = previousOverflow;
       previousFocusRef.current?.focus?.({ preventScroll: true });
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open || typeof document === 'undefined') {
     return null;

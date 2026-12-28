@@ -1,6 +1,7 @@
-import { apiRequest, isApiConfigured } from '../api/client';
+import { ApiClientError, apiRequest, isApiConfigured } from '../api/client';
 import { API_ENDPOINTS } from '../api/endpoints';
 import type {
+  BackendProjectResponse,
   CreateProjectErrors,
   CreateProjectInput,
   DashboardActivityItem,
@@ -9,31 +10,22 @@ import type {
   DashboardProject,
   DashboardSnapshot,
   ProjectViewMode,
+  RenameProjectInput,
 } from '../types/dashboard';
 import type { LanguageId } from '../types/workspace';
 import { detectLanguageFromFilename, getLanguageById, LANGUAGES } from '../utils/languages';
 
 const PROJECTS_STORAGE_KEY = 'codespacce-dashboard-projects-v1';
-const ACTIVITY_STORAGE_KEY = 'codespacce-dashboard-activity-v1';
-const SESSION_ACTIVITY_KEY = 'codespacce-backend-session-activity-v1';
-const NOTIFICATIONS_STORAGE_KEY = 'codespacce-dashboard-notifications-v1';
-const SESSION_NOTIFICATIONS_KEY = 'codespacce-backend-session-notifications-v1';
-const LAST_OPENED_STORAGE_KEY = 'codespacce-project-last-opened-v1';
-const PROJECT_LANG_CACHE_KEY = 'codespacce-project-language-cache-v1';
+const PROJECT_UI_META_PREFIX = 'codespacce-project-ui-meta-v2';
+const ACTIVITY_STORAGE_PREFIX = 'codespacce-dashboard-activity-v2';
+const NOTIFICATIONS_STORAGE_PREFIX = 'codespacce-dashboard-notifications-v2';
 export const VIEW_MODE_STORAGE_KEY = 'codespacce-dashboard-view-mode';
 
 export const PROJECT_NAME_MIN_LENGTH = 2;
 export const PROJECT_NAME_MAX_LENGTH = 60;
 export const PROJECT_DESCRIPTION_MAX_LENGTH = 160;
 
-export interface BackendProjectResponse {
-  id: number;
-  name: string;
-  description: string | null;
-  owner_id: number;
-  created_at: string;
-  updated_at: string;
-}
+export type { BackendProjectResponse };
 
 export interface BackendFileSummaryResponse {
   id: number;
@@ -72,15 +64,6 @@ export function normalizeBackendLanguage(rawLanguage: string | null | undefined,
     return detectLanguageFromFilename(fileName);
   }
   return 'cpp';
-}
-
-function parseTimestamp(isoOrMs: string | number | undefined, fallback = Date.now()): number {
-  if (typeof isoOrMs === 'number' && Number.isFinite(isoOrMs)) return isoOrMs;
-  if (typeof isoOrMs === 'string') {
-    const parsed = Date.parse(isoOrMs);
-    if (!Number.isNaN(parsed)) return parsed;
-  }
-  return fallback;
 }
 
 function createSeedProjects(now: number): DashboardProject[] {
@@ -162,57 +145,6 @@ function writeJson<T>(key: string, value: T, storage: 'local' | 'session' = 'loc
   }
 }
 
-function getLastOpenedMap(): Record<string, number> {
-  return readJson<Record<string, number>>(LAST_OPENED_STORAGE_KEY) ?? {};
-}
-
-function setProjectLastOpened(projectId: string, timestamp: number): void {
-  const map = getLastOpenedMap();
-  map[projectId] = timestamp;
-  writeJson(LAST_OPENED_STORAGE_KEY, map);
-}
-
-function getProjectLanguageCache(): Record<string, LanguageId> {
-  return readJson<Record<string, LanguageId>>(PROJECT_LANG_CACHE_KEY) ?? {};
-}
-
-function setProjectLanguageCache(projectId: string, languageId: LanguageId): void {
-  const map = getProjectLanguageCache();
-  map[projectId] = languageId;
-  writeJson(PROJECT_LANG_CACHE_KEY, map);
-}
-
-export function mapBackendProject(
-  project: BackendProjectResponse,
-  files: ReadonlyArray<BackendFileSummaryResponse> = [],
-  preferredLanguage?: LanguageId
-): DashboardProject {
-  const projectKey = String(project.id);
-  const createdAt = parseTimestamp(project.created_at);
-  const updatedAt = parseTimestamp(project.updated_at, createdAt);
-  const lastOpenedMap = getLastOpenedMap();
-  const langCache = getProjectLanguageCache();
-
-  const firstFile = files[0];
-  const inferredLanguage = firstFile
-    ? normalizeBackendLanguage(firstFile.language, firstFile.name)
-    : preferredLanguage ?? langCache[projectKey] ?? 'cpp';
-
-  return {
-    id: projectKey,
-    name: project.name,
-    languageId: inferredLanguage,
-    description: project.description ?? undefined,
-    fileCount: files.length,
-    createdAt,
-    updatedAt,
-    lastOpenedAt: lastOpenedMap[projectKey] ?? updatedAt,
-    ownerId: project.owner_id,
-    source: 'backend',
-    isDemo: false,
-  };
-}
-
 export function validateCreateProjectInput(
   input: CreateProjectInput,
   existingProjects: ReadonlyArray<DashboardProject>
@@ -256,9 +188,112 @@ export function formatRelativeTime(timestamp: number, now = Date.now()): string 
   return new Date(timestamp).toLocaleDateString();
 }
 
+interface ProjectUiMetadata {
+  languageId?: LanguageId;
+  fileCount?: number;
+  lastOpenedAt?: number;
+}
+
+function resolveUserNamespace(userId?: string | number | null): string | null {
+  if (!isApiConfigured()) {
+    return 'demo';
+  }
+  if (userId === undefined || userId === null) {
+    return null;
+  }
+  const normalized = String(userId).trim();
+  return normalized ? `user-${normalized}` : null;
+}
+
+function scopedKey(prefix: string, userId?: string | number | null): string | null {
+  const ns = resolveUserNamespace(userId);
+  return ns ? `${prefix}:${ns}` : null;
+}
+
+function readProjectUiMetaMap(userId?: string | number | null): Record<string, ProjectUiMetadata> {
+  const key = scopedKey(PROJECT_UI_META_PREFIX, userId);
+  if (!key) return {};
+  const parsed = readJson<unknown>(key);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {};
+  }
+  return parsed as Record<string, ProjectUiMetadata>;
+}
+
+function updateProjectUiMeta(
+  projectId: string,
+  patch: ProjectUiMetadata,
+  userId?: string | number | null
+): void {
+  const key = scopedKey(PROJECT_UI_META_PREFIX, userId);
+  if (!key) return;
+  const map = readProjectUiMetaMap(userId);
+  map[projectId] = { ...map[projectId], ...patch };
+  writeJson(key, map);
+}
+
+function removeProjectUiMeta(projectId: string, userId?: string | number | null): void {
+  const key = scopedKey(PROJECT_UI_META_PREFIX, userId);
+  if (!key) return;
+  const map = readProjectUiMetaMap(userId);
+  if (projectId in map) {
+    delete map[projectId];
+    writeJson(key, map);
+  }
+}
+
+function readScopedArray<T>(prefix: string, userId?: string | number | null): T[] | null {
+  const key = scopedKey(prefix, userId);
+  if (!key) return null;
+  const parsed = readJson<unknown>(key);
+  return Array.isArray(parsed) ? (parsed as T[]) : null;
+}
+
+function writeScopedArray<T>(
+  prefix: string,
+  value: T[],
+  userId?: string | number | null
+): void {
+  const key = scopedKey(prefix, userId);
+  if (!key) return;
+  writeJson(key, value);
+}
+
+export function mapBackendProject(
+  project: BackendProjectResponse,
+  meta?: ProjectUiMetadata
+): DashboardProject {
+  const createdMs = Date.parse(project.created_at) || Date.now();
+  const updatedMs = Date.parse(project.updated_at) || createdMs;
+  return {
+    id: String(project.id),
+    name: project.name,
+    languageId: meta?.languageId ?? 'python',
+    description: project.description ?? undefined,
+    fileCount: meta?.fileCount ?? 0,
+    ownerId: project.owner_id,
+    createdAt: createdMs,
+    updatedAt: updatedMs,
+    lastOpenedAt: meta?.lastOpenedAt ?? updatedMs,
+    source: 'backend',
+    isDemo: false,
+  };
+}
+
+function requireAccessToken(accessToken?: string | null): string {
+  if (!accessToken) {
+    throw new ApiClientError({
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required. Please sign in to manage projects.',
+    });
+  }
+  return accessToken;
+}
+
 export const dashboardService = {
-  isRemoteDashboardAvailable(): boolean {
-    return isApiConfigured();
+  isRemoteDashboardAvailable(accessToken?: string | null): boolean {
+    return Boolean(isApiConfigured() && (accessToken === undefined || accessToken));
   },
 
   loadViewMode(): ProjectViewMode {
@@ -299,47 +334,56 @@ export const dashboardService = {
     }
   },
 
-  async loadDashboardSnapshot(searchQuery?: string): Promise<DashboardSnapshot> {
+  async loadDashboardSnapshot(
+    accessToken?: string | null,
+    userId?: string | number | null,
+    signal?: AbortSignal,
+    searchQuery?: string
+  ): Promise<DashboardSnapshot> {
     if (isApiConfigured()) {
+      const token = requireAccessToken(accessToken);
+      if (resolveUserNamespace(userId) === null) {
+        throw new ApiClientError({
+          status: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Authenticated user identity is required to load dashboard.',
+        });
+      }
       const cleanedQuery = searchQuery?.trim();
       const projectsUrl = cleanedQuery
         ? API_ENDPOINTS.projects.search(cleanedQuery)
         : API_ENDPOINTS.projects.list;
-      const backendProjects = await apiRequest<BackendProjectResponse[]>(projectsUrl);
-
-      const fileLists = await Promise.all(
-        backendProjects.map(async (proj) => {
-          try {
-            return await apiRequest<BackendFileSummaryResponse[]>(
-              API_ENDPOINTS.projects.files(proj.id)
-            );
-          } catch {
-            return [];
-          }
-        })
+      const remoteProjects = await apiRequest<BackendProjectResponse[]>(
+        projectsUrl,
+        {
+          method: 'GET',
+          credentials: 'include',
+          retryOnUnauthorized: true,
+          retryTransientGet: true,
+          signal,
+          headers: { Authorization: `Bearer ${token}` },
+        }
       );
-
-      const projects = backendProjects.map((proj, index) =>
-        mapBackendProject(proj, fileLists[index] ?? [])
+      const uiMetaMap = readProjectUiMetaMap(userId);
+      const projects = remoteProjects.map((p) =>
+        mapBackendProject(p, uiMetaMap[String(p.id)])
       );
-
-      // No backend /activity or /notifications APIs exist yet: surface only real current-session events.
-      const activities = readJson<DashboardActivityItem[]>(SESSION_ACTIVITY_KEY, 'session') ?? [];
-      const notifications =
-        readJson<DashboardNotification[]>(SESSION_NOTIFICATIONS_KEY, 'session') ?? [];
+      const storedActivities = readScopedArray<DashboardActivityItem>(ACTIVITY_STORAGE_PREFIX, userId) ?? [];
+      const storedNotifications =
+        readScopedArray<DashboardNotification>(NOTIFICATIONS_STORAGE_PREFIX, userId) ?? [];
 
       return {
         projects: [...projects].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt),
-        activities: [...activities].sort((a, b) => b.timestamp - a.timestamp),
-        notifications: [...notifications].sort((a, b) => b.createdAt - a.createdAt),
+        activities: [...storedActivities].sort((a, b) => b.timestamp - a.timestamp),
+        notifications: [...storedNotifications].sort((a, b) => b.createdAt - a.createdAt),
         source: 'backend',
       };
     }
 
     const now = Date.now();
     const storedProjects = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY);
-    const storedActivities = readJson<DashboardActivityItem[]>(ACTIVITY_STORAGE_KEY);
-    const storedNotifications = readJson<DashboardNotification[]>(NOTIFICATIONS_STORAGE_KEY);
+    const storedActivities = readScopedArray<DashboardActivityItem>(ACTIVITY_STORAGE_PREFIX, 'demo');
+    const storedNotifications = readScopedArray<DashboardNotification>(NOTIFICATIONS_STORAGE_PREFIX, 'demo');
 
     const projects =
       Array.isArray(storedProjects) && storedProjects.length > 0
@@ -348,17 +392,12 @@ export const dashboardService = {
           ? storedProjects
           : createSeedProjects(now);
 
-    const activities = Array.isArray(storedActivities)
-      ? storedActivities
-      : createSeedActivities(now);
-
-    const notifications = Array.isArray(storedNotifications)
-      ? storedNotifications
-      : createSeedNotifications(now);
+    const activities = storedActivities ?? createSeedActivities(now);
+    const notifications = storedNotifications ?? createSeedNotifications(now);
 
     if (storedProjects === null) writeJson(PROJECTS_STORAGE_KEY, projects);
-    if (storedActivities === null) writeJson(ACTIVITY_STORAGE_KEY, activities);
-    if (storedNotifications === null) writeJson(NOTIFICATIONS_STORAGE_KEY, notifications);
+    if (storedActivities === null) writeScopedArray(ACTIVITY_STORAGE_PREFIX, activities, 'demo');
+    if (storedNotifications === null) writeScopedArray(NOTIFICATIONS_STORAGE_PREFIX, notifications, 'demo');
 
     return {
       projects: [...projects].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt),
@@ -368,9 +407,14 @@ export const dashboardService = {
     };
   },
 
-  async listProjects(): Promise<DashboardProject[]> {
+  async listProjects(
+    accessToken?: string | null,
+    userId?: string | number | null,
+    signal?: AbortSignal,
+    searchQuery?: string
+  ): Promise<DashboardProject[]> {
     if (isApiConfigured()) {
-      const snapshot = await this.loadDashboardSnapshot();
+      const snapshot = await this.loadDashboardSnapshot(accessToken, userId, signal, searchQuery);
       return snapshot.projects;
     }
     const stored = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY);
@@ -390,7 +434,40 @@ export const dashboardService = {
     return this.getLocalProjectById(projectId);
   },
 
-  async createProject(input: CreateProjectInput): Promise<{
+  async getRemoteProjectById(
+    projectId: string | number,
+    accessToken?: string | null,
+    userId?: string | number | null,
+    signal?: AbortSignal
+  ): Promise<DashboardProject> {
+    const token = requireAccessToken(accessToken);
+    if (resolveUserNamespace(userId) === null) {
+      throw new ApiClientError({
+        status: 401,
+        code: 'UNAUTHORIZED',
+        message: 'Authenticated user identity is required to load project.',
+      });
+    }
+    const project = await apiRequest<BackendProjectResponse>(
+      API_ENDPOINTS.projects.byId(projectId),
+      {
+        method: 'GET',
+        credentials: 'include',
+        retryOnUnauthorized: true,
+        retryTransientGet: true,
+        signal,
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    const uiMetaMap = readProjectUiMetaMap(userId);
+    return mapBackendProject(project, uiMetaMap[String(project.id)]);
+  },
+
+  async createProject(
+    input: CreateProjectInput,
+    accessToken?: string | null,
+    userId?: string | number | null
+  ): Promise<{
     project: DashboardProject;
     activity: DashboardActivityItem;
     notification: DashboardNotification;
@@ -398,42 +475,41 @@ export const dashboardService = {
     const lang = getLanguageById(input.languageId);
 
     if (isApiConfigured()) {
+      const token = requireAccessToken(accessToken);
       const created = await apiRequest<BackendProjectResponse>(API_ENDPOINTS.projects.create, {
         method: 'POST',
+        credentials: 'include',
+        retryOnUnauthorized: true,
+        headers: { Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           name: input.name.trim(),
-          description: input.description?.trim() || `${lang.name} workspace project`,
+          description: input.description?.trim() || null,
         }),
       });
-
-      const starterFile = await apiRequest<BackendFileSummaryResponse>(
-        API_ENDPOINTS.projects.files(created.id),
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            name: lang.defaultFileName,
-            file_path: lang.defaultFileName,
-            language: lang.id,
-            content: lang.starterCode,
-          }),
-        }
-      ).catch(() => null);
-
-      setProjectLanguageCache(String(created.id), lang.id);
-      const project = mapBackendProject(created, starterFile ? [starterFile] : [], lang.id);
-      setProjectLastOpened(project.id, project.createdAt);
+      const now = Date.now();
+      const uiMeta: ProjectUiMetadata = {
+        languageId: input.languageId,
+        fileCount: 0,
+        lastOpenedAt: now,
+      };
+      updateProjectUiMeta(String(created.id), uiMeta, userId);
+      const project = mapBackendProject(created, uiMeta);
 
       const activity = this.appendActivity({
         type: 'project_created',
         projectId: project.id,
         projectName: project.name,
         languageId: project.languageId,
-        summary: `Created ${lang.name} project on backend`,
+        summary: `Created new ${lang.name} project`,
+        isDemo: false,
+        userId,
       });
 
       const notification = this.appendNotification({
         title: `Created "${project.name}"`,
-        description: `${lang.name} project saved to PostgreSQL with ${lang.defaultFileName}.`,
+        description: 'Project saved to your workspace.',
+        isDemo: false,
+        userId,
       });
 
       return { project, activity, notification };
@@ -469,29 +545,91 @@ export const dashboardService = {
       projectId: project.id,
       projectName: project.name,
       languageId: project.languageId,
-      summary: `Created new ${lang.name} project locally`,
+      summary: `Created new ${lang.name} project`,
+      isDemo: true,
     });
 
     const notification = this.appendNotification({
       title: `Created "${project.name}"`,
       description: `${lang.name} starter project is ready to open in the IDE.`,
+      isDemo: true,
     });
 
     return { project, activity, notification };
   },
 
-  touchProjectOpened(projectId: string, projectName?: string, languageId?: LanguageId): void {
-    const now = Date.now();
-    setProjectLastOpened(projectId, now);
-
+  async renameProject(
+    projectId: string,
+    input: RenameProjectInput,
+    accessToken?: string | null,
+    userId?: string | number | null
+  ): Promise<DashboardProject> {
     if (isApiConfigured()) {
+      const token = requireAccessToken(accessToken);
+      const updated = await apiRequest<BackendProjectResponse>(
+        API_ENDPOINTS.projects.byId(projectId),
+        {
+          method: 'PATCH',
+          credentials: 'include',
+          retryOnUnauthorized: true,
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            name: input.name.trim(),
+            ...(input.description !== undefined ? { description: input.description } : {}),
+          }),
+        }
+      );
+      const uiMetaMap = readProjectUiMetaMap(userId);
+      return mapBackendProject(updated, uiMetaMap[String(updated.id)]);
+    }
+
+    const stored = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY) ?? [];
+    const now = Date.now();
+    let updatedProject: DashboardProject | undefined;
+    const next = stored.map((proj) => {
+      if (proj.id !== projectId) return proj;
+      updatedProject = {
+        ...proj,
+        name: input.name.trim(),
+        ...(input.description !== undefined
+          ? { description: input.description ?? undefined }
+          : {}),
+        updatedAt: now,
+      };
+      return updatedProject;
+    });
+    if (!updatedProject) {
+      throw new Error('Project not found.');
+    }
+    writeJson(PROJECTS_STORAGE_KEY, next);
+    return updatedProject;
+  },
+
+  touchProjectOpened(
+    projectId: string,
+    projectName?: string,
+    languageId?: LanguageId,
+    userId?: string | number | null
+  ): void {
+    const now = Date.now();
+    if (isApiConfigured()) {
+      updateProjectUiMeta(
+        projectId,
+        {
+          lastOpenedAt: now,
+          ...(languageId ? { languageId } : {}),
+        },
+        userId
+      );
       if (projectName) {
         this.appendActivity({
           type: 'project_opened',
           projectId,
           projectName,
           languageId,
-          summary: 'Opened project in Monaco Workspace',
+          summary: 'Opened project in Monaco IDE',
+          isDemo: false,
+          userId,
         });
       }
       return;
@@ -515,59 +653,110 @@ export const dashboardService = {
         projectName: projectName ?? touchedProject.name,
         languageId: languageId ?? touchedProject.languageId,
         summary: 'Opened project in Monaco IDE',
+        isDemo: true,
       });
     }
   },
 
-  syncProjectStats(projectId: string, fileCount: number): void {
-    if (isApiConfigured()) return;
+  syncProjectStats(
+    projectId: string,
+    fileCount: number,
+    userId?: string | number | null
+  ): void {
+    const safeCount = Math.max(0, fileCount);
+    if (isApiConfigured()) {
+      updateProjectUiMeta(projectId, { fileCount: safeCount }, userId);
+      return;
+    }
     const now = Date.now();
     const stored = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY);
     if (!Array.isArray(stored)) return;
 
     const next = stored.map((proj) =>
-      proj.id === projectId
-        ? { ...proj, fileCount: Math.max(0, fileCount), updatedAt: now }
-        : proj
+      proj.id === projectId ? { ...proj, fileCount: safeCount, updatedAt: now } : proj
     );
     writeJson(PROJECTS_STORAGE_KEY, next);
   },
 
-  async deleteProject(project: DashboardProject): Promise<{
+  async deleteProject(
+    projectOrId: string | DashboardProject,
+    accessToken?: string | null,
+    projectMeta?: { name: string; languageId?: LanguageId },
+    userId?: string | number | null
+  ): Promise<{
     deletedId: string;
-    activity: DashboardActivityItem;
+    remaining?: DashboardProject[];
+    activity?: DashboardActivityItem;
   }> {
-    if (isApiConfigured() && project.source !== 'local-demo') {
-      await apiRequest<void>(API_ENDPOINTS.projects.byId(project.id), {
-        method: 'DELETE',
-      });
-    } else {
-      const existing = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY) ?? [];
-      const remaining = existing.filter((p) => p.id !== project.id);
-      writeJson(PROJECTS_STORAGE_KEY, remaining);
+    const projectId = typeof projectOrId === 'string' ? projectOrId : projectOrId.id;
+    const isLocalDemoProject =
+      typeof projectOrId !== 'string' && projectOrId.source === 'local-demo';
+    const meta =
+      projectMeta ??
+      (typeof projectOrId !== 'string'
+        ? { name: projectOrId.name, languageId: projectOrId.languageId }
+        : undefined);
 
+    if (isApiConfigured() && !isLocalDemoProject) {
+      const token = requireAccessToken(accessToken);
+      await apiRequest<null>(API_ENDPOINTS.projects.byId(projectId), {
+        method: 'DELETE',
+        credentials: 'include',
+        retryOnUnauthorized: true,
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      removeProjectUiMeta(projectId, userId);
       if (typeof window !== 'undefined') {
         try {
-          window.localStorage.removeItem(`codespacce-project-files-${project.id}`);
-          window.localStorage.removeItem(`codespacce-project-active-${project.id}`);
-          window.localStorage.removeItem(`codespacce-project-tabs-${project.id}`);
+          window.localStorage.removeItem(`codespacce-project-files-${projectId}`);
+          window.localStorage.removeItem(`codespacce-project-active-${projectId}`);
+          window.localStorage.removeItem(`codespacce-project-tabs-${projectId}`);
         } catch {
           // Ignore storage errors
         }
       }
+      const activity = meta
+        ? this.appendActivity({
+            type: 'project_deleted',
+            projectId,
+            projectName: meta.name,
+            languageId: meta.languageId,
+            summary: 'Deleted project',
+            isDemo: false,
+            userId,
+          })
+        : undefined;
+      return { deletedId: projectId, activity };
     }
 
-    const activity = this.appendActivity({
-      type: 'project_deleted',
-      projectId: project.id,
-      projectName: project.name,
-      languageId: project.languageId,
-      summary: isApiConfigured()
-        ? 'Deleted project from backend storage'
-        : 'Removed project from local dashboard',
-    });
+    const existing = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY) ?? [];
+    const target = existing.find((p) => p.id === projectId);
+    const remaining = existing.filter((p) => p.id !== projectId);
+    writeJson(PROJECTS_STORAGE_KEY, remaining);
 
-    return { deletedId: project.id, activity };
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(`codespacce-project-files-${projectId}`);
+        window.localStorage.removeItem(`codespacce-project-active-${projectId}`);
+        window.localStorage.removeItem(`codespacce-project-tabs-${projectId}`);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
+    const resolvedTarget = target ?? (meta ? { id: projectId, ...meta } : undefined);
+    const activity = resolvedTarget
+      ? this.appendActivity({
+          type: 'project_deleted',
+          projectId: resolvedTarget.id,
+          projectName: resolvedTarget.name,
+          languageId: resolvedTarget.languageId,
+          summary: 'Removed project from local dashboard',
+          isDemo: true,
+        })
+      : undefined;
+
+    return { deletedId: projectId, remaining, activity };
   },
 
   appendActivity(params: {
@@ -576,8 +765,9 @@ export const dashboardService = {
     projectName: string;
     languageId?: LanguageId;
     summary: string;
+    isDemo?: boolean;
+    userId?: string | number | null;
   }): DashboardActivityItem {
-    const backendMode = isApiConfigured();
     const now = Date.now();
     const entry: DashboardActivityItem = {
       id: `act-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -587,19 +777,21 @@ export const dashboardService = {
       languageId: params.languageId,
       summary: params.summary,
       timestamp: now,
-      isDemo: !backendMode,
+      isDemo: params.isDemo ?? !isApiConfigured(),
     };
 
-    const key = backendMode ? SESSION_ACTIVITY_KEY : ACTIVITY_STORAGE_KEY;
-    const storage = backendMode ? 'session' : 'local';
-    const current = readJson<DashboardActivityItem[]>(key, storage) ?? [];
+    const current = readScopedArray<DashboardActivityItem>(ACTIVITY_STORAGE_PREFIX, params.userId) ?? [];
     const next = [entry, ...current].slice(0, 20);
-    writeJson(key, next, storage);
+    writeScopedArray(ACTIVITY_STORAGE_PREFIX, next, params.userId);
     return entry;
   },
 
-  appendNotification(params: { title: string; description: string }): DashboardNotification {
-    const backendMode = isApiConfigured();
+  appendNotification(params: {
+    title: string;
+    description: string;
+    isDemo?: boolean;
+    userId?: string | number | null;
+  }): DashboardNotification {
     const now = Date.now();
     const entry: DashboardNotification = {
       id: `dash-notif-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -607,23 +799,19 @@ export const dashboardService = {
       description: params.description,
       createdAt: now,
       read: false,
-      isDemo: !backendMode,
+      isDemo: params.isDemo ?? !isApiConfigured(),
     };
-
-    const key = backendMode ? SESSION_NOTIFICATIONS_KEY : NOTIFICATIONS_STORAGE_KEY;
-    const storage = backendMode ? 'session' : 'local';
-    const current = readJson<DashboardNotification[]>(key, storage) ?? [];
+    const current =
+      readScopedArray<DashboardNotification>(NOTIFICATIONS_STORAGE_PREFIX, params.userId) ?? [];
     const next = [entry, ...current].slice(0, 20);
-    writeJson(key, next, storage);
+    writeScopedArray(NOTIFICATIONS_STORAGE_PREFIX, next, params.userId);
     return entry;
   },
 
-  saveNotifications(notifications: DashboardNotification[]): void {
-    const backendMode = isApiConfigured();
-    writeJson(
-      backendMode ? SESSION_NOTIFICATIONS_KEY : NOTIFICATIONS_STORAGE_KEY,
-      notifications,
-      backendMode ? 'session' : 'local'
-    );
+  saveNotifications(
+    notifications: DashboardNotification[],
+    userId?: string | number | null
+  ): void {
+    writeScopedArray(NOTIFICATIONS_STORAGE_PREFIX, notifications, userId);
   },
 };

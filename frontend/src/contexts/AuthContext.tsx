@@ -8,7 +8,12 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ApiClientError, isApiConfigured, setAccessTokenProvider, setUnauthorizedRefreshHandler } from '../api/client';
+import {
+  ApiClientError,
+  isApiConfigured,
+  registerAuthSessionBridge,
+  setAccessTokenProvider,
+} from '../api/client';
 import { authService, mapBackendUser } from '../services/authService';
 import { getLocalGithubHandle } from '../utils/profilePreferences';
 import type {
@@ -65,9 +70,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [rememberedEmail, setRememberedEmailState] = useState<string>(readRememberedEmail);
 
-  const refreshInFlightRef = useRef<Promise<boolean> | null>(null);
+  const refreshInFlightRef = useRef<Promise<string | null> | null>(null);
   const refreshBlockedAfter401Ref = useRef(false);
   const hasAttemptedInitialRefreshRef = useRef(false);
+  const sessionEpochRef = useRef(0);
   const accessTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -90,6 +96,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setBackendSession = useCallback((tokenData: BackendTokenResponse) => {
+    sessionEpochRef.current += 1;
+    refreshInFlightRef.current = null;
     refreshBlockedAfter401Ref.current = false;
     hasAttemptedInitialRefreshRef.current = true;
     accessTokenRef.current = tokenData.access_token;
@@ -103,10 +111,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsAuthInitializing(false);
   }, []);
 
-  const refreshSession = useCallback((silent = false): Promise<boolean> => {
+  const refreshSessionToken = useCallback((silent = false): Promise<string | null> => {
     if (!authService.isBackendConfigured()) {
       setIsAuthInitializing(false);
-      return Promise.resolve(false);
+      return Promise.resolve(null);
     }
 
     // Deduplicate concurrent refresh attempts so React StrictMode double-mounts
@@ -118,12 +126,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Never auto-retry silent refreshes after receiving a 401 until a new login succeeds.
     if (silent && refreshBlockedAfter401Ref.current) {
       setIsAuthInitializing(false);
-      return Promise.resolve(false);
+      return Promise.resolve(null);
     }
 
-    const requestPromise = (async () => {
+    const epochAtStart = sessionEpochRef.current;
+
+    let requestPromise!: Promise<string | null>;
+    requestPromise = (async () => {
       try {
         const tokenData = await authService.refreshSession();
+        if (sessionEpochRef.current !== epochAtStart) {
+          return null;
+        }
         refreshBlockedAfter401Ref.current = false;
         accessTokenRef.current = tokenData.access_token;
         setAccessToken(tokenData.access_token);
@@ -133,8 +147,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           github: mapped.github ?? getLocalGithubHandle(mapped.email),
         });
         setAuthError(null);
-        return true;
+        return tokenData.access_token;
       } catch (error) {
+        if (sessionEpochRef.current !== epochAtStart) {
+          return null;
+        }
         accessTokenRef.current = null;
         setAccessToken(null);
         setUser((prev) => (prev?.source === 'backend' ? null : prev));
@@ -144,9 +161,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!silent) {
           setAuthError(mapAuthErrorMessage(error, 'session'));
         }
-        return false;
+        return null;
       } finally {
-        refreshInFlightRef.current = null;
+        if (refreshInFlightRef.current === requestPromise) {
+          refreshInFlightRef.current = null;
+        }
         setIsAuthInitializing(false);
       }
     })();
@@ -155,18 +174,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return requestPromise;
   }, []);
 
+  const refreshSession = useCallback(
+    async (silent = false): Promise<boolean> => Boolean(await refreshSessionToken(silent)),
+    [refreshSessionToken]
+  );
+
   useEffect(() => {
     setAccessTokenProvider(() => accessTokenRef.current);
-    setUnauthorizedRefreshHandler(async () => {
-      if (refreshBlockedAfter401Ref.current) return null;
-      const refreshed = await refreshSession(true);
-      return refreshed ? accessTokenRef.current : null;
+    registerAuthSessionBridge({
+      refreshAccessToken: () => refreshSessionToken(true),
+      getSessionEpoch: () => sessionEpochRef.current,
     });
     return () => {
       setAccessTokenProvider(null);
-      setUnauthorizedRefreshHandler(null);
+      registerAuthSessionBridge(null);
     };
-  }, [refreshSession]);
+  }, [refreshSessionToken]);
 
   useEffect(() => {
     if (!authService.isBackendConfigured()) {
@@ -231,6 +254,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const hadBackendSession = Boolean(accessToken || user?.source === 'backend');
 
     // Clear frontend auth state safely without touching dashboard projects, workspace files, or theme
+    sessionEpochRef.current += 1;
+    refreshInFlightRef.current = null;
     refreshBlockedAfter401Ref.current = true;
     accessTokenRef.current = null;
     setAccessToken(null);

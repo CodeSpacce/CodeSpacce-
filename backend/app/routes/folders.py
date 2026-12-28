@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -32,15 +32,22 @@ def create_folder(
 @router.get("", response_model=list[FolderResponse])
 def list_folders(
     project_id: int,
+    response: Response,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> list[FolderResponse]:
-    """List all folders inside an owned project."""
-    folders = folder_service.list_project_folders(
+    """List folders inside a viewer-accessible project."""
+    folders, total = folder_service.list_project_folders_paginated(
         db,
         project_id=project_id,
         owner_id=current_user.id,
+        limit=limit,
+        offset=offset,
     )
+    if total is not None:
+        response.headers["X-Total-Count"] = str(total)
     return [FolderResponse.model_validate(folder) for folder in folders]
 
 

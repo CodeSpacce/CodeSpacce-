@@ -61,6 +61,7 @@ export default function CreateProjectModal({
       await onCreate(payload);
       onClose();
     } catch (error) {
+      // Parent handler already notifies the user; keep the modal open and surface error inline.
       setSubmitError(
         error instanceof Error ? error.message : 'Unable to create project. Please try again.'
       );

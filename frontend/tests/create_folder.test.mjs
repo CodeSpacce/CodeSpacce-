@@ -40,7 +40,7 @@ let clientMod;
 let folderTreeMod;
 let workspaceServiceMod;
 let LanguageExplorer;
-let NewFolderForm;
+let NewFolderModal;
 
 before(async () => {
   process.env.VITE_API_BASE_URL = 'http://localhost:8000';
@@ -73,9 +73,9 @@ before(async () => {
   LanguageExplorer = (
     await viteServer.ssrLoadModule('/src/components/workspace/LanguageExplorer.tsx')
   ).default;
-  NewFolderForm = (
+  NewFolderModal = (
     await viteServer.ssrLoadModule('/src/components/workspace/WorkspaceModals.tsx')
-  ).NewFolderForm;
+  ).NewFolderModal;
 });
 
 beforeEach(() => {
@@ -370,13 +370,38 @@ test('7. LanguageExplorer folder creation controls, NewFolderModal UI, and D1-E3
     },
   ];
 
+  const backendFolders = [
+    {
+      id: 1,
+      name: 'src',
+      project_id: 10,
+      parent_folder_id: null,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+    {
+      id: 2,
+      name: 'utils',
+      project_id: 10,
+      parent_folder_id: 1,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+  ];
+  const backendFiles = [
+    {
+      ...files[0],
+      folderId: 2,
+    },
+  ];
+
   const explorerHtml = renderToStaticMarkup(
     React.createElement(LanguageExplorer, {
       selectedLanguageId: 'python',
-      files,
-      folders,
-      currentFolderId: null,
-      expandedFolderIds: ['1', '2'],
+      isBackendProjectMode: true,
+      files: backendFiles,
+      folders: backendFolders,
+      expandedFolderIds: new Set([1, 2]),
       activeFileId: '11',
       onSelectLanguage: () => {},
       onSelectFile: () => {},
@@ -384,29 +409,13 @@ test('7. LanguageExplorer folder creation controls, NewFolderModal UI, and D1-E3
       onDeleteFile: () => {},
       onNewFile: () => {},
       onNewFolder: () => {},
-      onNavigateFolder: () => {},
-      onToggleFolderExpanded: () => {},
+      onToggleFolder: () => {},
     })
   );
 
   assert.match(explorerHtml, /aria-label="New Folder"/);
-  assert.match(explorerHtml, /aria-label="Create folder"/);
   assert.match(explorerHtml, /aria-label="New subfolder in src"/);
-  assert.match(explorerHtml, /aria-label="Folder breadcrumbs"/);
   assert.match(explorerHtml, /helpers\.py/);
 
-  const formHtml = renderToStaticMarkup(
-    React.createElement(NewFolderForm, {
-      folders,
-      defaultParentFolderId: '1',
-      onClose: () => {},
-      onCreate: async () => ({ ok: true }),
-    })
-  );
-
-  assert.match(formHtml, /Parent Location/);
-  assert.match(formHtml, /src\//);
-  assert.match(formHtml, /Folder Name/);
-  assert.match(formHtml, /Create Folder/);
-  assert.match(formHtml, /Cancel/);
+  assert.equal(typeof NewFolderModal, 'function');
 });

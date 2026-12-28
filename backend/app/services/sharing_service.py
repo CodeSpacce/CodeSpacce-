@@ -72,13 +72,15 @@ def invite_member(
         )
 
 
-def list_members(
+def list_members_paginated(
     store: WorkspaceStoreProtocol,
     *,
     project_id: int,
     actor_user_id: int,
-) -> list[ProjectMemberDTO]:
-    """List project collaborators (requires viewer+ role)."""
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[ProjectMemberDTO], int | None]:
+    """List project collaborators with optional pagination (requires viewer+ role)."""
     _ensure_rbac_active(store)
     require_project_role(
         store,
@@ -86,7 +88,29 @@ def list_members(
         user_id=actor_user_id,
         min_role=ProjectRole.VIEWER,
     )
-    return store.list_members(project_id)
+    paginated_fn = getattr(store, "list_members_paginated", None)
+    if callable(paginated_fn):
+        return paginated_fn(project_id, limit=limit, offset=offset)
+
+    members = store.list_members(project_id)
+    total = len(members) if limit is not None else None
+    sliced = members[offset : offset + limit] if limit is not None else members[offset:]
+    return sliced, total
+
+
+def list_members(
+    store: WorkspaceStoreProtocol,
+    *,
+    project_id: int,
+    actor_user_id: int,
+) -> list[ProjectMemberDTO]:
+    """List project collaborators (requires viewer+ role)."""
+    members, _ = list_members_paginated(
+        store,
+        project_id=project_id,
+        actor_user_id=actor_user_id,
+    )
+    return members
 
 
 def update_member_role(

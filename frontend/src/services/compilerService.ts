@@ -574,7 +574,7 @@ export function mapCompilerClientError(
         : `Compiler execution service (${url}) is unavailable. Ensure the compiler engine is running on port 8001.`;
     } else if (error.code === 'INVALID_RESPONSE') {
       executionStatus = 'invalid_response';
-    } else if (error.code === 'VALIDATION_ERROR') {
+    } else if (error.code === 'VALIDATION_ERROR' || error.code === 'BAD_REQUEST') {
       executionStatus = 'validation_error';
     } else if (error.code === 'NOT_FOUND') {
       executionStatus = 'internal_error';

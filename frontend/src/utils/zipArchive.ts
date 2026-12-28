@@ -214,6 +214,15 @@ function encodeStoredZipBytes(entries: ReadonlyArray<InternalZipEntry>): Uint8Ar
   return output;
 }
 
+function normalizeFolderId(folderId: string | number | null | undefined): string | null {
+  if (folderId === null || folderId === undefined) return null;
+  if (typeof folderId === 'number') {
+    return Number.isFinite(folderId) ? String(folderId) : null;
+  }
+  const trimmed = folderId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /**
  * Builds a valid ZIP archive blob from workspace files and folders while preserving
  * nested directory structure and empty folders. Used strictly for local workspaces.
@@ -237,9 +246,10 @@ export function createStoredZipBlob(options: {
     }
     const subtreeIds = collectSubtreeFolderIds(realFolders, targetFolder.id);
     targetFolders = realFolders.filter((f) => subtreeIds.has(f.id));
-    targetFiles = options.files.filter(
-      (file) => Boolean(file.folderId && subtreeIds.has(file.folderId))
-    );
+    targetFiles = options.files.filter((file) => {
+      const normalizedFolderId = normalizeFolderId(file.folderId);
+      return Boolean(normalizedFolderId && subtreeIds.has(normalizedFolderId));
+    });
     stripPrefix = targetFolder.path;
     rawRoot = targetFolder.name;
   }
@@ -275,7 +285,8 @@ export function createStoredZipBlob(options: {
   )) {
     let rawRel = file.filePath?.trim();
     if (!rawRel) {
-      const parent = file.folderId ? folderById.get(file.folderId) : undefined;
+      const normalizedFolderId = normalizeFolderId(file.folderId);
+      const parent = normalizedFolderId ? folderById.get(normalizedFolderId) : undefined;
       rawRel = parent ? `${parent.path}/${file.name}` : file.name;
     }
     const normalizedRel = normalizeRelativeZipPath(rawRel);

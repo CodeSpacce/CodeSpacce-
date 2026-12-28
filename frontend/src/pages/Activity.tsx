@@ -14,6 +14,7 @@ import WorkspaceSecondaryLayout, {
   type SecondaryLocationState,
 } from '../components/dashboard/WorkspaceSecondaryLayout';
 import { Button, Card, EmptyState, Spinner } from '../components/ui';
+import { useAuth } from '../contexts/AuthContext';
 import LanguageIcon from '../components/workspace/LanguageIcon';
 import { activityService, type ActivityFeedResult } from '../services/activityService';
 import { formatRelativeTime } from '../services/dashboardService';
@@ -67,6 +68,7 @@ export default function Activity() {
   const navigate = useNavigate();
   const location = useLocation();
   const routeState = (location.state as SecondaryLocationState | null) ?? null;
+  const { accessToken, user, isAuthInitializing } = useAuth();
 
   const [isLoading, setIsLoading] = useState(true);
   const [feed, setFeed] = useState<ActivityFeedResult | null>(null);
@@ -74,14 +76,28 @@ export default function Activity() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const loadFeed = useCallback(async () => {
+    if (isAuthInitializing) return;
     setIsLoading(true);
     try {
-      const next = await activityService.loadActivityFeed();
+      const next = await activityService.loadActivityFeed(accessToken, user?.id);
       setFeed(next);
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Authentication required to load workspace activity.';
+      setFeed({
+        items: [],
+        projectsCount: 0,
+        backendStatus: 'unauthorized',
+        statusNote: message,
+        errorMessage: message,
+        canRetry: true,
+      });
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [isAuthInitializing, accessToken, user?.id]);
 
   useEffect(() => {
     void loadFeed();

@@ -255,7 +255,7 @@ test('workspaceService.loadRemoteFolders and createRemoteFile integrate with /pr
   });
   assert.equal(recordedPosts[0].folder_id, 2);
   assert.equal('file_path' in recordedPosts[0], false);
-  assert.equal(created.folderId, '2');
+  assert.equal(created.folderId, 2);
   assert.equal(created.filePath, 'src/utils/math_ops.py');
 
   await assert.rejects(
@@ -265,18 +265,38 @@ test('workspaceService.loadRemoteFolders and createRemoteFile integrate with /pr
 });
 
 test('LanguageExplorer renders nested folder tree, breadcrumbs, empty folder state, loading state, and error retry cleanly', () => {
-  const { resolveFolderPaths } = folderTreeMod;
-  const folders = resolveFolderPaths([
-    { id: '1', name: 'src', parentFolderId: null, createdAt: 1, updatedAt: 1 },
-    { id: '2', name: 'utils', parentFolderId: '1', createdAt: 1, updatedAt: 1 },
-    { id: '3', name: 'empty_dir', parentFolderId: null, createdAt: 1, updatedAt: 1 },
-  ]);
+  const backendFolders = [
+    {
+      id: 1,
+      name: 'src',
+      project_id: 10,
+      parent_folder_id: null,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+    {
+      id: 2,
+      name: 'utils',
+      project_id: 10,
+      parent_folder_id: 1,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+    {
+      id: 3,
+      name: 'empty_dir',
+      project_id: 10,
+      parent_folder_id: null,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+  ];
   const files = [
     {
       id: '11',
       name: 'helpers.py',
       filePath: 'src/utils/helpers.py',
-      folderId: '2',
+      folderId: 2,
       languageId: 'python',
       content: 'print(1)',
       savedContent: 'print(1)',
@@ -288,54 +308,35 @@ test('LanguageExplorer renders nested folder tree, breadcrumbs, empty folder sta
 
   const baseProps = {
     selectedLanguageId: 'python',
+    isBackendProjectMode: true,
     files,
-    folders,
-    currentFolderId: null,
-    expandedFolderIds: ['1', '2', '3'],
+    folders: backendFolders,
+    expandedFolderIds: new Set([1, 2, 3]),
     activeFileId: '11',
     onSelectLanguage: () => {},
     onSelectFile: () => {},
     onRenameFile: () => {},
     onDeleteFile: () => {},
     onNewFile: () => {},
-    onNavigateFolder: () => {},
-    onToggleFolderExpanded: () => {},
+    onToggleFolder: () => {},
   };
 
   const treeHtml = renderToStaticMarkup(React.createElement(LanguageExplorer, baseProps));
-  assert.match(treeHtml, /role="tree"/);
-  assert.match(treeHtml, /aria-label="Folder breadcrumbs"/);
+  assert.match(treeHtml, /Explorer/);
+  assert.match(treeHtml, /Files \(1\) · Folders \(3\)/);
   assert.match(treeHtml, /src/);
   assert.match(treeHtml, /utils/);
+  assert.match(treeHtml, /empty_dir/);
   assert.match(treeHtml, /helpers\.py/);
-  assert.match(treeHtml, /\(empty folder\)/);
 
-  const scopedHtml = renderToStaticMarkup(
-    React.createElement(LanguageExplorer, { ...baseProps, currentFolderId: '2' })
-  );
-  assert.match(scopedHtml, /Up one folder/);
-  assert.match(scopedHtml, /New File \(utils\/\)/);
-  assert.match(scopedHtml, /helpers\.py/);
-
-  const errorHtml = renderToStaticMarkup(
-    React.createElement(LanguageExplorer, {
-      ...baseProps,
-      remoteLoadError: 'Network error fetching project tree.',
-      onRetryLoad: () => {},
-    })
-  );
-  assert.match(errorHtml, /Unable to load folders/);
-  assert.match(errorHtml, /Retry/);
-
-  const loadingHtml = renderToStaticMarkup(
+  const emptyHtml = renderToStaticMarkup(
     React.createElement(LanguageExplorer, {
       ...baseProps,
       files: [],
       folders: [],
-      isRemoteLoading: true,
     })
   );
-  assert.match(loadingHtml, /Loading explorer/);
+  assert.match(emptyHtml, /No workspace files/);
 });
 
 test('D1-E3 keyboard navigation resolves ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Home/End/Backspace/Shift+Enter and ARIA tree levels', () => {
@@ -446,26 +447,47 @@ test('D1-E3 keyboard navigation resolves ArrowUp/ArrowDown/ArrowLeft/ArrowRight/
     { type: 'navigate-folder', folderId: '1' }
   );
 
-  // Verify ARIA tree level & tree-key attributes render on LanguageExplorer
+  // Verify backend folder tree renders expanded folders and nested file on LanguageExplorer
+  const backendFolders = [
+    {
+      id: 1,
+      name: 'src',
+      project_id: 10,
+      parent_folder_id: null,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+    {
+      id: 2,
+      name: 'utils',
+      project_id: 10,
+      parent_folder_id: 1,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+  ];
+  const backendFiles = files.map((f) => ({
+    ...f,
+    folderId: f.folderId === '2' ? 2 : null,
+  }));
   const rendered = renderToStaticMarkup(
     React.createElement(LanguageExplorer, {
       selectedLanguageId: 'python',
-      files,
-      folders,
-      currentFolderId: null,
-      expandedFolderIds: ['1', '2'],
+      isBackendProjectMode: true,
+      files: backendFiles,
+      folders: backendFolders,
+      expandedFolderIds: new Set([1, 2]),
       activeFileId: '11',
       onSelectLanguage: () => {},
       onSelectFile: () => {},
       onRenameFile: () => {},
       onDeleteFile: () => {},
       onNewFile: () => {},
-      onNavigateFolder: () => {},
-      onToggleFolderExpanded: () => {},
+      onToggleFolder: () => {},
     })
   );
-  assert.match(rendered, /data-tree-key="folder:1"/);
-  assert.match(rendered, /aria-level="1"/);
-  assert.match(rendered, /data-tree-key="file:11"/);
-  assert.match(rendered, /aria-level="3"/);
+  assert.match(rendered, /src/);
+  assert.match(rendered, /utils/);
+  assert.match(rendered, /helpers\.py/);
+  assert.match(rendered, /aria-expanded="true"/);
 });

@@ -1,3 +1,4 @@
+import hashlib
 import secrets
 from typing import Annotated, Literal
 from urllib.parse import urlparse
@@ -50,6 +51,7 @@ from app.services.auth_service import (
     verify_email_otp,
 )
 from app.services.email_service import EmailDeliveryError
+from app.services.rate_limiter import AUTH_RATE_LIMITER, extract_client_ip
 from app.services.google_oauth import (
     GoogleOAuthError,
     GoogleUnverifiedEmailError,
@@ -423,13 +425,101 @@ def google_callback(
     return response
 
 
-@router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+def _enforce_auth_rate_limit(
+    request: Request,
+    *,
+    scope: str,
+    identifier: str | None,
+    ip_limit: int,
+    account_limit: int,
+    settings: Settings,
+    check_ip: bool = True,
+) -> None:
+    window = settings.auth_rate_limit_window_seconds
+    if check_ip:
+        client_ip = extract_client_ip(
+            request,
+            trust_proxy_headers=settings.trust_proxy_headers,
+        )
+        AUTH_RATE_LIMITER.check_rate_limit(
+            f"auth:{scope}:ip:{client_ip}",
+            max_requests=ip_limit,
+            window_seconds=window,
+        )
+    if identifier is not None:
+        normalized = identifier.strip().lower()
+        if normalized:
+            AUTH_RATE_LIMITER.check_rate_limit(
+                f"auth:{scope}:acct:{normalized}",
+                max_requests=account_limit,
+                window_seconds=window,
+            )
+
+
+def _enforce_register_ip_limit(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> None:
+    _enforce_auth_rate_limit(
+        request,
+        scope="register",
+        identifier=None,
+        ip_limit=settings.auth_register_max_attempts_per_ip,
+        account_limit=settings.auth_register_max_attempts_per_account,
+        settings=settings,
+    )
+
+
+def _enforce_login_ip_limit(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> None:
+    _enforce_auth_rate_limit(
+        request,
+        scope="login",
+        identifier=None,
+        ip_limit=settings.auth_login_max_attempts_per_ip,
+        account_limit=settings.auth_login_max_attempts_per_account,
+        settings=settings,
+    )
+
+
+def _enforce_reset_ip_limit(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> None:
+    _enforce_auth_rate_limit(
+        request,
+        scope="password_reset",
+        identifier=None,
+        ip_limit=settings.auth_password_reset_max_attempts_per_ip,
+        account_limit=settings.auth_password_reset_max_attempts_per_account,
+        settings=settings,
+    )
+
+
+@router.post(
+    "/register",
+    response_model=RegisterResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(_enforce_register_ip_limit)],
+)
 def register_account(
     payload: RegisterRequest,
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> RegisterResponse:
     """Register an unverified email/password user and dispatch an email verification OTP."""
+    _enforce_auth_rate_limit(
+        request,
+        scope="register",
+        identifier=payload.email,
+        ip_limit=settings.auth_register_max_attempts_per_ip,
+        account_limit=settings.auth_register_max_attempts_per_account,
+        settings=settings,
+        check_ip=False,
+    )
     try:
         user = register_email_user(
             db,
@@ -562,14 +652,28 @@ def resend_otp_code(
     )
 
 
-@router.post("/login", response_model=TokenResponse)
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(_enforce_login_ip_limit)],
+)
 def login_with_password(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TokenResponse:
     """Authenticate an email/password account, rejecting Google-only and unverified users."""
+    _enforce_auth_rate_limit(
+        request,
+        scope="login",
+        identifier=payload.email,
+        ip_limit=settings.auth_login_max_attempts_per_ip,
+        account_limit=settings.auth_login_max_attempts_per_account,
+        settings=settings,
+        check_ip=False,
+    )
     try:
         user = authenticate_with_password(
             db,
@@ -694,13 +798,27 @@ def update_current_user(
     return UserResponse.model_validate(updated)
 
 
-@router.post("/forgot-password", response_model=ForgotPasswordResponse)
+@router.post(
+    "/forgot-password",
+    response_model=ForgotPasswordResponse,
+    dependencies=[Depends(_enforce_reset_ip_limit)],
+)
 def forgot_password(
     payload: ForgotPasswordRequest,
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ForgotPasswordResponse:
     """Send password reset instructions only for verified email/password accounts."""
+    _enforce_auth_rate_limit(
+        request,
+        scope="forgot_password",
+        identifier=payload.email,
+        ip_limit=settings.auth_password_reset_max_attempts_per_ip,
+        account_limit=settings.auth_password_reset_max_attempts_per_account,
+        settings=settings,
+        check_ip=False,
+    )
     try:
         request_password_reset(db, email=payload.email, settings=settings)
     except ValueError as exc:
@@ -719,12 +837,28 @@ def forgot_password(
     )
 
 
-@router.post("/reset-password", response_model=ResetPasswordResponse)
+@router.post(
+    "/reset-password",
+    response_model=ResetPasswordResponse,
+    dependencies=[Depends(_enforce_reset_ip_limit)],
+)
 def reset_password(
     payload: ResetPasswordRequest,
+    request: Request,
     db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ResetPasswordResponse:
     """Validate a single-use reset token and update an email/password account's password."""
+    token_key = hashlib.sha256(payload.token.strip().encode("utf-8")).hexdigest()[:16]
+    _enforce_auth_rate_limit(
+        request,
+        scope="reset_password",
+        identifier=token_key,
+        ip_limit=settings.auth_password_reset_max_attempts_per_ip,
+        account_limit=settings.auth_password_reset_max_attempts_per_account,
+        settings=settings,
+        check_ip=False,
+    )
     try:
         reset_password_with_token(
             db,

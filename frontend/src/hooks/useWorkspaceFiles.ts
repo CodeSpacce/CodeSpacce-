@@ -1,68 +1,87 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { isApiConfigured } from '../api/client';
+import { ApiClientError, isAbortApiError, isApiConfigured } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 import { dashboardService } from '../services/dashboardService';
-import { parseFileConflictError, workspaceService } from '../services/workspaceService';
+import {
+  mapBackendFileToWorkspaceFile,
+  parseFileConflictError,
+  workspaceService,
+} from '../services/workspaceService';
 import type {
+  BackendFolder,
   CloudSyncInfo,
   FileVersionConflictInfo,
   LanguageId,
   SaveStatus,
   WorkspaceFile,
-  WorkspaceFolder,
 } from '../types/workspace';
 import { deriveCloudSyncInfo } from '../utils/cloudSync';
-import {
-  formatByteSize,
-  MAX_UPLOAD_BATCH_FILES,
-  resolveUploadLanguageId,
-  type UploadBatchProgress,
-  type UploadFailedItem,
-  type UploadFilePayload,
-  type UploadFilesBatchResult,
-  validateUploadCandidate,
-} from '../utils/fileUpload';
-import {
-  applyCreatedFolderToTree,
-  applyMovedFileToTree,
-  expandFolderAndAncestors,
-  getAncestorFolderIdsForFile,
-  resolveFileDisplayPath,
-  resolveFolderPaths,
-  resolveMovedFileTargetPath,
-  validateFileMove,
-  validateFolderName,
-} from '../utils/folderTree';
-import { getLanguageById, inferLanguageFromFileName, normalizeCompilerVersion } from '../utils/languages';
+import { getLanguageById, inferLanguageFromFileName } from '../utils/languages';
 import { disposeMonacoModel } from '../utils/monacoSetup';
 import {
-  getPermissionBlockedMessage,
   type EffectiveProjectPermissions,
+  getPermissionBlockedMessage,
 } from '../utils/projectPermissions';
 import { createInitialWorkspaceFiles, createUniqueFileName } from '../utils/workspace';
-import { createStoredZipBlob, triggerBrowserDownload } from '../utils/zipArchive';
+import { triggerBrowserDownload } from '../utils/zipArchive';
+
+function toNumericFolderId(folderId: string | number | null | undefined): number | null {
+  if (typeof folderId === 'number' && Number.isFinite(folderId)) return folderId;
+  if (typeof folderId === 'string' && /^\d+$/.test(folderId)) return Number(folderId);
+  return null;
+}
+
+function collectDescendantFolderIds(
+  folders: ReadonlyArray<BackendFolder>,
+  rootFolderId: number
+): Set<number> {
+  const result = new Set<number>([rootFolderId]);
+  const queue: number[] = [rootFolderId];
+  while (queue.length > 0) {
+    const currentId = queue.shift()!;
+    for (const folder of folders) {
+      if (folder.parent_folder_id === currentId && !result.has(folder.id)) {
+        result.add(folder.id);
+        queue.push(folder.id);
+      }
+    }
+  }
+  return result;
+}
+
+function buildFolderPathMap(folders: ReadonlyArray<BackendFolder>): Map<number, string> {
+  const byId = new Map<number, BackendFolder>(folders.map((f) => [f.id, f]));
+  const cache = new Map<number, string>();
+
+  const resolve = (folderId: number, visiting: Set<number>): string | null => {
+    const cached = cache.get(folderId);
+    if (cached !== undefined) return cached;
+    if (visiting.has(folderId)) return null;
+    const folder = byId.get(folderId);
+    if (!folder) return null;
+
+    visiting.add(folderId);
+    let path = folder.name;
+    if (folder.parent_folder_id !== null) {
+      const parentPath = resolve(folder.parent_folder_id, visiting);
+      if (parentPath) {
+        path = `${parentPath}/${folder.name}`;
+      }
+    }
+    visiting.delete(folderId);
+    cache.set(folderId, path);
+    return path;
+  };
+
+  for (const folder of folders) {
+    resolve(folder.id, new Set<number>());
+  }
+  return cache;
+}
 
 export interface PendingDiscardAction {
   type: 'close-tab' | 'delete-file';
   file: WorkspaceFile;
-}
-
-export interface CreateFolderResult {
-  ok: boolean;
-  folder?: WorkspaceFolder;
-  error?: string;
-}
-
-export interface MoveFileResult {
-  ok: boolean;
-  file?: WorkspaceFile;
-  error?: string;
-}
-
-export interface ExportZipResult {
-  ok: boolean;
-  filename?: string;
-  error?: string;
 }
 
 interface UseWorkspaceFilesOptions {
@@ -72,6 +91,40 @@ interface UseWorkspaceFilesOptions {
   permissions?: EffectiveProjectPermissions;
   onLog?: (level: 'info' | 'warn' | 'error', source: string, message: string) => void;
   onNotify?: (variant: 'info' | 'success' | 'warning' | 'error', message: string) => void;
+}
+
+function formatWorkspaceApiError(error: unknown, fallback: string): string {
+  if (error instanceof ApiClientError) {
+    if (error.code === 'UNAUTHORIZED') {
+      return 'Your session has expired. Please sign in again.';
+    }
+    if (error.code === 'FORBIDDEN') {
+      return error.message || 'You do not have permission to modify this project.';
+    }
+    if (error.code === 'NOT_FOUND') {
+      return error.message || 'The requested project or file no longer exists.';
+    }
+    if (error.code === 'CONFLICT') {
+      const serverVer = error.conflict?.current_version;
+      if (typeof serverVer === 'number') {
+        return `File conflict (server version ${serverVer}). Your unsaved edits were preserved.`;
+      }
+      return error.message || 'Conflict detected while saving.';
+    }
+    if (error.code === 'PAYLOAD_TOO_LARGE') {
+      return error.message || 'File size or project file quota exceeded.';
+    }
+    if (error.code === 'VALIDATION_ERROR' || error.code === 'BAD_REQUEST') {
+      return error.message || 'Invalid file or folder input.';
+    }
+    if (error.code === 'RATE_LIMITED') {
+      return error.retryAfterSeconds
+        ? `Too many requests. Please retry in ${error.retryAfterSeconds}s.`
+        : 'Too many requests. Please wait a moment and try again.';
+    }
+    return error.message || fallback;
+  }
+  return error instanceof Error ? error.message : fallback;
 }
 
 function createProjectStarterFile(languageId: LanguageId): WorkspaceFile[] {
@@ -87,6 +140,7 @@ function createProjectStarterFile(languageId: LanguageId): WorkspaceFile[] {
       compilerVersion: lang.defaultCompiler,
       createdAt: now,
       updatedAt: now,
+      contentLoaded: true,
     },
   ];
 }
@@ -137,6 +191,45 @@ function saveScopedProject(
   }
 }
 
+function loadUserProjectTabState(
+  userId: string | number,
+  projectId: string
+): { activeFileId: string | null; openTabIds: string[] | null } {
+  if (typeof window === 'undefined') return { activeFileId: null, openTabIds: null };
+  try {
+    const ns = `user-${String(userId).trim()}:${projectId}`;
+    const activeFileId = window.localStorage.getItem(`codespacce-project-active-v2:${ns}`);
+    const rawTabs = window.localStorage.getItem(`codespacce-project-tabs-v2:${ns}`);
+    const parsedTabs = rawTabs ? (JSON.parse(rawTabs) as unknown) : null;
+    const openTabIds = Array.isArray(parsedTabs)
+      ? parsedTabs.filter((id): id is string => typeof id === 'string')
+      : null;
+    return { activeFileId, openTabIds };
+  } catch {
+    return { activeFileId: null, openTabIds: null };
+  }
+}
+
+function saveUserProjectTabState(
+  userId: string | number,
+  projectId: string,
+  activeFileId: string | null,
+  openTabIds: string[]
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const ns = `user-${String(userId).trim()}:${projectId}`;
+    if (activeFileId) {
+      window.localStorage.setItem(`codespacce-project-active-v2:${ns}`, activeFileId);
+    } else {
+      window.localStorage.removeItem(`codespacce-project-active-v2:${ns}`);
+    }
+    window.localStorage.setItem(`codespacce-project-tabs-v2:${ns}`, JSON.stringify(openTabIds));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function useWorkspaceFiles({
   projectId,
   projectName,
@@ -145,53 +238,23 @@ export function useWorkspaceFiles({
   onLog,
   onNotify,
 }: UseWorkspaceFilesOptions = {}) {
-  const { accessToken } = useAuth();
-  const isRemoteMode = workspaceService.isRemoteProject(projectId, accessToken);
-  const canEditFiles = permissions ? permissions.canEditFiles : true;
-  const canCreateFiles = permissions ? permissions.canCreateFiles : true;
-  const canCreateFolders = permissions ? permissions.canCreateFolders : true;
-  const canRenameFiles = permissions ? permissions.canRenameFiles : true;
-  const canMoveFiles = permissions ? permissions.canMoveFiles : true;
-  const canDeleteFiles = permissions ? permissions.canDeleteFiles : true;
-  const canUploadFiles = permissions ? permissions.canUploadFiles : true;
-  const canSaveFiles = permissions ? permissions.canSaveFiles : true;
-  const canChangeCompilerVersion = permissions ? permissions.canChangeCompilerVersion : true;
-  const canExportFiles = permissions ? permissions.canExportFiles : true;
-
-  const denyMutation = useCallback(
-    (actionDescription: string) => {
-      const msg = permissions
-        ? getPermissionBlockedMessage(permissions, actionDescription)
-        : `Read-only mode: Cannot ${actionDescription}.`;
-      onLog?.('warn', 'permissions', msg);
-      onNotify?.('warning', msg);
-      return msg;
-    },
-    [permissions, onLog, onNotify]
+  const { user, accessToken, isAuthInitializing } = useAuth();
+  const isBackendProjectMode = Boolean(
+    isApiConfigured() && projectId && /^\d+$/.test(projectId)
   );
 
   const initialSnapshot = useMemo(() => {
-    if (isRemoteMode) {
-      return {
-        files: [] as WorkspaceFile[],
-        folders: [] as WorkspaceFolder[],
-        openTabIds: [] as string[],
-        activeFileId: null as string | null,
-      };
+    if (isBackendProjectMode) {
+      return { files: [] as WorkspaceFile[], openTabIds: [] as string[], activeFileId: null };
     }
     const local = projectId
       ? loadScopedProject(projectId)
       : workspaceService.loadLocalProject();
-    const rawFiles =
+    const files =
       local.files ??
       (projectId && initialLanguageId
         ? createProjectStarterFile(initialLanguageId)
         : createInitialWorkspaceFiles());
-    const files = rawFiles.map((f) => ({
-      ...f,
-      compilerVersion: normalizeCompilerVersion(f.languageId, f.compilerVersion),
-    }));
-    const folders = workspaceService.loadLocalFolders(projectId);
     const validIds = new Set(files.map((f) => f.id));
     const openTabIds =
       local.openTabIds && local.openTabIds.filter((id) => validIds.has(id)).length > 0
@@ -202,13 +265,11 @@ export function useWorkspaceFiles({
         ? local.activeFileId
         : openTabIds[0] ?? files[0]?.id ?? null;
 
-    return { files, folders, openTabIds, activeFileId };
-  }, [projectId, initialLanguageId, isRemoteMode]);
+    return { files, openTabIds, activeFileId };
+  }, [isBackendProjectMode, projectId, initialLanguageId]);
 
   const [files, setFiles] = useState<WorkspaceFile[]>(initialSnapshot.files);
-  const [folders, setFolders] = useState<WorkspaceFolder[]>(initialSnapshot.folders);
-  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
-  const [expandedFolderIds, setExpandedFolderIds] = useState<string[]>([]);
+  const [folders, setFolders] = useState<BackendFolder[]>([]);
   const [openTabIds, setOpenTabIds] = useState<string[]>(initialSnapshot.openTabIds);
   const [activeFileId, setActiveFileId] = useState<string | null>(initialSnapshot.activeFileId);
   const [recentlyClosedIds, setRecentlyClosedIds] = useState<string[]>([]);
@@ -216,27 +277,72 @@ export function useWorkspaceFiles({
     const active = initialSnapshot.files.find((f) => f.id === initialSnapshot.activeFileId);
     return active?.languageId ?? initialLanguageId ?? 'cpp';
   });
-  const [isRemoteLoading, setIsRemoteLoading] = useState<boolean>(isRemoteMode);
-  const [isRemoteMutating, setIsRemoteMutating] = useState<boolean>(false);
-  const [isUploadingFiles, setIsUploadingFiles] = useState<boolean>(false);
-  const [isExportingZip, setIsExportingZip] = useState<boolean>(false);
-  const [remoteLoadError, setRemoteLoadError] = useState<string | null>(null);
-  const [syncError, setSyncError] = useState<string | null>(null);
-  const [lastCloudSyncedAt, setLastCloudSyncedAt] = useState<number | null>(null);
-  const [lastLocalSavedAt, setLastLocalSavedAt] = useState<number | null>(null);
-  const [isOnline, setIsOnline] = useState<boolean>(() =>
-    typeof navigator === 'undefined' ? true : navigator.onLine
-  );
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
+  const [isWorkspaceLoading, setIsWorkspaceLoading] = useState<boolean>(isBackendProjectMode);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [pendingDiscard, setPendingDiscard] = useState<PendingDiscardAction | null>(null);
   const [fileConflictsById, setFileConflictsById] = useState<
     Record<string, FileVersionConflictInfo>
   >({});
   const [reloadingConflictFileId, setReloadingConflictFileId] = useState<string | null>(null);
+  const [isExportingZip, setIsExportingZip] = useState(false);
+  const [isUploadingFiles, setIsUploadingFiles] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastCloudSyncedAt, setLastCloudSyncedAt] = useState<number | null>(null);
+  const [lastLocalSavedAt, setLastLocalSavedAt] = useState<number | null>(null);
+
   const inFlightSavesRef = useRef<Set<string>>(new Set());
   const recentSavesRef = useRef<Map<string, { content: string; at: number }>>(new Map());
-  const isExportingZipRef = useRef<boolean>(false);
-  const remoteLoadedProjectRef = useRef<string | null>(null);
+  const inFlightContentFetchesRef = useRef<Set<string>>(new Set());
+  const contentFetchControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const inFlightFolderOpsRef = useRef<Set<string>>(new Set());
+  const hydrationSeqRef = useRef(0);
+  const contentSeqRef = useRef(0);
+  const foldersRef = useRef<BackendFolder[]>(folders);
+  foldersRef.current = folders;
+  const filesRef = useRef<WorkspaceFile[]>(files);
+  filesRef.current = files;
+  const mountedRef = useRef(true);
+
+  const denyIfUnauthorized = useCallback(
+    (
+      requiredPermission: keyof Pick<
+        EffectiveProjectPermissions,
+        | 'canViewFiles'
+        | 'canEditFiles'
+        | 'canCreateFiles'
+        | 'canCreateFolders'
+        | 'canRenameFiles'
+        | 'canMoveFiles'
+        | 'canDeleteFiles'
+        | 'canUploadFiles'
+        | 'canChangeCompilerVersion'
+        | 'canExportFiles'
+      >,
+      actionDescription: string
+    ): boolean => {
+      if (!permissions) return false;
+      if (permissions[requiredPermission] === true) return false;
+      const msg = getPermissionBlockedMessage(permissions, actionDescription);
+      onLog?.('warn', 'permissions', msg);
+      onNotify?.('warning', msg);
+      return true;
+    },
+    [permissions, onLog, onNotify]
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const controllers = contentFetchControllersRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+    };
+  }, []);
 
   const openTabs = useMemo(
     () =>
@@ -256,129 +362,212 @@ export function useWorkspaceFiles({
     [files]
   );
 
-  const reloadRemoteFiles = useCallback(async () => {
-    if (!projectId || !workspaceService.isRemoteProject(projectId, accessToken)) return;
-    setIsRemoteLoading(true);
-    setRemoteLoadError(null);
-    setSyncError(null);
-    try {
-      const [loadedFiles, loadedFolders] = await Promise.all([
-        workspaceService.loadRemoteFiles(projectId),
-        workspaceService.loadRemoteFolders(projectId),
-      ]);
-      remoteLoadedProjectRef.current = projectId;
-      setFiles(loadedFiles);
-      setFolders(loadedFolders);
-      setCurrentFolderId((prev) =>
-        prev && loadedFolders.some((f) => f.id === prev) ? prev : null
-      );
-      setOpenTabIds(loadedFiles.map((f) => f.id));
-      const nextActive = loadedFiles[0] ?? null;
-      setActiveFileId(nextActive?.id ?? null);
-      if (nextActive) {
-        setSelectedLanguageId(nextActive.languageId);
-      } else if (initialLanguageId) {
-        setSelectedLanguageId(initialLanguageId);
-      }
+  const hydrateRemoteFileContent = useCallback(
+    async (fileId: string) => {
+      if (!isBackendProjectMode || !projectId || !accessToken) return;
+      if (inFlightContentFetchesRef.current.has(fileId)) return;
 
-      const defaultExpanded = new Set<string>(
-        loadedFolders.filter((f) => f.parentFolderId === null).map((f) => f.id)
-      );
-      for (const ancestorId of getAncestorFolderIdsForFile(loadedFolders, nextActive)) {
-        defaultExpanded.add(ancestorId);
+      inFlightContentFetchesRef.current.add(fileId);
+      const controller = new AbortController();
+      contentFetchControllersRef.current.set(fileId, controller);
+      const seq = ++contentSeqRef.current;
+      const expectedHydration = hydrationSeqRef.current;
+
+      try {
+        const full = await workspaceService.getFile(
+          projectId,
+          fileId,
+          accessToken,
+          controller.signal
+        );
+        if (controller.signal.aborted || !mountedRef.current || hydrationSeqRef.current !== expectedHydration) {
+          return;
+        }
+        const mapped = mapBackendFileToWorkspaceFile(full);
+        setFiles((prev) =>
+          prev.map((f) => {
+            if (f.id !== fileId) return f;
+            const hasLocalEdits = f.contentLoaded && f.content !== f.savedContent;
+            return {
+              ...mapped,
+              content: hasLocalEdits ? f.content : mapped.content,
+              contentLoaded: true,
+            };
+          })
+        );
+        if (seq === contentSeqRef.current) {
+          setSelectedLanguageId(mapped.languageId);
+        }
+      } catch (error) {
+        if (
+          controller.signal.aborted ||
+          isAbortApiError(error) ||
+          !mountedRef.current ||
+          hydrationSeqRef.current !== expectedHydration
+        ) {
+          return;
+        }
+        const message = formatWorkspaceApiError(error, 'Failed to load file contents.');
+        onLog?.('error', 'file', message);
+        onNotify?.('error', message);
+      } finally {
+        inFlightContentFetchesRef.current.delete(fileId);
+        if (contentFetchControllersRef.current.get(fileId) === controller) {
+          contentFetchControllersRef.current.delete(fileId);
+        }
       }
-      const validFolderIds = new Set(loadedFolders.map((f) => f.id));
-      setExpandedFolderIds((prev) => {
-        const retained = prev.filter((id) => validFolderIds.has(id));
-        return retained.length > 0 ? retained : [...defaultExpanded];
+    },
+    [isBackendProjectMode, projectId, accessToken, onLog, onNotify]
+  );
+
+  // Hydrate backend project folders and files
+  useEffect(() => {
+    if (!isBackendProjectMode || !projectId) {
+      setIsWorkspaceLoading(false);
+      setWorkspaceLoadError(null);
+      return;
+    }
+    if (isAuthInitializing) {
+      setIsWorkspaceLoading(true);
+      return;
+    }
+    if (!accessToken || user?.id == null) {
+      setFiles([]);
+      setFolders([]);
+      setOpenTabIds([]);
+      setActiveFileId(null);
+      setIsWorkspaceLoading(false);
+      setWorkspaceLoadError('Sign in to access project files.');
+      return;
+    }
+
+    const currentUserId = user.id;
+    let active = true;
+    const controller = new AbortController();
+    const seq = ++hydrationSeqRef.current;
+    setIsWorkspaceLoading(true);
+    setWorkspaceLoadError(null);
+
+    Promise.all([
+      workspaceService.listFolders(projectId, accessToken, controller.signal),
+      workspaceService.listFiles(projectId, accessToken, controller.signal),
+    ])
+      .then(async ([remoteFolders, remoteFiles]) => {
+        if (!active || controller.signal.aborted || hydrationSeqRef.current !== seq) return;
+
+        const mappedFiles: WorkspaceFile[] = remoteFiles
+          .map((summary) => mapBackendFileToWorkspaceFile({ ...summary, content: null }))
+          .map((item) => ({ ...item, contentLoaded: false }));
+
+        const validIds = new Set(mappedFiles.map((f) => f.id));
+        const savedTabs = loadUserProjectTabState(currentUserId, projectId);
+        const restoredOpenTabs =
+          savedTabs.openTabIds && savedTabs.openTabIds.filter((id) => validIds.has(id)).length > 0
+            ? savedTabs.openTabIds.filter((id) => validIds.has(id))
+            : mappedFiles.length > 0
+              ? [mappedFiles[0].id]
+              : [];
+        const nextActiveId =
+          savedTabs.activeFileId && validIds.has(savedTabs.activeFileId)
+            ? savedTabs.activeFileId
+            : restoredOpenTabs[0] ?? null;
+
+        setFolders(remoteFolders);
+        setFiles(mappedFiles);
+        setOpenTabIds(restoredOpenTabs);
+        setActiveFileId(nextActiveId);
+        dashboardService.syncProjectStats(projectId, mappedFiles.length, currentUserId);
+
+        if (nextActiveId) {
+          const fullActive = await workspaceService.getFile(
+            projectId,
+            nextActiveId,
+            accessToken,
+            controller.signal
+          );
+          if (!active || controller.signal.aborted || hydrationSeqRef.current !== seq) return;
+          const hydratedActive = {
+            ...mapBackendFileToWorkspaceFile(fullActive),
+            contentLoaded: true,
+          };
+          setFiles((prev) =>
+            prev.map((f) => (f.id === hydratedActive.id ? hydratedActive : f))
+          );
+          setSelectedLanguageId(hydratedActive.languageId);
+        }
+      })
+      .catch((error) => {
+        if (!active || controller.signal.aborted || isAbortApiError(error) || hydrationSeqRef.current !== seq) {
+          return;
+        }
+        setFolders([]);
+        setFiles([]);
+        setOpenTabIds([]);
+        setActiveFileId(null);
+        const message = formatWorkspaceApiError(error, 'Failed to load workspace files.');
+        setWorkspaceLoadError(message);
+        onLog?.('error', 'workspace', message);
+        onNotify?.('error', message);
+      })
+      .finally(() => {
+        if (active && hydrationSeqRef.current === seq) {
+          setIsWorkspaceLoading(false);
+        }
       });
 
-      setSaveStatus('saved');
-      setLastCloudSyncedAt(Date.now());
-      onLog?.(
-        'info',
-        'sync',
-        `Synced ${loadedFiles.length} file(s) and ${loadedFolders.length} folder(s) from backend project #${projectId}.`
-      );
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Unable to load project files from backend.';
-      setRemoteLoadError(message);
-      setSyncError(message);
-      setSaveStatus('error');
-      onLog?.('error', 'sync', message);
-    } finally {
-      setIsRemoteLoading(false);
-    }
-  }, [projectId, accessToken, initialLanguageId, onLog]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleOnline = () => {
-      setIsOnline(true);
-      onLog?.('info', 'sync', 'Network connectivity restored.');
-    };
-    const handleOffline = () => {
-      setIsOnline(false);
-      onLog?.('warn', 'sync', 'Browser went offline — cloud synchronization paused.');
-    };
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
+      active = false;
+      controller.abort();
+      for (const contentController of contentFetchControllersRef.current.values()) {
+        contentController.abort();
+      }
+      contentFetchControllersRef.current.clear();
     };
-  }, [onLog]);
+  }, [
+    isBackendProjectMode,
+    projectId,
+    isAuthInitializing,
+    accessToken,
+    user?.id,
+    retryNonce,
+    onLog,
+    onNotify,
+  ]);
 
+  // Persist local snapshot cleanly (tab-only in backend mode; full local in scratchpad/demo mode)
   useEffect(() => {
-    if (!isRemoteMode || !projectId) {
-      setIsRemoteLoading(false);
-      setRemoteLoadError(null);
-      setSyncError(null);
-      setLastCloudSyncedAt(null);
-      remoteLoadedProjectRef.current = null;
-      setFolders(initialSnapshot.folders);
-      setCurrentFolderId((prev) =>
-        prev && initialSnapshot.folders.some((f) => f.id === prev) ? prev : null
-      );
+    if (isBackendProjectMode) {
+      if (projectId && user?.id != null && !isWorkspaceLoading) {
+        saveUserProjectTabState(user.id, projectId, activeFileId, openTabIds);
+        dashboardService.syncProjectStats(projectId, files.length, user.id);
+      }
       return;
     }
-    if (remoteLoadedProjectRef.current === projectId) return;
-    void reloadRemoteFiles();
-  }, [isRemoteMode, projectId, initialSnapshot.folders, reloadRemoteFiles]);
 
-  // Persist local snapshot cleanly when NOT in remote PostgreSQL project mode
-  useEffect(() => {
-    if (isRemoteMode) return;
-    const result = projectId
-      ? saveScopedProject(projectId, files, activeFileId, openTabIds)
-      : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
-    const folderSave = workspaceService.saveLocalFolders(folders, projectId);
     if (projectId) {
-      dashboardService.syncProjectStats(projectId, files.length);
-    }
-    const persistError =
-      (result && 'error' in result ? result.error : undefined) ?? folderSave.error;
-    if (persistError) {
-      setSyncError(persistError);
-      setSaveStatus('error');
+      saveScopedProject(projectId, files, activeFileId, openTabIds);
+      dashboardService.syncProjectStats(projectId, files.length, user?.id);
     } else {
-      setLastLocalSavedAt(Date.now());
+      workspaceService.saveLocalProject(files, activeFileId, openTabIds);
     }
-  }, [isRemoteMode, projectId, files, folders, activeFileId, openTabIds]);
+  }, [
+    isBackendProjectMode,
+    isWorkspaceLoading,
+    projectId,
+    user?.id,
+    files,
+    activeFileId,
+    openTabIds,
+  ]);
 
-  // Track saveStatus for active file unless an explicit sync/load error is present
+  // Track saveStatus for active file
   useEffect(() => {
-    if (remoteLoadError || syncError) {
-      setSaveStatus('error');
-      return;
-    }
     if (!activeFile) {
       setSaveStatus('saved');
       return;
     }
     setSaveStatus(activeFile.content === activeFile.savedContent ? 'saved' : 'unsaved');
-  }, [activeFile, remoteLoadError, syncError]);
+  }, [activeFile]);
 
   // Warn before browser refresh/close if there are unsaved changes
   useEffect(() => {
@@ -398,91 +587,31 @@ export function useWorkspaceFiles({
       setRecentlyClosedIds((prev) => prev.filter((id) => id !== fileId));
       setActiveFileId(target.id);
       setSelectedLanguageId(target.languageId);
-      const ancestorIds = getAncestorFolderIdsForFile(folders, target);
-      if (ancestorIds.length > 0) {
-        setExpandedFolderIds((prev) => {
-          const next = new Set(prev);
-          let changed = false;
-          for (const id of ancestorIds) {
-            if (!next.has(id)) {
-              next.add(id);
-              changed = true;
-            }
-          }
-          return changed ? [...next] : prev;
-        });
+
+      if (isBackendProjectMode && target.contentLoaded === false) {
+        void hydrateRemoteFileContent(target.id);
       }
     },
-    [files, folders]
+    [files, isBackendProjectMode, hydrateRemoteFileContent]
   );
 
-  const navigateToFolder = useCallback((folderId: string | null) => {
-    setCurrentFolderId(folderId);
-    if (folderId) {
-      setExpandedFolderIds((prev) => (prev.includes(folderId) ? prev : [...prev, folderId]));
-    }
-  }, []);
-
-  const toggleFolderExpanded = useCallback((folderId: string) => {
-    setExpandedFolderIds((prev) =>
-      prev.includes(folderId) ? prev.filter((id) => id !== folderId) : [...prev, folderId]
-    );
-  }, []);
-
-  const expandAllFolders = useCallback(() => {
-    setExpandedFolderIds(folders.map((f) => f.id));
-  }, [folders]);
-
-  const collapseAllFolders = useCallback(() => {
-    setExpandedFolderIds([]);
-  }, []);
-
   const selectLanguage = useCallback(
-    async (languageId: LanguageId) => {
+    (languageId: LanguageId) => {
       setSelectedLanguageId(languageId);
       const existing = files.find((f) => f.languageId === languageId);
       if (existing) {
-        setOpenTabIds((prev) => (prev.includes(existing.id) ? prev : [...prev, existing.id]));
-        setActiveFileId(existing.id);
+        openFile(existing.id);
         return;
       }
 
-      if (!canCreateFiles) {
-        denyMutation('create new language files');
+      if (isBackendProjectMode) {
+        const lang = getLanguageById(languageId);
+        onLog?.('info', 'explorer', `Selected ${lang.name}. Click New File to create one.`);
         return;
       }
 
       const lang = getLanguageById(languageId);
       const uniqueName = createUniqueFileName(lang.defaultFileName, languageId, files);
-
-      if (projectId && workspaceService.isRemoteProject(projectId, accessToken)) {
-        setIsRemoteMutating(true);
-        try {
-          const remoteFile = await workspaceService.createRemoteFile(projectId, {
-            name: uniqueName,
-            filePath: uniqueName,
-            languageId,
-            content: lang.starterCode,
-          });
-          setFiles((prev) => [...prev, remoteFile]);
-          setOpenTabIds((prev) => [...prev, remoteFile.id]);
-          setActiveFileId(remoteFile.id);
-          setSyncError(null);
-          setLastCloudSyncedAt(Date.now());
-          onLog?.('info', 'sync', `Created and synced ${remoteFile.name} (${lang.name}) to cloud.`);
-        } catch (error) {
-          const msg =
-            error instanceof Error ? error.message : `Failed to create ${uniqueName} on server.`;
-          setSyncError(msg);
-          setSaveStatus('error');
-          onLog?.('error', 'sync', msg);
-          onNotify?.('error', msg);
-        } finally {
-          setIsRemoteMutating(false);
-        }
-        return;
-      }
-
       const now = Date.now();
       const newFile: WorkspaceFile = {
         id: `file-${languageId}-${now}`,
@@ -493,6 +622,7 @@ export function useWorkspaceFiles({
         compilerVersion: lang.defaultCompiler,
         createdAt: now,
         updatedAt: now,
+        contentLoaded: true,
       };
 
       setFiles((prev) => [...prev, newFile]);
@@ -500,68 +630,68 @@ export function useWorkspaceFiles({
       setActiveFileId(newFile.id);
       onLog?.('info', 'explorer', `Opened ${uniqueName} (${lang.name} mode).`);
     },
-    [files, projectId, accessToken, canCreateFiles, denyMutation, onLog, onNotify]
+    [files, isBackendProjectMode, openFile, onLog]
   );
 
   const createFile = useCallback(
-    async (desiredName: string, languageId: LanguageId, targetFolderId: string | null = currentFolderId) => {
-      if (!canCreateFiles) {
-        denyMutation('create files');
-        return null;
-      }
+    async (desiredName: string, languageId: LanguageId, folderId: number | null = null) => {
+      if (denyIfUnauthorized('canCreateFiles', 'create files')) return null;
       const lang = getLanguageById(languageId);
-      const folderScopeId =
-        targetFolderId && folders.some((f) => f.id === targetFolderId) ? targetFolderId : null;
-      const siblingFiles = files.filter((f) => (f.folderId ?? null) === folderScopeId);
-      const uniqueName = createUniqueFileName(desiredName, languageId, siblingFiles);
+      const uniqueName = createUniqueFileName(desiredName, languageId, files);
 
-      if (projectId && workspaceService.isRemoteProject(projectId, accessToken)) {
-        setIsRemoteMutating(true);
+      if (isBackendProjectMode && projectId) {
         try {
-          const remoteFile = await workspaceService.createRemoteFile(projectId, {
-            name: uniqueName,
-            folderId: folderScopeId,
-            languageId,
-            content: lang.starterCode,
+          const created = await workspaceService.createFile(
+            projectId,
+            {
+              name: uniqueName,
+              language: languageId,
+              content: lang.starterCode,
+              folder_id: folderId,
+            },
+            accessToken
+          );
+          const mapped: WorkspaceFile = {
+            ...mapBackendFileToWorkspaceFile(created),
+            contentLoaded: true,
+          };
+          if (!mountedRef.current) return mapped;
+          setFiles((prev) => [...prev, mapped]);
+          setOpenTabIds((prev) => [...prev, mapped.id]);
+          setActiveFileId(mapped.id);
+          setSelectedLanguageId(mapped.languageId);
+          dashboardService.appendActivity({
+            type: 'file_saved',
+            projectId,
+            projectName: projectName ?? mapped.name,
+            languageId: mapped.languageId,
+            summary: `Created ${mapped.name}`,
+            isDemo: false,
+            userId: user?.id,
           });
-          setFiles((prev) => [...prev, remoteFile]);
-          setOpenTabIds((prev) => [...prev, remoteFile.id]);
-          setActiveFileId(remoteFile.id);
-          setSelectedLanguageId(languageId);
-          for (const ancestorId of getAncestorFolderIdsForFile(folders, remoteFile)) {
-            setExpandedFolderIds((prev) => (prev.includes(ancestorId) ? prev : [...prev, ancestorId]));
-          }
-          setSyncError(null);
-          setLastCloudSyncedAt(Date.now());
-          onLog?.('info', 'sync', `Created and synced ${resolveFileDisplayPath(remoteFile, folders)} to cloud.`);
-          onNotify?.('success', `Created ${remoteFile.name} in cloud`);
-          return remoteFile;
+          onLog?.('info', 'file', `Created ${mapped.name}.`);
+          onNotify?.('success', `Created ${mapped.name}`);
+          return mapped;
         } catch (error) {
-          const msg =
-            error instanceof Error ? error.message : `Failed to create ${uniqueName} on server.`;
-          setSyncError(msg);
-          setSaveStatus('error');
-          onLog?.('error', 'sync', msg);
-          onNotify?.('error', msg);
+          if (!mountedRef.current) return null;
+          const message = formatWorkspaceApiError(error, `Failed to create ${uniqueName}.`);
+          onLog?.('error', 'file', message);
+          onNotify?.('error', message);
           return null;
-        } finally {
-          setIsRemoteMutating(false);
         }
       }
 
       const now = Date.now();
-      const targetFolder = folderScopeId ? folders.find((f) => f.id === folderScopeId) : undefined;
       const newFile: WorkspaceFile = {
         id: `file-${languageId}-${now}`,
         name: uniqueName,
-        filePath: targetFolder ? `${targetFolder.path}/${uniqueName}` : uniqueName,
-        folderId: folderScopeId,
         languageId,
         content: lang.starterCode,
         savedContent: lang.starterCode,
         compilerVersion: lang.defaultCompiler,
         createdAt: now,
         updatedAt: now,
+        contentLoaded: true,
       };
 
       setFiles((prev) => [...prev, newFile]);
@@ -572,118 +702,14 @@ export function useWorkspaceFiles({
       onNotify?.('success', `Created ${uniqueName}`);
       return newFile;
     },
-    [files, folders, currentFolderId, projectId, accessToken, canCreateFiles, denyMutation, onLog, onNotify]
-  );
-
-  const createFolder = useCallback(
-    async (
-      desiredName: string,
-      targetParentFolderId: string | null = currentFolderId
-    ): Promise<CreateFolderResult> => {
-      if (!canCreateFolders) {
-        const msg = denyMutation('create folders');
-        return { ok: false, error: msg };
-      }
-      if (targetParentFolderId && targetParentFolderId.startsWith('vfolder:')) {
-        const msg =
-          'Cannot create a subfolder inside a virtual path segment. Select Root or a saved folder.';
-        onNotify?.('error', msg);
-        return { ok: false, error: msg };
-      }
-
-      const normalizedParentId =
-        targetParentFolderId && folders.some((f) => f.id === targetParentFolderId)
-          ? targetParentFolderId
-          : null;
-
-      const validationError = validateFolderName(desiredName, folders, normalizedParentId);
-      if (validationError) {
-        return { ok: false, error: validationError };
-      }
-
-      const trimmedName = desiredName.trim();
-
-      const commitCreatedFolder = (
-        createdRaw: WorkspaceFolder,
-        logSource: 'sync' | 'file',
-        logMessage: (resolved: WorkspaceFolder) => string
-      ): WorkspaceFolder => {
-        const snapshotTransition = applyCreatedFolderToTree(
-          folders,
-          createdRaw,
-          expandedFolderIds,
-          normalizedParentId
-        );
-        setFolders((prev) =>
-          resolveFolderPaths([...prev.filter((f) => f.id !== createdRaw.id), createdRaw])
-        );
-        setExpandedFolderIds((prev) =>
-          applyCreatedFolderToTree(
-            folders,
-            createdRaw,
-            prev,
-            normalizedParentId
-          ).expandedFolderIds
-        );
-        onLog?.('info', logSource, logMessage(snapshotTransition.createdFolder));
-        onNotify?.('success', `Created folder ${snapshotTransition.createdFolder.name}`);
-        return snapshotTransition.createdFolder;
-      };
-
-      if (projectId && workspaceService.isRemoteProject(projectId, accessToken)) {
-        setIsRemoteMutating(true);
-        try {
-          const createdRemote = await workspaceService.createRemoteFolder(projectId, {
-            name: trimmedName,
-            parentFolderId: normalizedParentId,
-          });
-          const createdWithPath = commitCreatedFolder(
-            createdRemote,
-            'sync',
-            (resolved) => `Created folder ${resolved.path} in cloud.`
-          );
-          setSyncError(null);
-          setLastCloudSyncedAt(Date.now());
-          return { ok: true, folder: createdWithPath };
-        } catch (error) {
-          const msg =
-            error instanceof Error
-              ? error.message
-              : `Failed to create folder ${trimmedName} on server.`;
-          setSyncError(msg);
-          setSaveStatus('error');
-          onLog?.('error', 'sync', msg);
-          onNotify?.('error', msg);
-          return { ok: false, error: msg };
-        } finally {
-          setIsRemoteMutating(false);
-        }
-      }
-
-      const now = Date.now();
-      const newFolderRaw: WorkspaceFolder = {
-        id: `local-folder-${now}-${Math.random().toString(36).slice(2, 7)}`,
-        name: trimmedName,
-        parentFolderId: normalizedParentId,
-        path: trimmedName,
-        createdAt: now,
-        updatedAt: now,
-      };
-      const createdLocal = commitCreatedFolder(
-        newFolderRaw,
-        'file',
-        (resolved) => `Created folder ${resolved.path} locally.`
-      );
-      return { ok: true, folder: createdLocal };
-    },
     [
-      folders,
-      expandedFolderIds,
-      currentFolderId,
+      files,
+      isBackendProjectMode,
       projectId,
       accessToken,
-      canCreateFolders,
-      denyMutation,
+      projectName,
+      user?.id,
+      denyIfUnauthorized,
       onLog,
       onNotify,
     ]
@@ -691,63 +717,73 @@ export function useWorkspaceFiles({
 
   const renameFile = useCallback(
     async (fileId: string, desiredName: string) => {
-      if (!canRenameFiles) {
-        denyMutation('rename files');
-        return;
-      }
+      if (denyIfUnauthorized('canRenameFiles', 'rename files')) return;
       const target = files.find((f) => f.id === fileId);
       if (!target) return;
-      const otherSiblings = files.filter(
-        (f) => f.id !== fileId && (f.folderId ?? null) === (target.folderId ?? null)
-      );
+      const otherFiles = files.filter((f) => f.id !== fileId);
       const inferred = inferLanguageFromFileName(desiredName) ?? target.languageId;
-      const uniqueName = createUniqueFileName(desiredName, inferred, otherSiblings);
+      const uniqueName = createUniqueFileName(desiredName, inferred, otherFiles);
       const lang = getLanguageById(inferred);
 
-      let renamedRemotePath: string | undefined;
-      if (
-        projectId &&
-        workspaceService.isRemotePersistenceAvailable(projectId, fileId, accessToken)
-      ) {
-        setIsRemoteMutating(true);
+      if (isBackendProjectMode && projectId) {
         try {
-          const updatedRemote = await workspaceService.renameRemoteFile(projectId, fileId, {
-            name: uniqueName,
-            languageId: inferred,
-          });
-          renamedRemotePath = updatedRemote.filePath;
-          setSyncError(null);
-          setLastCloudSyncedAt(Date.now());
+          const updated = await workspaceService.updateFile(
+            projectId,
+            fileId,
+            {
+              name: uniqueName,
+              language: inferred,
+              expected_version: target.version ?? 1,
+            },
+            accessToken
+          );
+          if (!mountedRef.current) return;
+          const mapped = mapBackendFileToWorkspaceFile(updated);
+          setFiles((prev) =>
+            prev.map((f) =>
+              f.id === fileId
+                ? {
+                    ...f,
+                    name: mapped.name,
+                    filePath: mapped.filePath,
+                    languageId: mapped.languageId,
+                    compilerVersion:
+                      mapped.languageId === f.languageId
+                        ? f.compilerVersion
+                        : lang.defaultCompiler,
+                    version: mapped.version,
+                    updatedAt: mapped.updatedAt,
+                  }
+                : f
+            )
+          );
+          if (activeFileId === fileId) {
+            setSelectedLanguageId(mapped.languageId);
+          }
+          onLog?.('info', 'file', `Renamed ${target.name} to ${mapped.name}.`);
+          onNotify?.('success', `Renamed to ${mapped.name}`);
         } catch (error) {
-          const msg =
-            error instanceof Error ? error.message : `Failed to rename ${target.name} on server.`;
-          setSyncError(msg);
-          setSaveStatus('error');
-          onLog?.('error', 'sync', msg);
-          onNotify?.('error', msg);
-          return;
-        } finally {
-          setIsRemoteMutating(false);
+          if (!mountedRef.current) return;
+          const message = formatWorkspaceApiError(error, `Failed to rename ${target.name}.`);
+          onLog?.('error', 'file', message);
+          onNotify?.('error', message);
         }
+        return;
       }
 
       setFiles((prev) =>
-        prev.map((f) => {
-          if (f.id !== fileId) return f;
-          const parentPrefix =
-            f.filePath && f.filePath.includes('/')
-              ? f.filePath.slice(0, f.filePath.lastIndexOf('/'))
-              : '';
-          return {
-            ...f,
-            name: uniqueName,
-            filePath: renamedRemotePath ?? (parentPrefix ? `${parentPrefix}/${uniqueName}` : uniqueName),
-            languageId: inferred,
-            compilerVersion:
-              inferred === f.languageId ? f.compilerVersion : lang.defaultCompiler,
-            updatedAt: Date.now(),
-          };
-        })
+        prev.map((f) =>
+          f.id === fileId
+            ? {
+                ...f,
+                name: uniqueName,
+                languageId: inferred,
+                compilerVersion:
+                  inferred === f.languageId ? f.compilerVersion : lang.defaultCompiler,
+                updatedAt: Date.now(),
+              }
+            : f
+        )
       );
 
       if (activeFileId === fileId) {
@@ -757,148 +793,13 @@ export function useWorkspaceFiles({
       onLog?.('info', 'file', `Renamed ${target.name} to ${uniqueName}.`);
       onNotify?.('success', `Renamed to ${uniqueName}`);
     },
-    [files, activeFileId, projectId, accessToken, canRenameFiles, denyMutation, onLog, onNotify]
-  );
-
-  const moveFile = useCallback(
-    async (fileId: string, targetFolderId: string | null): Promise<MoveFileResult> => {
-      if (!canMoveFiles) {
-        const msg = denyMutation('move files');
-        return { ok: false, error: msg };
-      }
-      const target = files.find((f) => f.id === fileId);
-      if (!target) {
-        return { ok: false, error: 'File no longer exists in the workspace.' };
-      }
-
-      const normalizedTargetId = targetFolderId ?? null;
-      const validationError = validateFileMove(target, normalizedTargetId, folders, files);
-      if (validationError) {
-        return { ok: false, error: validationError };
-      }
-
-      const destinationFolder =
-        normalizedTargetId !== null
-          ? folders.find((f) => f.id === normalizedTargetId && !f.id.startsWith('vfolder:'))
-          : undefined;
-      const destinationLabel = destinationFolder ? `${destinationFolder.path}/` : 'Root (/)';
-
-      if (isRemoteMode && projectId) {
-        if (!workspaceService.isRemotePersistenceAvailable(projectId, fileId, accessToken)) {
-          const msg = 'Save this file to the cloud before moving it between server folders.';
-          onNotify?.('error', msg);
-          return { ok: false, error: msg };
-        }
-
-        setIsRemoteMutating(true);
-        try {
-          const movedRemote = await workspaceService.moveRemoteFile(projectId, fileId, {
-            folderId: normalizedTargetId,
-          });
-
-          let nextFolders = folders;
-          let summaryMap = new Map<
-            string,
-            { folderId: string | null; filePath: string; name: string; updatedAt: number }
-          >();
-          try {
-            const [summaries, remoteFolders] = await Promise.all([
-              workspaceService.listRemoteFileSummaries(projectId),
-              workspaceService.loadRemoteFolders(projectId),
-            ]);
-            nextFolders = remoteFolders;
-            summaryMap = new Map(
-              summaries.map((s) => [
-                String(s.id),
-                {
-                  folderId:
-                    s.folder_id !== null && s.folder_id !== undefined ? String(s.folder_id) : null,
-                  filePath: s.file_path || s.name,
-                  name: s.name,
-                  updatedAt: Date.parse(s.updated_at) || Date.now(),
-                },
-              ])
-            );
-            setFolders(remoteFolders);
-          } catch (refreshError) {
-            onLog?.(
-              'warn',
-              'sync',
-              `Moved ${movedRemote.name}, but background tree refresh failed: ${
-                refreshError instanceof Error ? refreshError.message : 'unknown error'
-              }`
-            );
-          }
-
-          setFiles((prev) => {
-            const updatedTree = applyMovedFileToTree(
-              prev,
-              movedRemote,
-              nextFolders,
-              expandedFolderIds
-            );
-            if (summaryMap.size === 0) {
-              return updatedTree.files;
-            }
-            return updatedTree.files.map((item) => {
-              const summary = summaryMap.get(item.id);
-              if (!summary) return item;
-              return {
-                ...item,
-                folderId: summary.folderId,
-                filePath: summary.filePath,
-                name: summary.name,
-                updatedAt: summary.updatedAt,
-              };
-            });
-          });
-          setExpandedFolderIds((prev) =>
-            expandFolderAndAncestors(nextFolders, prev, movedRemote.folderId ?? normalizedTargetId)
-          );
-          setSyncError(null);
-          setLastCloudSyncedAt(Date.now());
-          onLog?.('info', 'sync', `Moved ${movedRemote.name} to ${destinationLabel} in cloud.`);
-          onNotify?.('success', `Moved ${movedRemote.name} to ${destinationLabel}`);
-          return { ok: true, file: movedRemote };
-        } catch (error) {
-          const msg =
-            error instanceof Error ? error.message : `Failed to move ${target.name} on server.`;
-          setSyncError(msg);
-          setSaveStatus('error');
-          onLog?.('error', 'sync', msg);
-          onNotify?.('error', msg);
-          return { ok: false, error: msg };
-        } finally {
-          setIsRemoteMutating(false);
-        }
-      }
-
-      const nextFilePath = resolveMovedFileTargetPath(target.name, normalizedTargetId, folders);
-      const movedLocal: WorkspaceFile = {
-        ...target,
-        folderId: normalizedTargetId,
-        filePath: nextFilePath,
-        updatedAt: Date.now(),
-      };
-      setFiles((prev) =>
-        applyMovedFileToTree(prev, movedLocal, folders, expandedFolderIds).files
-      );
-      setExpandedFolderIds((prev) =>
-        expandFolderAndAncestors(folders, prev, normalizedTargetId)
-      );
-      onLog?.('info', 'file', `Moved ${target.name} to ${destinationLabel} locally.`);
-      onNotify?.('success', `Moved ${target.name} to ${destinationLabel}`);
-      return { ok: true, file: movedLocal };
-    },
     [
       files,
-      folders,
-      expandedFolderIds,
-      isRemoteMode,
+      activeFileId,
+      isBackendProjectMode,
       projectId,
       accessToken,
-      canMoveFiles,
-      denyMutation,
+      denyIfUnauthorized,
       onLog,
       onNotify,
     ]
@@ -906,43 +807,41 @@ export function useWorkspaceFiles({
 
   const updateFileContent = useCallback(
     (content: string) => {
-      if (!activeFileId || !canEditFiles) return;
-      setSyncError(null);
+      if (!activeFileId) return;
+      if (permissions && permissions.canEditFiles !== true) return;
       setFiles((prev) =>
         prev.map((f) =>
           f.id === activeFileId ? { ...f, content, updatedAt: Date.now() } : f
         )
       );
     },
-    [activeFileId, canEditFiles]
+    [activeFileId, permissions]
   );
 
   const updateFileCompiler = useCallback(
     (compilerVersion: string) => {
       if (!activeFileId) return;
-      if (!canChangeCompilerVersion) {
-        denyMutation('change compiler settings');
-        return;
-      }
+      if (denyIfUnauthorized('canChangeCompilerVersion', 'change compiler version')) return;
       setFiles((prev) =>
         prev.map((f) => (f.id === activeFileId ? { ...f, compilerVersion } : f))
       );
     },
-    [activeFileId, canChangeCompilerVersion, denyMutation]
+    [activeFileId, denyIfUnauthorized]
   );
 
   const saveFile = useCallback(
-    async (fileToSave?: WorkspaceFile) => {
-      if (!canSaveFiles) {
-        denyMutation('save files');
-        return;
-      }
+    async (fileToSave?: WorkspaceFile): Promise<boolean> => {
+      if (denyIfUnauthorized('canEditFiles', 'save files')) return false;
       const target = fileToSave ?? activeFile;
-      if (!target) return;
+      if (!target) return false;
 
-      // Prevent duplicate concurrent or rapid-repeat save requests (e.g. double Ctrl+S)
+      if (isBackendProjectMode && target.contentLoaded === false) {
+        onNotify?.('warning', `Wait for ${target.name} to finish loading before saving.`);
+        return false;
+      }
+
       if (inFlightSavesRef.current.has(target.id)) {
-        return;
+        return false;
       }
       const recentSave = recentSavesRef.current.get(target.id);
       if (
@@ -950,149 +849,117 @@ export function useWorkspaceFiles({
         recentSave.content === target.content &&
         Date.now() - recentSave.at < 1500
       ) {
-        return;
+        return true;
       }
       inFlightSavesRef.current.add(target.id);
       setSaveStatus('saving');
 
       try {
-        const canUpdateRemote = workspaceService.isRemotePersistenceAvailable(
-          projectId,
-          target.id,
-          accessToken
-        );
-        const canPromoteLocalBufferToRemote = Boolean(
-          isRemoteMode && projectId && !canUpdateRemote
-        );
-
-        if (canUpdateRemote && projectId) {
-          const savedRemote = await workspaceService.saveRemoteFile(projectId, target);
+        if (isBackendProjectMode && projectId) {
+          const updated = await workspaceService.updateFile(
+            projectId,
+            target.id,
+            {
+              content: target.content,
+              expected_version: target.version ?? 1,
+            },
+            accessToken
+          );
+          const nextVersion = updated.version;
+          const nextUpdatedAt = Date.parse(updated.updated_at) || Date.now();
+          if (!mountedRef.current) return true;
           setFiles((prev) =>
             prev.map((f) =>
               f.id === target.id
                 ? {
                     ...f,
                     savedContent: target.content,
-                    updatedAt: savedRemote.updatedAt,
-                    ...(savedRemote.version !== undefined ? { version: savedRemote.version } : {}),
+                    version: nextVersion,
+                    updatedAt: nextUpdatedAt,
                   }
                 : f
             )
           );
+          recentSavesRef.current.set(target.id, {
+            content: target.content,
+            at: Date.now(),
+          });
+          setSaveStatus('saved');
+          setSyncError(null);
+          setLastCloudSyncedAt(Date.now());
           setFileConflictsById((prev) => {
             if (!(target.id in prev)) return prev;
             const next = { ...prev };
             delete next[target.id];
             return next;
           });
-          recentSavesRef.current.set(target.id, {
-            content: target.content,
-            at: Date.now(),
-          });
-          setSyncError(null);
-          setLastCloudSyncedAt(Date.now());
-          setSaveStatus('saved');
           dashboardService.appendActivity({
             type: 'file_saved',
             projectId,
             projectName: projectName ?? target.name,
             languageId: target.languageId,
-            summary: `Synced ${target.name} to cloud`,
+            summary: `Saved ${target.name}`,
+            isDemo: false,
+            userId: user?.id,
           });
-          onLog?.('info', 'sync', `Synced ${target.name} to cloud.`);
-          onNotify?.('success', `Synced ${target.name} to cloud`);
-        } else if (canPromoteLocalBufferToRemote && projectId) {
-          const createdRemote = await workspaceService.createRemoteFile(projectId, {
-            name: target.name,
-            filePath: target.name,
-            languageId: target.languageId,
-            content: target.content,
-          });
-          disposeMonacoModel(target.id);
-          disposeMonacoModel(`split-${target.id}`);
-          setFiles((prev) =>
-            prev.map((f) =>
-              f.id === target.id
-                ? {
-                    ...createdRemote,
-                    content: f.content,
-                    savedContent: target.content,
-                  }
-                : f
-            )
-          );
-          setOpenTabIds((prev) => prev.map((id) => (id === target.id ? createdRemote.id : id)));
-          setActiveFileId((prev) => (prev === target.id ? createdRemote.id : prev));
-          recentSavesRef.current.set(createdRemote.id, {
-            content: target.content,
-            at: Date.now(),
-          });
-          setSyncError(null);
-          setLastCloudSyncedAt(Date.now());
-          setSaveStatus('saved');
+          onLog?.('info', 'file', `Saved ${target.name} (v${nextVersion}).`);
+          onNotify?.('success', `Saved ${target.name}`);
+          return true;
+        }
+
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+        const persist = projectId
+          ? saveScopedProject(projectId, files, activeFileId, openTabIds)
+          : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
+
+        if (persist.error) {
+          throw new Error(persist.error);
+        }
+
+        if (!mountedRef.current) return true;
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === target.id
+              ? { ...f, savedContent: f.content, updatedAt: Date.now() }
+              : f
+          )
+        );
+        recentSavesRef.current.set(target.id, {
+          content: target.content,
+          at: Date.now(),
+        });
+        setSaveStatus('saved');
+        setSyncError(null);
+        setLastLocalSavedAt(Date.now());
+        if (projectId) {
           dashboardService.appendActivity({
             type: 'file_saved',
             projectId,
-            projectName: projectName ?? createdRemote.name,
-            languageId: createdRemote.languageId,
-            summary: `Synced ${createdRemote.name} to cloud`,
+            projectName: projectName ?? target.name,
+            languageId: target.languageId,
+            summary: `Saved ${target.name} locally`,
+            isDemo: true,
+            userId: user?.id,
           });
-          onLog?.('info', 'sync', `Uploaded and synced ${createdRemote.name} to cloud.`);
-          onNotify?.('success', `Synced ${createdRemote.name} to cloud`);
-        } else {
-          await new Promise((resolve) => window.setTimeout(resolve, 120));
-          const persist = projectId
-            ? saveScopedProject(projectId, files, activeFileId, openTabIds)
-            : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
-
-          if (persist.error) {
-            throw new Error(persist.error);
-          }
-
-          setFiles((prev) =>
-            prev.map((f) =>
-              f.id === target.id
-                ? { ...f, savedContent: target.content, updatedAt: Date.now() }
-                : f
-            )
-          );
-          recentSavesRef.current.set(target.id, {
-            content: target.content,
-            at: Date.now(),
-          });
-          setSyncError(null);
-          setLastLocalSavedAt(Date.now());
-          setSaveStatus('saved');
-          if (projectId) {
-            dashboardService.appendActivity({
-              type: 'file_saved',
-              projectId,
-              projectName: projectName ?? target.name,
-              languageId: target.languageId,
-              summary: `Saved ${target.name} locally`,
-            });
-          }
-          onLog?.('info', 'file', `Saved ${target.name} locally.`);
-          onNotify?.('success', `Saved ${target.name} locally`);
         }
+        onLog?.('info', 'file', `Saved ${target.name} locally.`);
+        onNotify?.('success', `Saved ${target.name} locally`);
+        return true;
       } catch (error) {
+        if (!mountedRef.current) return false;
         setSaveStatus('error');
-        const conflict = parseFileConflictError(error, target);
-        if (conflict) {
+        const message = formatWorkspaceApiError(error, `Failed to save ${target.name}.`);
+        setSyncError(message);
+        const conflictInfo = parseFileConflictError(error, target);
+        if (conflictInfo) {
           setFileConflictsById((prev) => ({
             ...prev,
-            [target.id]: conflict,
+            [target.id]: conflictInfo,
           }));
-          setSyncError(conflict.message);
-          onLog?.('warn', 'sync', `Version conflict on ${target.name}: ${conflict.message}`);
-          onNotify?.('warning', conflict.message);
-        } else {
-          const message =
-            error instanceof Error ? error.message : `Failed to save ${target.name}.`;
-          setSyncError(message);
-          onLog?.('error', isRemoteMode ? 'sync' : 'save', message);
-          onNotify?.('error', message);
         }
+        onLog?.('error', 'save', message);
+        onNotify?.('error', message);
+        return false;
       } finally {
         inFlightSavesRef.current.delete(target.id);
       }
@@ -1102,119 +969,33 @@ export function useWorkspaceFiles({
       files,
       activeFileId,
       openTabIds,
+      isBackendProjectMode,
       projectId,
       projectName,
       accessToken,
-      isRemoteMode,
-      canSaveFiles,
-      denyMutation,
+      user?.id,
+      denyIfUnauthorized,
       onLog,
       onNotify,
     ]
   );
 
   const saveAllFiles = useCallback(async () => {
-    if (!canSaveFiles) {
-      denyMutation('save workspace files');
-      return;
-    }
+    if (denyIfUnauthorized('canEditFiles', 'save files')) return;
     if (files.length === 0) return;
-    setSaveStatus('saving');
-
-    if (isRemoteMode && projectId) {
-      setIsRemoteMutating(true);
-      try {
-        const snapshot = files.map((file) => ({
-          id: file.id,
-          name: file.name,
-          languageId: file.languageId,
-          content: file.content,
-          savedContent: file.savedContent,
-          compilerVersion: file.compilerVersion,
-          ...(file.version !== undefined ? { version: file.version } : {}),
-          createdAt: file.createdAt,
-          updatedAt: file.updatedAt,
-        }));
-
-        const results = await Promise.all(
-          snapshot.map(async (file) => {
-            if (workspaceService.isRemotePersistenceAvailable(projectId, file.id, accessToken)) {
-              if (file.content === file.savedContent) {
-                return { originalId: file.id, saved: file, promoted: false };
-              }
-              const saved = await workspaceService.saveRemoteFile(projectId, file);
-              return { originalId: file.id, saved, promoted: false };
-            }
-            const created = await workspaceService.createRemoteFile(projectId, {
-              name: file.name,
-              filePath: file.name,
-              languageId: file.languageId,
-              content: file.content,
-            });
-            return { originalId: file.id, saved: created, promoted: true };
-          })
-        );
-
-        const byOriginalId = new Map(results.map((entry) => [entry.originalId, entry]));
-        for (const entry of results) {
-          if (entry.promoted) {
-            disposeMonacoModel(entry.originalId);
-            disposeMonacoModel(`split-${entry.originalId}`);
-          }
-        }
-
-        setFiles((prev) =>
-          prev.map((f) => {
-            const match = byOriginalId.get(f.id);
-            const snap = snapshot.find((s) => s.id === f.id);
-            if (!match || !snap) return f;
-            return {
-              ...match.saved,
-              content: f.content,
-              savedContent: snap.content,
-            };
-          })
-        );
-        setOpenTabIds((prev) =>
-          prev.map((id) => byOriginalId.get(id)?.saved.id ?? id)
-        );
-        setActiveFileId((prev) =>
-          prev ? (byOriginalId.get(prev)?.saved.id ?? prev) : prev
-        );
-        setSyncError(null);
-        setLastCloudSyncedAt(Date.now());
-        setSaveStatus('saved');
-        onLog?.('info', 'sync', `Synced all ${snapshot.length} file(s) to cloud.`);
-        onNotify?.('success', 'All files synced to cloud');
-      } catch (error) {
-        setSaveStatus('error');
-        const conflict = activeFile ? parseFileConflictError(error, activeFile) : null;
-        if (conflict && activeFile) {
-          setFileConflictsById((prev) => ({
-            ...prev,
-            [activeFile.id]: conflict,
-          }));
-          setSyncError(conflict.message);
-          onLog?.('warn', 'sync', conflict.message);
-          onNotify?.('warning', conflict.message);
-        } else {
-          const message =
-            error instanceof Error ? error.message : 'Failed to sync project files to cloud.';
-          setSyncError(message);
-          onLog?.('error', 'sync', message);
-          onNotify?.('error', message);
-        }
-      } finally {
-        setIsRemoteMutating(false);
+    if (isBackendProjectMode) {
+      const dirtyFiles = files.filter((f) => f.content !== f.savedContent);
+      for (const dirty of dirtyFiles) {
+        await saveFile(dirty);
       }
       return;
     }
 
+    setSaveStatus('saving');
     const persist = projectId
       ? saveScopedProject(projectId, files, activeFileId, openTabIds)
       : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
     if (persist.error) {
-      setSyncError(persist.error);
       setSaveStatus('error');
       onLog?.('error', 'save', persist.error);
       onNotify?.('error', persist.error);
@@ -1224,63 +1005,55 @@ export function useWorkspaceFiles({
     setFiles((prev) =>
       prev.map((f) => ({ ...f, savedContent: f.content, updatedAt: Date.now() }))
     );
-    setSyncError(null);
-    setLastLocalSavedAt(Date.now());
     setSaveStatus('saved');
     onLog?.('info', 'file', `Saved all ${files.length} workspace file(s) locally.`);
-    onNotify?.('success', 'All files saved locally');
+    onNotify?.('success', 'All files saved');
   }, [
     files,
     activeFileId,
     openTabIds,
+    isBackendProjectMode,
     projectId,
-    accessToken,
-    isRemoteMode,
-    canSaveFiles,
-    denyMutation,
+    saveFile,
+    denyIfUnauthorized,
     onLog,
     onNotify,
   ]);
 
   const saveAsFile = useCallback(
     async (newName: string) => {
-      if (!canSaveFiles || !canCreateFiles) {
-        denyMutation('save new file copies');
-        return;
-      }
+      if (denyIfUnauthorized('canCreateFiles', 'save file copies')) return;
       if (!activeFile) return;
       const inferred = inferLanguageFromFileName(newName) ?? activeFile.languageId;
       const lang = getLanguageById(inferred);
       const uniqueName = createUniqueFileName(newName, inferred, files);
 
-      if (isRemoteMode && projectId) {
-        setIsRemoteMutating(true);
-        setSaveStatus('saving');
+      if (isBackendProjectMode && projectId) {
         try {
-          const remoteCopy = await workspaceService.createRemoteFile(projectId, {
-            name: uniqueName,
-            filePath: uniqueName,
-            languageId: inferred,
-            content: activeFile.content,
-          });
-          setFiles((prev) => [...prev, remoteCopy]);
-          setOpenTabIds((prev) => [...prev, remoteCopy.id]);
-          setActiveFileId(remoteCopy.id);
-          setSelectedLanguageId(inferred);
-          setSyncError(null);
-          setLastCloudSyncedAt(Date.now());
-          setSaveStatus('saved');
-          onLog?.('info', 'sync', `Saved copy ${remoteCopy.name} to cloud.`);
-          onNotify?.('success', `Saved as ${remoteCopy.name} in cloud`);
+          const created = await workspaceService.createFile(
+            projectId,
+            {
+              name: uniqueName,
+              language: inferred,
+              content: activeFile.content,
+              folder_id: toNumericFolderId(activeFile.folderId),
+            },
+            accessToken
+          );
+          const mapped: WorkspaceFile = {
+            ...mapBackendFileToWorkspaceFile(created),
+            contentLoaded: true,
+          };
+          setFiles((prev) => [...prev, mapped]);
+          setOpenTabIds((prev) => [...prev, mapped.id]);
+          setActiveFileId(mapped.id);
+          setSelectedLanguageId(mapped.languageId);
+          onLog?.('info', 'file', `Saved copy as ${mapped.name}.`);
+          onNotify?.('success', `Saved as ${mapped.name}`);
         } catch (error) {
-          const message =
-            error instanceof Error ? error.message : `Failed to save copy ${uniqueName} to cloud.`;
-          setSyncError(message);
-          setSaveStatus('error');
-          onLog?.('error', 'sync', message);
+          const message = formatWorkspaceApiError(error, `Failed to save copy as ${uniqueName}.`);
+          onLog?.('error', 'file', message);
           onNotify?.('error', message);
-        } finally {
-          setIsRemoteMutating(false);
         }
         return;
       }
@@ -1296,23 +1069,23 @@ export function useWorkspaceFiles({
           inferred === activeFile.languageId ? activeFile.compilerVersion : lang.defaultCompiler,
         createdAt: now,
         updatedAt: now,
+        contentLoaded: true,
       };
 
       setFiles((prev) => [...prev, copy]);
       setOpenTabIds((prev) => [...prev, copy.id]);
       setActiveFileId(copy.id);
       setSelectedLanguageId(inferred);
-      onLog?.('info', 'file', `Saved copy as ${uniqueName} locally.`);
-      onNotify?.('success', `Saved as ${uniqueName} locally`);
+      onLog?.('info', 'file', `Saved copy as ${uniqueName}.`);
+      onNotify?.('success', `Saved as ${uniqueName}`);
     },
     [
       activeFile,
       files,
-      isRemoteMode,
+      isBackendProjectMode,
       projectId,
-      canSaveFiles,
-      canCreateFiles,
-      denyMutation,
+      accessToken,
+      denyIfUnauthorized,
       onLog,
       onNotify,
     ]
@@ -1327,45 +1100,39 @@ export function useWorkspaceFiles({
           setActiveFileId(nextId);
           if (nextId) {
             const nextFile = files.find((f) => f.id === nextId);
-            if (nextFile) setSelectedLanguageId(nextFile.languageId);
+            if (nextFile) {
+              setSelectedLanguageId(nextFile.languageId);
+              if (isBackendProjectMode && nextFile.contentLoaded === false) {
+                void hydrateRemoteFileContent(nextFile.id);
+              }
+            }
           }
         }
         return nextTabs;
       });
       setRecentlyClosedIds((prev) => [fileId, ...prev.filter((id) => id !== fileId)].slice(0, 8));
     },
-    [activeFileId, files]
+    [activeFileId, files, isBackendProjectMode, hydrateRemoteFileContent]
   );
 
   const commitDeleteFile = useCallback(
     async (fileId: string) => {
-      if (!canDeleteFiles) {
-        denyMutation('delete files');
-        return;
-      }
+      if (denyIfUnauthorized('canDeleteFiles', 'delete files')) return;
       const target = files.find((f) => f.id === fileId);
 
-      if (
-        projectId &&
-        workspaceService.isRemotePersistenceAvailable(projectId, fileId, accessToken)
-      ) {
-        setIsRemoteMutating(true);
+      if (isBackendProjectMode && projectId) {
         try {
-          await workspaceService.deleteRemoteFile(projectId, fileId);
-          setSyncError(null);
-          setLastCloudSyncedAt(Date.now());
+          await workspaceService.deleteFile(projectId, fileId, accessToken);
+          if (!mountedRef.current) return;
         } catch (error) {
-          const msg =
-            error instanceof Error
-              ? error.message
-              : `Failed to delete ${target?.name ?? 'file'} from server.`;
-          setSyncError(msg);
-          setSaveStatus('error');
-          onLog?.('error', 'sync', msg);
-          onNotify?.('error', msg);
+          if (!mountedRef.current) return;
+          const message = formatWorkspaceApiError(
+            error,
+            `Failed to delete ${target?.name ?? 'file'}.`
+          );
+          onLog?.('error', 'file', message);
+          onNotify?.('error', message);
           return;
-        } finally {
-          setIsRemoteMutating(false);
         }
       }
 
@@ -1381,7 +1148,12 @@ export function useWorkspaceFiles({
           setActiveFileId(nextId);
           if (nextId) {
             const nextFile = files.find((f) => f.id === nextId);
-            if (nextFile) setSelectedLanguageId(nextFile.languageId);
+            if (nextFile) {
+              setSelectedLanguageId(nextFile.languageId);
+              if (isBackendProjectMode && nextFile.contentLoaded === false) {
+                void hydrateRemoteFileContent(nextFile.id);
+              }
+            }
           }
         }
         return nextTabs;
@@ -1392,7 +1164,17 @@ export function useWorkspaceFiles({
         onNotify?.('info', `Deleted ${target.name}`);
       }
     },
-    [files, activeFileId, projectId, accessToken, canDeleteFiles, denyMutation, onLog, onNotify]
+    [
+      files,
+      activeFileId,
+      isBackendProjectMode,
+      projectId,
+      accessToken,
+      hydrateRemoteFileContent,
+      denyIfUnauthorized,
+      onLog,
+      onNotify,
+    ]
   );
 
   const requestCloseTab = useCallback(
@@ -1410,10 +1192,7 @@ export function useWorkspaceFiles({
 
   const requestDeleteFile = useCallback(
     (fileId: string) => {
-      if (!canDeleteFiles) {
-        denyMutation('delete files');
-        return;
-      }
+      if (denyIfUnauthorized('canDeleteFiles', 'delete files')) return;
       const target = files.find((f) => f.id === fileId);
       if (!target) return;
       if (target.content !== target.savedContent) {
@@ -1422,7 +1201,7 @@ export function useWorkspaceFiles({
       }
       void commitDeleteFile(fileId);
     },
-    [files, commitDeleteFile, canDeleteFiles, denyMutation]
+    [files, commitDeleteFile, denyIfUnauthorized]
   );
 
   const resolvePendingDiscard = useCallback(
@@ -1432,9 +1211,11 @@ export function useWorkspaceFiles({
       if (!pending || choice === 'cancel') return;
 
       if (choice === 'save') {
-        await saveFile(pending.file);
+        const saved = await saveFile(pending.file);
+        if (!saved) {
+          return;
+        }
       } else {
-        // Revert content back to savedContent when discarding a tab close
         if (pending.type === 'close-tab') {
           setFiles((prev) =>
             prev.map((f) =>
@@ -1453,6 +1234,255 @@ export function useWorkspaceFiles({
     [pendingDiscard, saveFile, commitCloseTab, commitDeleteFile]
   );
 
+  const retryWorkspaceLoad = useCallback(() => {
+    setRetryNonce((prev) => prev + 1);
+  }, []);
+
+  const createFolder = useCallback(
+    async (
+      name: string,
+      parentFolderId: number | null = null
+    ): Promise<BackendFolder | null> => {
+      if (denyIfUnauthorized('canCreateFolders', 'create folders')) return null;
+      if (!isBackendProjectMode || !projectId) return null;
+      const trimmed = name.trim();
+      if (!trimmed) return null;
+
+      const opKey = `create-folder:${parentFolderId ?? 'root'}:${trimmed}`;
+      if (inFlightFolderOpsRef.current.has(opKey)) return null;
+
+      inFlightFolderOpsRef.current.add(opKey);
+      const expectedHydration = hydrationSeqRef.current;
+
+      try {
+        const created = await workspaceService.createFolder(
+          projectId,
+          { name: trimmed, parent_folder_id: parentFolderId },
+          accessToken
+        );
+        if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return null;
+
+        setFolders((prev) => [...prev, created]);
+        onLog?.('info', 'folder', `Created folder ${created.name}.`);
+        onNotify?.('success', `Created folder ${created.name}`);
+        return created;
+      } catch (error) {
+        if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return null;
+        const message = formatWorkspaceApiError(error, `Failed to create folder ${trimmed}.`);
+        onLog?.('error', 'folder', message);
+        onNotify?.('error', message);
+        return null;
+      } finally {
+        inFlightFolderOpsRef.current.delete(opKey);
+      }
+    },
+    [isBackendProjectMode, projectId, accessToken, denyIfUnauthorized, onLog, onNotify]
+  );
+
+  const renameFolder = useCallback(
+    async (folderId: number, desiredName: string): Promise<BackendFolder | null> => {
+      if (denyIfUnauthorized('canRenameFiles', 'rename folders')) return null;
+      if (!isBackendProjectMode || !projectId) return null;
+      const target = foldersRef.current.find((f) => f.id === folderId);
+      const trimmed = desiredName.trim();
+      if (!target || !trimmed) return null;
+
+      const opKey = `rename-folder:${folderId}`;
+      if (inFlightFolderOpsRef.current.has(opKey)) return null;
+
+      inFlightFolderOpsRef.current.add(opKey);
+      const expectedHydration = hydrationSeqRef.current;
+
+      try {
+        const updated = await workspaceService.renameFolder(
+          projectId,
+          folderId,
+          { name: trimmed },
+          accessToken
+        );
+        if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return null;
+
+        const latestFolders = foldersRef.current.map((f) => (f.id === folderId ? updated : f));
+        const affectedIds = collectDescendantFolderIds(latestFolders, folderId);
+        const pathMap = buildFolderPathMap(latestFolders);
+
+        setFolders((prev) => prev.map((f) => (f.id === folderId ? updated : f)));
+        setFiles((prev) =>
+          prev.map((f) => {
+            const numericFolderId = toNumericFolderId(f.folderId);
+            if (numericFolderId == null || !affectedIds.has(numericFolderId)) return f;
+            const folderPath = pathMap.get(numericFolderId);
+            return folderPath ? { ...f, filePath: `${folderPath}/${f.name}` } : f;
+          })
+        );
+        onLog?.('info', 'folder', `Renamed folder ${target.name} to ${updated.name}.`);
+        onNotify?.('success', `Renamed folder to ${updated.name}`);
+        return updated;
+      } catch (error) {
+        if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return null;
+        const message = formatWorkspaceApiError(error, `Failed to rename folder ${target.name}.`);
+        onLog?.('error', 'folder', message);
+        onNotify?.('error', message);
+        return null;
+      } finally {
+        inFlightFolderOpsRef.current.delete(opKey);
+      }
+    },
+    [isBackendProjectMode, projectId, accessToken, denyIfUnauthorized, onLog, onNotify]
+  );
+
+  const deleteFolder = useCallback(
+    async (folderId: number): Promise<boolean> => {
+      if (denyIfUnauthorized('canDeleteFiles', 'delete folders')) return false;
+      if (!isBackendProjectMode || !projectId) return false;
+      const target = foldersRef.current.find((f) => f.id === folderId);
+      if (!target) return false;
+
+      const preflightFolderIds = collectDescendantFolderIds(foldersRef.current, folderId);
+      const preflightFiles = filesRef.current.filter((f) => {
+        const numericFolderId = toNumericFolderId(f.folderId);
+        return numericFolderId != null && preflightFolderIds.has(numericFolderId);
+      });
+      if (preflightFiles.some((f) => f.content !== f.savedContent)) {
+        const warning =
+          'Save or discard unsaved changes in this folder before deleting it.';
+        onLog?.('warn', 'folder', warning);
+        onNotify?.('warning', warning);
+        return false;
+      }
+
+      const opKey = `delete-folder:${folderId}`;
+      if (inFlightFolderOpsRef.current.has(opKey)) return false;
+
+      inFlightFolderOpsRef.current.add(opKey);
+      const expectedHydration = hydrationSeqRef.current;
+
+      try {
+        await workspaceService.deleteFolder(projectId, folderId, accessToken);
+        if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return false;
+
+        const affectedFolderIds = collectDescendantFolderIds(foldersRef.current, folderId);
+        const affectedFiles = filesRef.current.filter((f) => {
+          const numericFolderId = toNumericFolderId(f.folderId);
+          return numericFolderId != null && affectedFolderIds.has(numericFolderId);
+        });
+        const affectedFileIds = new Set(affectedFiles.map((f) => f.id));
+        for (const deletedFileId of affectedFileIds) {
+          disposeMonacoModel(deletedFileId);
+          disposeMonacoModel(`split-${deletedFileId}`);
+        }
+
+        const remainingFiles = filesRef.current.filter((f) => !affectedFileIds.has(f.id));
+        setFolders((prev) => prev.filter((f) => !affectedFolderIds.has(f.id)));
+        setFiles((prev) => prev.filter((f) => !affectedFileIds.has(f.id)));
+        setRecentlyClosedIds((prev) => prev.filter((id) => !affectedFileIds.has(id)));
+        setOpenTabIds((prev) => {
+          const nextTabs = prev.filter((id) => !affectedFileIds.has(id));
+          if (activeFileId && affectedFileIds.has(activeFileId)) {
+            const nextId = nextTabs[nextTabs.length - 1] ?? null;
+            setActiveFileId(nextId);
+            if (nextId) {
+              const nextFile = remainingFiles.find((f) => f.id === nextId);
+              if (nextFile) {
+                setSelectedLanguageId(nextFile.languageId);
+                if (nextFile.contentLoaded === false) {
+                  void hydrateRemoteFileContent(nextFile.id);
+                }
+              }
+            }
+          }
+          return nextTabs;
+        });
+
+        dashboardService.syncProjectStats(projectId, remainingFiles.length, user?.id);
+        onLog?.('info', 'folder', `Deleted folder ${target.name}.`);
+        onNotify?.('info', `Deleted folder ${target.name}`);
+        return true;
+      } catch (error) {
+        if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return false;
+        const message = formatWorkspaceApiError(error, `Failed to delete folder ${target.name}.`);
+        onLog?.('error', 'folder', message);
+        onNotify?.('error', message);
+        return false;
+      } finally {
+        inFlightFolderOpsRef.current.delete(opKey);
+      }
+    },
+    [
+      isBackendProjectMode,
+      projectId,
+      activeFileId,
+      accessToken,
+      user?.id,
+      hydrateRemoteFileContent,
+      denyIfUnauthorized,
+      onLog,
+      onNotify,
+    ]
+  );
+
+  const moveFile = useCallback(
+    async (
+      fileId: string,
+      targetFolderId: number | null
+    ): Promise<WorkspaceFile | null> => {
+      if (denyIfUnauthorized('canMoveFiles', 'move files')) return null;
+      if (!isBackendProjectMode || !projectId) return null;
+      const target = files.find((f) => f.id === fileId);
+      if (!target) return null;
+
+      const opKey = `move-file:${fileId}`;
+      if (inFlightFolderOpsRef.current.has(opKey)) return null;
+
+      inFlightFolderOpsRef.current.add(opKey);
+      const expectedHydration = hydrationSeqRef.current;
+
+      try {
+        const updated = await workspaceService.moveFile(
+          projectId,
+          fileId,
+          { folder_id: targetFolderId },
+          accessToken
+        );
+        if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return null;
+
+        const nextUpdatedAt = Date.parse(updated.updated_at) || Date.now();
+        const movedFile: WorkspaceFile = {
+          ...target,
+          folderId: updated.folder_id,
+          filePath: updated.file_path,
+          version: updated.version,
+          updatedAt: nextUpdatedAt,
+        };
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === fileId
+              ? {
+                  ...f,
+                  folderId: updated.folder_id,
+                  filePath: updated.file_path,
+                  version: updated.version,
+                  updatedAt: nextUpdatedAt,
+                }
+              : f
+          )
+        );
+        onLog?.('info', 'file', `Moved ${target.name} to ${updated.file_path}.`);
+        onNotify?.('success', `Moved ${target.name}`);
+        return movedFile;
+      } catch (error) {
+        if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return null;
+        const message = formatWorkspaceApiError(error, `Failed to move ${target.name}.`);
+        onLog?.('error', 'file', message);
+        onNotify?.('error', message);
+        return null;
+      } finally {
+        inFlightFolderOpsRef.current.delete(opKey);
+      }
+    },
+    [isBackendProjectMode, projectId, files, accessToken, denyIfUnauthorized, onLog, onNotify]
+  );
+
   const reopenClosedTab = useCallback(() => {
     const validClosed = recentlyClosedIds.find((id) => files.some((f) => f.id === id));
     if (!validClosed) return;
@@ -1460,16 +1490,43 @@ export function useWorkspaceFiles({
   }, [recentlyClosedIds, files, openFile]);
 
   const openLocalFile = useCallback(
-    (fileName: string, content: string) => {
-      if (!canCreateFiles) {
-        denyMutation('import local files');
-        return null;
-      }
+    async (fileName: string, content: string) => {
+      if (denyIfUnauthorized('canCreateFiles', 'import local files')) return null;
       const inferred = inferLanguageFromFileName(fileName) ?? selectedLanguageId;
       const lang = getLanguageById(inferred);
       const uniqueName = createUniqueFileName(fileName, inferred, files);
-      const now = Date.now();
 
+      if (isBackendProjectMode && projectId) {
+        try {
+          const created = await workspaceService.createFile(
+            projectId,
+            {
+              name: uniqueName,
+              language: inferred,
+              content,
+            },
+            accessToken
+          );
+          const mapped: WorkspaceFile = {
+            ...mapBackendFileToWorkspaceFile(created),
+            contentLoaded: true,
+          };
+          setFiles((prev) => [...prev, mapped]);
+          setOpenTabIds((prev) => [...prev, mapped.id]);
+          setActiveFileId(mapped.id);
+          setSelectedLanguageId(mapped.languageId);
+          onLog?.('info', 'file', `Imported ${mapped.name} into project.`);
+          onNotify?.('success', `Imported ${mapped.name}`);
+          return mapped;
+        } catch (error) {
+          const message = formatWorkspaceApiError(error, `Failed to import ${uniqueName}.`);
+          onLog?.('error', 'file', message);
+          onNotify?.('error', message);
+          return null;
+        }
+      }
+
+      const now = Date.now();
       const opened: WorkspaceFile = {
         id: `file-${inferred}-${now}`,
         name: uniqueName,
@@ -1479,6 +1536,7 @@ export function useWorkspaceFiles({
         compilerVersion: lang.defaultCompiler,
         createdAt: now,
         updatedAt: now,
+        contentLoaded: true,
       };
 
       setFiles((prev) => [...prev, opened]);
@@ -1488,456 +1546,31 @@ export function useWorkspaceFiles({
       onLog?.('info', 'file', `Opened local file ${uniqueName}.`);
       return opened;
     },
-    [files, selectedLanguageId, canCreateFiles, denyMutation, onLog]
-  );
-
-  const uploadFiles = useCallback(
-    async (
-      candidates: ReadonlyArray<UploadFilePayload>,
-      targetFolderId: string | null = currentFolderId,
-      onProgress?: (progress: UploadBatchProgress) => void
-    ): Promise<UploadFilesBatchResult> => {
-      if (!canUploadFiles) {
-        const msg = denyMutation('upload files');
-        return { uploaded: [], failed: [], error: msg };
-      }
-      if (candidates.length === 0) {
-        return { uploaded: [], failed: [], error: 'Select at least one file to upload.' };
-      }
-      if (candidates.length > MAX_UPLOAD_BATCH_FILES) {
-        const msg = `Cannot upload more than ${MAX_UPLOAD_BATCH_FILES} files at once.`;
-        onNotify?.('error', msg);
-        return { uploaded: [], failed: [], error: msg };
-      }
-
-      if (targetFolderId && targetFolderId.startsWith('vfolder:')) {
-        const msg =
-          'Cannot upload files into a virtual path segment. Create a workspace folder first.';
-        onNotify?.('error', msg);
-        return { uploaded: [], failed: [], error: msg };
-      }
-
-      const normalizedTargetId =
-        targetFolderId && folders.some((f) => f.id === targetFolderId && !f.id.startsWith('vfolder:'))
-          ? targetFolderId
-          : targetFolderId
-            ? '__invalid__'
-            : null;
-
-      if (normalizedTargetId === '__invalid__') {
-        const msg = 'Selected destination folder does not exist.';
-        onNotify?.('error', msg);
-        return { uploaded: [], failed: [], error: msg };
-      }
-
-      const preValidationFailed: UploadFailedItem[] = [];
-      const validPayloads: Array<{
-        name: string;
-        languageId: LanguageId;
-        content: string;
-        sizeBytes: number;
-      }> = [];
-      const batchSeenNames = new Set<string>();
-
-      for (const candidate of candidates) {
-        const validationError = validateUploadCandidate(
-          candidate,
-          normalizedTargetId,
-          folders,
-          files,
-          batchSeenNames
-        );
-        if (validationError) {
-          preValidationFailed.push({ name: candidate.name, error: validationError });
-          continue;
-        }
-        const trimmedName = candidate.name.trim();
-        batchSeenNames.add(trimmedName);
-        validPayloads.push({
-          name: trimmedName,
-          languageId: candidate.languageId ?? resolveUploadLanguageId(trimmedName, selectedLanguageId),
-          content: candidate.content,
-          sizeBytes: candidate.sizeBytes,
-        });
-      }
-
-      if (validPayloads.length === 0) {
-        const firstErr = preValidationFailed[0]?.error ?? 'No valid files selected for upload.';
-        onNotify?.('error', firstErr);
-        return { uploaded: [], failed: preValidationFailed, error: firstErr };
-      }
-
-      setIsUploadingFiles(true);
-      try {
-        if (isRemoteMode && projectId) {
-          setIsRemoteMutating(true);
-          let remoteResult: UploadFilesBatchResult;
-          try {
-            remoteResult = await workspaceService.uploadRemoteFiles(
-              projectId,
-              {
-                files: validPayloads.map(({ name, languageId, content }) => ({
-                  name,
-                  languageId,
-                  content,
-                })),
-                folderId: normalizedTargetId,
-              },
-              onProgress
-            );
-          } finally {
-            setIsRemoteMutating(false);
-          }
-
-          let nextFolders = folders;
-          let summaryMap = new Map<
-            string,
-            { folderId: string | null; filePath: string; name: string; updatedAt: number }
-          >();
-
-          if (remoteResult.uploaded.length > 0) {
-            try {
-              const [summaries, remoteFolders] = await Promise.all([
-                workspaceService.listRemoteFileSummaries(projectId),
-                workspaceService.loadRemoteFolders(projectId),
-              ]);
-              nextFolders = remoteFolders;
-              summaryMap = new Map(
-                summaries.map((s) => [
-                  String(s.id),
-                  {
-                    folderId:
-                      s.folder_id !== null && s.folder_id !== undefined ? String(s.folder_id) : null,
-                    filePath: s.file_path || s.name,
-                    name: s.name,
-                    updatedAt: Date.parse(s.updated_at) || Date.now(),
-                  },
-                ])
-              );
-              setFolders(remoteFolders);
-            } catch (refreshError) {
-              onLog?.(
-                'warn',
-                'sync',
-                `Uploaded ${remoteResult.uploaded.length} file(s), but tree refresh failed: ${
-                  refreshError instanceof Error ? refreshError.message : 'unknown error'
-                }`
-              );
-            }
-
-            setFiles((prev) => {
-              const merged = prev.map((existing) => {
-                const summary = summaryMap.get(existing.id);
-                if (!summary) return existing;
-                return {
-                  ...existing,
-                  folderId: summary.folderId,
-                  filePath: summary.filePath,
-                  name: summary.name,
-                  updatedAt: summary.updatedAt,
-                };
-              });
-              const existingIds = new Set(merged.map((f) => f.id));
-              for (const created of remoteResult.uploaded) {
-                if (!existingIds.has(created.id)) {
-                  const summary = summaryMap.get(created.id);
-                  merged.push(
-                    summary
-                      ? {
-                          ...created,
-                          folderId: summary.folderId,
-                          filePath: summary.filePath,
-                          name: summary.name,
-                          updatedAt: summary.updatedAt,
-                        }
-                      : created
-                  );
-                }
-              }
-              return merged;
-            });
-
-            if (activeFileId === null) {
-              const firstUploaded = remoteResult.uploaded[0];
-              setOpenTabIds((prev) =>
-                prev.includes(firstUploaded.id) ? prev : [...prev, firstUploaded.id]
-              );
-              setActiveFileId(firstUploaded.id);
-              setSelectedLanguageId(firstUploaded.languageId);
-            }
-            setExpandedFolderIds((prev) =>
-              expandFolderAndAncestors(nextFolders, prev, normalizedTargetId)
-            );
-            setLastCloudSyncedAt(Date.now());
-          }
-
-          const allFailed = [...preValidationFailed, ...remoteResult.failed];
-          if (remoteResult.uploaded.length > 0 && allFailed.length === 0) {
-            setSyncError(null);
-            const totalSize = validPayloads.reduce((acc, item) => acc + item.sizeBytes, 0);
-            onLog?.(
-              'info',
-              'sync',
-              `Uploaded ${remoteResult.uploaded.length} file(s) (${formatByteSize(totalSize)}) to backend project.`
-            );
-            onNotify?.(
-              'success',
-              `Uploaded ${remoteResult.uploaded.length} ${remoteResult.uploaded.length === 1 ? 'file' : 'files'} to cloud`
-            );
-          } else if (remoteResult.uploaded.length > 0) {
-            onLog?.(
-              'warn',
-              'sync',
-              `Uploaded ${remoteResult.uploaded.length} file(s); ${allFailed.length} failed.`
-            );
-            onNotify?.(
-              'warning',
-              `Uploaded ${remoteResult.uploaded.length} file(s); ${allFailed.length} failed`
-            );
-          } else {
-            const firstError = allFailed[0]?.error ?? 'Unable to upload selected files.';
-            setSyncError(firstError);
-            setSaveStatus('error');
-            onLog?.('error', 'sync', firstError);
-            onNotify?.('error', firstError);
-          }
-
-          return {
-            uploaded: remoteResult.uploaded,
-            failed: allFailed,
-            error: allFailed[0]?.error,
-          };
-        }
-
-        // Local scratchpad / offline preview workspace
-        const now = Date.now();
-        const createdLocals: WorkspaceFile[] = validPayloads.map((item, idx) => {
-          onProgress?.({
-            completed: idx,
-            total: validPayloads.length,
-            currentFileName: item.name,
-          });
-          const lang = getLanguageById(item.languageId);
-          return {
-            id: `file-${item.languageId}-${now}-${idx}`,
-            name: item.name,
-            filePath: resolveMovedFileTargetPath(item.name, normalizedTargetId, folders),
-            folderId: normalizedTargetId,
-            languageId: item.languageId,
-            content: item.content,
-            savedContent: item.content,
-            compilerVersion: lang.defaultCompiler,
-            createdAt: now,
-            updatedAt: now,
-          };
-        });
-        onProgress?.({
-          completed: validPayloads.length,
-          total: validPayloads.length,
-          currentFileName: '',
-        });
-
-        setFiles((prev) => [...prev, ...createdLocals]);
-        if (activeFileId === null && createdLocals.length > 0) {
-          setOpenTabIds((prev) =>
-            prev.includes(createdLocals[0].id) ? prev : [...prev, createdLocals[0].id]
-          );
-          setActiveFileId(createdLocals[0].id);
-          setSelectedLanguageId(createdLocals[0].languageId);
-        }
-        setExpandedFolderIds((prev) =>
-          expandFolderAndAncestors(folders, prev, normalizedTargetId)
-        );
-
-        if (preValidationFailed.length > 0) {
-          onLog?.(
-            'warn',
-            'file',
-            `Uploaded ${createdLocals.length} file(s) locally; ${preValidationFailed.length} rejected.`
-          );
-          onNotify?.(
-            'warning',
-            `Uploaded ${createdLocals.length} file(s) locally; ${preValidationFailed.length} rejected`
-          );
-        } else {
-          onLog?.(
-            'info',
-            'file',
-            `Uploaded ${createdLocals.length} ${createdLocals.length === 1 ? 'file' : 'files'} locally.`
-          );
-          onNotify?.(
-            'success',
-            `Uploaded ${createdLocals.length} ${createdLocals.length === 1 ? 'file' : 'files'} locally`
-          );
-        }
-
-        return {
-          uploaded: createdLocals,
-          failed: preValidationFailed,
-          error: preValidationFailed[0]?.error,
-        };
-      } finally {
-        setIsUploadingFiles(false);
-      }
-    },
     [
-      accessToken,
-      activeFileId,
-      currentFolderId,
       files,
-      folders,
-      isRemoteMode,
-      canUploadFiles,
-      denyMutation,
+      selectedLanguageId,
+      isBackendProjectMode,
+      projectId,
+      accessToken,
+      denyIfUnauthorized,
       onLog,
       onNotify,
-      projectId,
-      selectedLanguageId,
     ]
   );
 
   const downloadActiveFile = useCallback(() => {
-    if (!canExportFiles) {
-      denyMutation('download files');
-      return;
-    }
     if (!activeFile) return;
     const blob = new Blob([activeFile.content], { type: 'text/plain;charset=utf-8' });
-    triggerBrowserDownload(blob, activeFile.name);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = activeFile.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
     onLog?.('info', 'file', `Downloaded ${activeFile.name}.`);
-  }, [activeFile, canExportFiles, denyMutation, onLog]);
-
-  const performZipExport = useCallback(
-    async (scopedFolderId?: string | null): Promise<ExportZipResult> => {
-      if (!canExportFiles) {
-        const msg = denyMutation('export archives');
-        return { ok: false, error: msg };
-      }
-      if (isExportingZipRef.current) {
-        return { ok: false, error: 'A ZIP export is already in progress.' };
-      }
-
-      if (scopedFolderId && scopedFolderId.startsWith('vfolder:')) {
-        const msg = 'Cannot export a virtual path segment directly. Export the full project instead.';
-        onNotify?.('error', msg);
-        return { ok: false, error: msg };
-      }
-
-      isExportingZipRef.current = true;
-      setIsExportingZip(true);
-
-      try {
-        if (isRemoteMode && projectId) {
-          const targetFolder = scopedFolderId
-            ? folders.find((f) => f.id === scopedFolderId)
-            : undefined;
-          const result = scopedFolderId
-            ? await workspaceService.exportRemoteFolderZip(
-                projectId,
-                scopedFolderId,
-                targetFolder?.name
-              )
-            : await workspaceService.exportRemoteProjectZip(projectId, projectName);
-
-          triggerBrowserDownload(result.blob, result.filename);
-
-          const scopeFiles = scopedFolderId
-            ? files.filter((f) => f.folderId === scopedFolderId)
-            : files;
-          const unsyncedCount = scopeFiles.filter(
-            (f) =>
-              f.content !== f.savedContent ||
-              !workspaceService.isRemotePersistenceAvailable(projectId, f.id, accessToken)
-          ).length;
-
-          if (unsyncedCount > 0) {
-            const note = `Downloaded ${result.filename} from cloud (${unsyncedCount} file(s) had unsaved local edits not included in the server ZIP).`;
-            onLog?.('warn', 'export', note);
-            onNotify?.('warning', note);
-          } else {
-            onLog?.('info', 'export', `Downloaded ${result.filename} from backend.`);
-            onNotify?.('success', `Downloaded ${result.filename}`);
-          }
-          return { ok: true, filename: result.filename };
-        }
-
-        const archive = createStoredZipBlob({
-          rootName: projectName || projectId || 'codespacce-workspace',
-          files,
-          folders,
-          scopedFolderId: scopedFolderId ?? null,
-        });
-        triggerBrowserDownload(archive.blob, archive.filename);
-        onLog?.(
-          'info',
-          'export',
-          `Exported local workspace archive ${archive.filename} (${archive.fileCount} file(s), ${archive.folderCount} folder(s)).`
-        );
-        onNotify?.('success', `Downloaded ${archive.filename}`);
-        return { ok: true, filename: archive.filename };
-      } catch (error) {
-        const msg =
-          error instanceof Error ? error.message : 'Unable to export project ZIP archive.';
-        onLog?.('error', 'export', msg);
-        onNotify?.('error', msg);
-        return { ok: false, error: msg };
-      } finally {
-        isExportingZipRef.current = false;
-        setIsExportingZip(false);
-      }
-    },
-    [accessToken, canExportFiles, denyMutation, files, folders, isRemoteMode, onLog, onNotify, projectId, projectName]
-  );
-
-  const exportProjectZip = useCallback(
-    () => performZipExport(null),
-    [performZipExport]
-  );
-
-  const exportFolderZip = useCallback(
-    (folderId: string) => performZipExport(folderId),
-    [performZipExport]
-  );
-
-  const canReopenClosedTab = useMemo(
-    () => recentlyClosedIds.some((id) => files.some((f) => f.id === id) && !openTabIds.includes(id)),
-    [recentlyClosedIds, files, openTabIds]
-  );
-
-  const cloudSync: CloudSyncInfo = useMemo(
-    () =>
-      deriveCloudSyncInfo({
-        projectId,
-        isRemoteProject: isRemoteMode,
-        isApiConfigured: isApiConfigured(),
-        isAuthenticated: Boolean(accessToken),
-        isOnline,
-        files,
-        activeFile,
-        saveStatus,
-        isRemoteLoading,
-        isRemoteMutating,
-        remoteLoadError,
-        syncError,
-        lastCloudSyncedAt,
-        lastLocalSavedAt,
-      }),
-    [
-      projectId,
-      isRemoteMode,
-      accessToken,
-      isOnline,
-      files,
-      activeFile,
-      saveStatus,
-      isRemoteLoading,
-      isRemoteMutating,
-      remoteLoadError,
-      syncError,
-      lastCloudSyncedAt,
-      lastLocalSavedAt,
-    ]
-  );
+  }, [activeFile, onLog]);
 
   const dismissFileConflict = useCallback((fileId: string) => {
     setFileConflictsById((prev) => {
@@ -1950,24 +1583,23 @@ export function useWorkspaceFiles({
 
   const reloadFileFromServer = useCallback(
     async (fileId: string) => {
-      if (!isRemoteMode || !projectId || !/^\d+$/.test(fileId)) {
-        return;
-      }
-      if (permissions && !permissions.canViewFiles) {
-        denyMutation('reload server file');
+      if (!isBackendProjectMode || !projectId || !/^\d+$/.test(fileId)) {
         return;
       }
       setReloadingConflictFileId(fileId);
       try {
-        const latest = await workspaceService.fetchRemoteFile(projectId, fileId);
+        const latest = await workspaceService.getFile(projectId, fileId, accessToken);
+        if (!mountedRef.current) return;
+        const mapped = mapBackendFileToWorkspaceFile(latest);
         disposeMonacoModel(fileId);
         disposeMonacoModel(`split-${fileId}`);
         setFiles((prev) =>
           prev.map((f) =>
             f.id === fileId
               ? {
-                  ...latest,
+                  ...mapped,
                   compilerVersion: f.compilerVersion,
+                  contentLoaded: true,
                 }
               : f
           )
@@ -1975,61 +1607,202 @@ export function useWorkspaceFiles({
         dismissFileConflict(fileId);
         setSyncError(null);
         setSaveStatus('saved');
-        onLog?.('info', 'sync', `Reloaded latest server copy of ${latest.name}.`);
-        onNotify?.('info', `Reloaded ${latest.name} from server`);
+        onLog?.('info', 'sync', `Reloaded latest server copy of ${mapped.name}.`);
+        onNotify?.('info', `Reloaded ${mapped.name} from server`);
       } catch (error) {
-        const msg =
-          error instanceof Error ? error.message : 'Unable to reload latest file version from server.';
+        if (!mountedRef.current) return;
+        const msg = formatWorkspaceApiError(
+          error,
+          'Unable to reload latest file version from server.'
+        );
         onLog?.('error', 'sync', msg);
         onNotify?.('error', msg);
       } finally {
-        setReloadingConflictFileId(null);
+        if (mountedRef.current) {
+          setReloadingConflictFileId(null);
+        }
       }
     },
-    [isRemoteMode, projectId, permissions, denyMutation, dismissFileConflict, onLog, onNotify]
+    [isBackendProjectMode, projectId, accessToken, dismissFileConflict, onLog, onNotify]
+  );
+
+  const exportProjectZip = useCallback(async () => {
+    if (denyIfUnauthorized('canExportFiles', 'export project archive')) return;
+    if (isExportingZip) return;
+    setIsExportingZip(true);
+    try {
+      const result =
+        isBackendProjectMode && projectId
+          ? await workspaceService.exportRemoteProjectZip(projectId, projectName)
+          : workspaceService.exportLocalProjectZip(
+              projectId || 'scratchpad',
+              projectName || 'scratchpad',
+              selectedLanguageId
+            );
+      triggerBrowserDownload(result.blob, result.filename);
+      onLog?.('info', 'export', `Downloaded ${result.filename}`);
+      onNotify?.('success', `Downloaded ${result.filename}`);
+    } catch (error) {
+      const msg = formatWorkspaceApiError(error, 'Failed to export project ZIP.');
+      onLog?.('error', 'export', msg);
+      onNotify?.('error', msg);
+    } finally {
+      if (mountedRef.current) {
+        setIsExportingZip(false);
+      }
+    }
+  }, [
+    isExportingZip,
+    isBackendProjectMode,
+    projectId,
+    projectName,
+    selectedLanguageId,
+    denyIfUnauthorized,
+    onLog,
+    onNotify,
+  ]);
+
+  const exportFolderZip = useCallback(
+    async (folderId: string | number) => {
+      if (denyIfUnauthorized('canExportFiles', 'export folder archive')) return;
+      if (isExportingZip) return;
+      const folderIdStr = String(folderId);
+      const folder = foldersRef.current.find((f) => String(f.id) === folderIdStr);
+      if (!isBackendProjectMode || !projectId) {
+        onNotify?.('warning', 'Folder ZIP export is only available for backend projects.');
+        return;
+      }
+      setIsExportingZip(true);
+      try {
+        const result = await workspaceService.exportRemoteFolderZip(
+          projectId,
+          folderIdStr,
+          folder?.name
+        );
+        triggerBrowserDownload(result.blob, result.filename);
+        onLog?.('info', 'export', `Downloaded ${result.filename}`);
+        onNotify?.('success', `Downloaded ${result.filename}`);
+      } catch (error) {
+        const msg = formatWorkspaceApiError(error, 'Failed to export folder ZIP.');
+        onLog?.('error', 'export', msg);
+        onNotify?.('error', msg);
+      } finally {
+        if (mountedRef.current) {
+          setIsExportingZip(false);
+        }
+      }
+    },
+    [isExportingZip, isBackendProjectMode, projectId, denyIfUnauthorized, onLog, onNotify]
+  );
+
+  const uploadFiles = useCallback(
+    async (
+      items: ReadonlyArray<{ name: string; languageId: LanguageId; content: string }>,
+      folderId: number | null = null
+    ) => {
+      if (denyIfUnauthorized('canUploadFiles', 'upload files')) return;
+      if (items.length === 0 || isUploadingFiles) return;
+      setIsUploadingFiles(true);
+      try {
+        for (const item of items) {
+          await createFile(item.name, item.languageId, folderId);
+          // createFile initializes starter content; if uploaded content differs, update in state
+          if (item.content && mountedRef.current) {
+            setFiles((prev) =>
+              prev.map((f) =>
+                f.name === item.name && toNumericFolderId(f.folderId) === folderId
+                  ? { ...f, content: item.content }
+                  : f
+              )
+            );
+          }
+        }
+      } finally {
+        if (mountedRef.current) {
+          setIsUploadingFiles(false);
+        }
+      }
+    },
+    [isUploadingFiles, createFile, denyIfUnauthorized]
+  );
+
+  const cloudSync: CloudSyncInfo = useMemo(
+    () =>
+      deriveCloudSyncInfo({
+        projectId,
+        isRemoteProject: isBackendProjectMode,
+        isApiConfigured: isApiConfigured(),
+        isAuthenticated: Boolean(accessToken),
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        files,
+        activeFile,
+        saveStatus,
+        isRemoteLoading: isWorkspaceLoading,
+        isRemoteMutating: saveStatus === 'saving',
+        remoteLoadError: workspaceLoadError,
+        syncError,
+        lastCloudSyncedAt,
+        lastLocalSavedAt,
+      }),
+    [
+      projectId,
+      isBackendProjectMode,
+      accessToken,
+      files,
+      activeFile,
+      saveStatus,
+      isWorkspaceLoading,
+      workspaceLoadError,
+      syncError,
+      lastCloudSyncedAt,
+      lastLocalSavedAt,
+    ]
   );
 
   const retrySync = useCallback(async () => {
-    if (!isRemoteMode) return;
-    if (remoteLoadError) {
-      await reloadRemoteFiles();
+    if (!isBackendProjectMode) return;
+    if (workspaceLoadError) {
+      if (denyIfUnauthorized('canViewFiles', 'reload workspace files')) return;
+      retryWorkspaceLoad();
       return;
     }
-    if (!canSaveFiles) {
-      denyMutation('sync changes to cloud');
-      return;
-    }
+    if (denyIfUnauthorized('canEditFiles', 'sync changes to cloud')) return;
     await saveAllFiles();
-  }, [isRemoteMode, remoteLoadError, reloadRemoteFiles, saveAllFiles, canSaveFiles, denyMutation]);
+  }, [isBackendProjectMode, workspaceLoadError, retryWorkspaceLoad, saveAllFiles, denyIfUnauthorized]);
+
+  const canReopenClosedTab = useMemo(
+    () => recentlyClosedIds.some((id) => files.some((f) => f.id === id) && !openTabIds.includes(id)),
+    [recentlyClosedIds, files, openTabIds]
+  );
 
   return {
     files,
     folders,
-    currentFolderId,
-    expandedFolderIds,
     openTabs,
     activeFile,
     activeFileId,
     selectedLanguageId,
-    isRemoteLoading,
-    remoteLoadError,
-    reloadRemoteFiles,
     saveStatus,
+    isWorkspaceLoading,
+    workspaceLoadError,
+    retryWorkspaceLoad,
+    isRemoteLoading: isWorkspaceLoading,
+    remoteLoadError: workspaceLoadError,
+    reloadRemoteFiles: retryWorkspaceLoad,
+    isBackendProjectMode,
     cloudSync,
     retrySync,
     hasUnsavedFiles,
     canReopenClosedTab,
     pendingDiscard,
     openFile,
-    navigateToFolder,
-    toggleFolderExpanded,
-    expandAllFolders,
-    collapseAllFolders,
     selectLanguage,
     createFile,
-    createFolder,
     renameFile,
     moveFile,
+    createFolder,
+    renameFolder,
+    deleteFolder,
     updateFileContent,
     updateFileCompiler,
     saveFile,

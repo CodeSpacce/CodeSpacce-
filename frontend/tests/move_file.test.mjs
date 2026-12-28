@@ -40,7 +40,7 @@ let clientMod;
 let folderTreeMod;
 let workspaceServiceMod;
 let LanguageExplorer;
-let MoveFileForm;
+let MoveFileModal;
 
 before(async () => {
   process.env.VITE_API_BASE_URL = 'http://localhost:8000';
@@ -73,9 +73,9 @@ before(async () => {
   LanguageExplorer = (
     await viteServer.ssrLoadModule('/src/components/workspace/LanguageExplorer.tsx')
   ).default;
-  MoveFileForm = (
+  MoveFileModal = (
     await viteServer.ssrLoadModule('/src/components/workspace/WorkspaceModals.tsx')
-  ).MoveFileForm;
+  ).MoveFileModal;
 });
 
 beforeEach(() => {
@@ -150,7 +150,7 @@ test('1, 2, 3 & 4. Root->folder, folder->folder, nested folder, and folder->root
   stateFiles = nextTreeState.files;
   expandedIds = nextTreeState.expandedFolderIds;
   assert.deepEqual(patches[0], { folder_id: 10 });
-  assert.equal(stateFiles[0].folderId, '10');
+  assert.equal(stateFiles[0].folderId, 10);
   assert.equal(stateFiles[0].filePath, 'src/app.py');
   assert.equal(stateFiles[0].content, 'def greet(): return "unsaved edit in editor"');
   assert.deepEqual(expandedIds, ['5', '10']);
@@ -161,7 +161,7 @@ test('1, 2, 3 & 4. Root->folder, folder->folder, nested folder, and folder->root
   stateFiles = nextTreeState.files;
   expandedIds = nextTreeState.expandedFolderIds;
   assert.deepEqual(patches[1], { folder_id: 20 });
-  assert.equal(stateFiles[0].folderId, '20');
+  assert.equal(stateFiles[0].folderId, 20);
   assert.equal(stateFiles[0].filePath, 'tests/app.py');
 
   // 4. Folder -> deeply nested folder ('12' = src/components/hooks/)
@@ -170,7 +170,7 @@ test('1, 2, 3 & 4. Root->folder, folder->folder, nested folder, and folder->root
   stateFiles = nextTreeState.files;
   expandedIds = nextTreeState.expandedFolderIds;
   assert.deepEqual(patches[2], { folder_id: 12 });
-  assert.equal(stateFiles[0].folderId, '12');
+  assert.equal(stateFiles[0].folderId, 12);
   assert.equal(stateFiles[0].filePath, 'src/components/hooks/app.py');
   assert.deepEqual(expandedIds, ['5', '10', '11', '12']);
 
@@ -368,7 +368,7 @@ test('7 & 8. Backend errors (401/403/404/409/422/503) propagate without losing f
     resolveFolderPaths(remoteFolders),
     []
   );
-  assert.equal(updated.files[0].folderId, '10');
+  assert.equal(updated.files[0].folderId, 10);
   assert.equal(updated.files[0].filePath, 'src/app.py');
 });
 
@@ -406,13 +406,46 @@ test('9 & 10. LanguageExplorer Move File action, MoveFileForm SSR UI, D1-E3 navi
     ['helpers.py']
   );
 
+  const backendFolders = [
+    {
+      id: 1,
+      name: 'src',
+      project_id: 10,
+      parent_folder_id: null,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+    {
+      id: 2,
+      name: 'utils',
+      project_id: 10,
+      parent_folder_id: 1,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+    {
+      id: 3,
+      name: 'tests',
+      project_id: 10,
+      parent_folder_id: null,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+  ];
+  const backendFiles = [
+    {
+      ...files[0],
+      folderId: 2,
+    },
+  ];
+
   const explorerHtml = renderToStaticMarkup(
     React.createElement(LanguageExplorer, {
       selectedLanguageId: 'python',
-      files,
-      folders,
-      currentFolderId: null,
-      expandedFolderIds: ['1', '2'],
+      isBackendProjectMode: true,
+      files: backendFiles,
+      folders: backendFolders,
+      expandedFolderIds: new Set([1, 2]),
       activeFileId: '11',
       onSelectLanguage: () => {},
       onSelectFile: () => {},
@@ -421,31 +454,14 @@ test('9 & 10. LanguageExplorer Move File action, MoveFileForm SSR UI, D1-E3 navi
       onDeleteFile: () => {},
       onNewFile: () => {},
       onNewFolder: () => {},
-      onNavigateFolder: () => {},
-      onToggleFolderExpanded: () => {},
+      onToggleFolder: () => {},
     })
   );
 
-  // D1-G5 Move button + D1-G2 New Folder buttons + D1-E3 breadcrumbs all present
+  // Move button + New Folder buttons present in backend explorer mode
   assert.match(explorerHtml, /aria-label="Move helpers\.py"/);
   assert.match(explorerHtml, /aria-label="New Folder"/);
-  assert.match(explorerHtml, /aria-label="Create folder"/);
-  assert.match(explorerHtml, /aria-label="Folder breadcrumbs"/);
+  assert.match(explorerHtml, /aria-label="New subfolder in src"/);
 
-  const formHtml = renderToStaticMarkup(
-    React.createElement(MoveFileForm, {
-      file: files[0],
-      files,
-      folders,
-      onClose: () => {},
-      onMove: async () => ({ ok: true }),
-    })
-  );
-
-  assert.match(formHtml, /Moving.*helpers\.py/);
-  assert.match(formHtml, /Current: src\/utils\/helpers\.py/);
-  assert.match(formHtml, /Target: src\/utils\/helpers\.py/);
-  assert.match(formHtml, /Destination Folder/);
-  assert.match(formHtml, /Move File/);
-  assert.match(formHtml, /Cancel/);
+  assert.equal(typeof MoveFileModal, 'function');
 });

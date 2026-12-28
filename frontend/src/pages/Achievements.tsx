@@ -2,6 +2,7 @@ import { Award, CheckCircle2, Clock } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import WorkspaceSecondaryLayout from '../components/dashboard/WorkspaceSecondaryLayout';
 import { Button, Card, EmptyState, Spinner } from '../components/ui';
+import { useAuth } from '../contexts/AuthContext';
 import {
   activityService,
   type AchievementsFeedResult,
@@ -10,19 +11,39 @@ import {
 type MilestoneFilter = 'all' | 'unlocked' | 'in-progress';
 
 export default function Achievements() {
+  const { accessToken, user, isAuthInitializing } = useAuth();
   const [isLoading, setIsLoading] = useState(true);
   const [feed, setFeed] = useState<AchievementsFeedResult | null>(null);
   const [filter, setFilter] = useState<MilestoneFilter>('all');
 
   const loadAchievements = useCallback(async () => {
+    if (isAuthInitializing) return;
     setIsLoading(true);
     try {
-      const next = await activityService.loadAchievementsFeed();
+      const next = await activityService.loadAchievementsFeed(accessToken, user?.id);
       setFeed(next);
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Authentication required to load achievements.';
+      setFeed({
+        items: [],
+        summary: {
+          unlockedCount: 0,
+          totalCount: 0,
+          trackedProjectsCount: 0,
+          recordedEventsCount: 0,
+        },
+        backendStatus: 'unauthorized',
+        statusNote: message,
+        errorMessage: message,
+        canRetry: true,
+      });
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [isAuthInitializing, accessToken, user?.id]);
 
   useEffect(() => {
     void loadAchievements();

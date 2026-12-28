@@ -30,7 +30,7 @@ import {
   useState,
 } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { isApiConfigured } from '../api/client';
+import { isAbortApiError, isApiConfigured } from '../api/client';
 import { Button, EmptyState, Spinner, useToast } from '../components/ui';
 import ActivityRail from '../components/workspace/ActivityRail';
 import AIAssistant, { AIAssistantTrigger } from '../components/workspace/AIAssistant';
@@ -53,6 +53,7 @@ import TerminalPanel, { type TerminalLine } from '../components/workspace/Termin
 import WorkspaceHeader from '../components/workspace/WorkspaceHeader';
 import {
   ConfirmDiscardModal,
+  DeleteFolderModal,
   EditorSettingsModal,
   MoveFileModal,
   NewFileModal,
@@ -60,6 +61,7 @@ import {
   ProfileModal,
   ProjectsSwitcherModal,
   RenameFileModal,
+  RenameFolderModal,
   SaveAsModal,
   ShortcutsModal,
   UploadFilesModal,
@@ -104,6 +106,7 @@ import type {
 } from '../types/sharing';
 import type {
   ActivitySectionId,
+  BackendFolder,
   BottomDockTab,
   CompilerRunResult,
   CompilerTab,
@@ -169,43 +172,93 @@ type WorkspaceLocationState = RegisterLocationState & {
 
 export default function Workspace() {
   const location = useLocation();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { accessToken } = useAuth();
+  const { user: authUser, accessToken, isAuthInitializing } = useAuth();
   const routeState = location.state as WorkspaceLocationState | null;
   const projectIdParam = searchParams.get('project')?.trim() || undefined;
-  const [remoteProject, setRemoteProject] = useState<DashboardProject | undefined>(undefined);
+  const isRemoteProjectId = Boolean(
+    isApiConfigured() && projectIdParam && /^\d+$/.test(projectIdParam)
+  );
+
+  const routeMatchedProject =
+    routeState?.project && (!projectIdParam || routeState.project.id === projectIdParam)
+      ? routeState.project
+      : undefined;
+
+  const [remoteProject, setRemoteProject] = useState<DashboardProject | undefined>(
+    routeMatchedProject
+  );
+  const [isProjectLoading, setIsProjectLoading] = useState<boolean>(
+    Boolean(isRemoteProjectId && !routeMatchedProject)
+  );
+  const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!projectIdParam || !isApiConfigured() || !accessToken) {
-      setRemoteProject(undefined);
+    if (routeMatchedProject) {
+      setRemoteProject(routeMatchedProject);
+      setIsProjectLoading(false);
+      setProjectLoadError(null);
       return;
     }
-    if (routeState?.project?.id === projectIdParam) {
-      setRemoteProject(routeState.project);
+    if (!isRemoteProjectId || !projectIdParam) {
+      setRemoteProject(undefined);
+      setIsProjectLoading(false);
+      setProjectLoadError(null);
       return;
     }
-    if (!/^\d+$/.test(projectIdParam)) {
+    if (isAuthInitializing) {
+      setIsProjectLoading(true);
+      return;
+    }
+    if (!accessToken || authUser?.id == null) {
       setRemoteProject(undefined);
+      setIsProjectLoading(false);
+      setProjectLoadError('Sign in to access this project workspace.');
       return;
     }
 
     let active = true;
-    workspaceService
-      .loadRemoteProject(projectIdParam)
+    const controller = new AbortController();
+    setIsProjectLoading(true);
+    setProjectLoadError(null);
+
+    dashboardService
+      .getRemoteProjectById(projectIdParam, accessToken, authUser.id, controller.signal)
       .then((proj) => {
-        if (active) setRemoteProject(proj);
+        if (!active || controller.signal.aborted) return;
+        setRemoteProject(proj);
       })
-      .catch(() => {
-        // File loader in useWorkspaceFiles surfaces fetch/auth errors cleanly
+      .catch((error) => {
+        if (!active || controller.signal.aborted || isAbortApiError(error)) return;
+        setRemoteProject(undefined);
+        setProjectLoadError(
+          error instanceof Error ? error.message : 'Unable to load project workspace.'
+        );
+      })
+      .finally(() => {
+        if (active) setIsProjectLoading(false);
       });
+
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [projectIdParam, accessToken, routeState?.project]);
+  }, [
+    routeMatchedProject,
+    isRemoteProjectId,
+    projectIdParam,
+    isAuthInitializing,
+    accessToken,
+    authUser?.id,
+  ]);
 
   const activeProject = useMemo(() => {
-    if (routeState?.project && (!projectIdParam || routeState.project.id === projectIdParam)) {
-      return routeState.project;
+    if (isRemoteProjectId) {
+      return remoteProject;
+    }
+    if (routeMatchedProject) {
+      return routeMatchedProject;
     }
     if (remoteProject && remoteProject.id === projectIdParam) {
       return remoteProject;
@@ -214,7 +267,32 @@ export default function Workspace() {
       return dashboardService.getProjectById(projectIdParam) ?? undefined;
     }
     return undefined;
-  }, [routeState?.project, remoteProject, projectIdParam]);
+  }, [isRemoteProjectId, remoteProject, routeMatchedProject, projectIdParam]);
+
+  if (isRemoteProjectId && isProjectLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--ide-bg)]">
+        <Spinner size="lg" label="Loading project workspace" />
+      </div>
+    );
+  }
+
+  if (isRemoteProjectId && projectLoadError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--ide-bg)] p-6">
+        <EmptyState
+          icon={<FolderOpen className="h-6 w-6" />}
+          title="Unable to open project"
+          description={projectLoadError}
+          action={
+            <Button variant="primary" size="sm" onClick={() => navigate('/dashboard')}>
+              Back to Dashboard
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
 
   return (
     <WorkspaceInner
@@ -335,8 +413,6 @@ function WorkspaceInner({
   const {
     files,
     folders,
-    currentFolderId,
-    expandedFolderIds,
     openTabs,
     activeFile,
     activeFileId,
@@ -345,20 +421,22 @@ function WorkspaceInner({
     remoteLoadError,
     reloadRemoteFiles,
     saveStatus,
+    isWorkspaceLoading,
+    workspaceLoadError,
+    retryWorkspaceLoad,
+    isBackendProjectMode,
     cloudSync,
     retrySync,
     canReopenClosedTab,
     pendingDiscard,
     openFile,
-    navigateToFolder,
-    toggleFolderExpanded,
-    expandAllFolders,
-    collapseAllFolders,
     selectLanguage,
     createFile,
     createFolder,
     renameFile,
     moveFile,
+    renameFolder,
+    deleteFolder,
     updateFileContent,
     updateFileCompiler,
     saveFile,
@@ -392,6 +470,74 @@ function WorkspaceInner({
   // Drawers, modals, & responsive views
   const [mobileView, setMobileView] = useState<MobileWorkspaceView>('editor');
   const [isAiOpen, setIsAiOpen] = useState(false);
+
+  // Folder tree state
+  const [expandedFolderIds, setExpandedFolderIds] = useState<Set<number>>(() => new Set());
+  const [selectedFolderId, setSelectedFolderId] = useState<number | null>(null);
+  const [newFileFolderId, setNewFileFolderId] = useState<number | null>(null);
+  const [newFolderParentId, setNewFolderParentId] = useState<number | null | undefined>(undefined);
+  const [renameTargetFolder, setRenameTargetFolder] = useState<BackendFolder | null>(null);
+  const [deleteTargetFolder, setDeleteTargetFolder] = useState<BackendFolder | null>(null);
+  const [moveTargetFile, setMoveTargetFile] = useState<WorkspaceFile | null>(null);
+
+  const toggleFolderExpanded = useCallback((folderId: number) => {
+    setExpandedFolderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) {
+        next.delete(folderId);
+      } else {
+        next.add(folderId);
+      }
+      return next;
+    });
+  }, []);
+
+  const expandFolder = useCallback((folderId: number | null) => {
+    if (folderId === null) return;
+    setExpandedFolderIds((prev) => {
+      if (prev.has(folderId)) return prev;
+      const next = new Set(prev);
+      next.add(folderId);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (selectedFolderId !== null && !folders.some((f) => f.id === selectedFolderId)) {
+      setSelectedFolderId(null);
+    }
+  }, [folders, selectedFolderId]);
+
+  const deleteFolderStats = useMemo(() => {
+    if (!deleteTargetFolder) {
+      return { descendantFolderCount: 0, affectedFileCount: 0, hasUnsavedFiles: false };
+    }
+    const allIds = new Set<number>([deleteTargetFolder.id]);
+    const queue: number[] = [deleteTargetFolder.id];
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      for (const f of folders) {
+        if (f.parent_folder_id === curr && !allIds.has(f.id)) {
+          allIds.add(f.id);
+          queue.push(f.id);
+        }
+      }
+    }
+    const affectedFiles = files.filter((f) => {
+      const numericId =
+        typeof f.folderId === 'number'
+          ? f.folderId
+          : typeof f.folderId === 'string' && /^\d+$/.test(f.folderId)
+            ? Number(f.folderId)
+            : null;
+      return numericId != null && allIds.has(numericId);
+    });
+    return {
+      descendantFolderCount: Math.max(0, allIds.size - 1),
+      affectedFileCount: affectedFiles.length,
+      hasUnsavedFiles: affectedFiles.some((f) => f.content !== f.savedContent),
+    };
+  }, [deleteTargetFolder, folders, files]);
 
   const {
     monacoProblems,
@@ -443,8 +589,6 @@ function WorkspaceInner({
     [activeFile?.id, openFile, isDesktopLayout, mobileView, flushPendingNavigation]
   );
   const [isNewFileOpen, setIsNewFileOpen] = useState(false);
-  const [isNewFolderOpen, setIsNewFolderOpen] = useState(false);
-  const [newFolderParentId, setNewFolderParentId] = useState<string | null>(null);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [uploadTargetFolderId, setUploadTargetFolderId] = useState<string | null>(null);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
@@ -466,7 +610,6 @@ function WorkspaceInner({
   const isCreatingShareLinkRef = useRef(false);
   const revokingLinkIdRef = useRef<number | null>(null);
   const [renameTargetFile, setRenameTargetFile] = useState<WorkspaceFile | null>(null);
-  const [moveTargetFile, setMoveTargetFile] = useState<WorkspaceFile | null>(null);
   const [isSaveAsOpen, setIsSaveAsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
@@ -594,7 +737,7 @@ function WorkspaceInner({
 
   useEffect(() => {
     if (!permissions.canCreateFiles) setIsNewFileOpen(false);
-    if (!permissions.canCreateFolders) setIsNewFolderOpen(false);
+    if (!permissions.canCreateFolders) setNewFolderParentId(undefined);
     if (!permissions.canUploadFiles) setIsUploadModalOpen(false);
     if (!permissions.canRenameFiles) setRenameTargetFile(null);
     if (!permissions.canMoveFiles) setMoveTargetFile(null);
@@ -675,8 +818,11 @@ function WorkspaceInner({
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
-      const opened = openLocalFile(file.name, content);
-      if (opened) setMobileView('editor');
+      openLocalFile(file.name, content).then((opened) => {
+        if (opened) {
+          setMobileView('editor');
+        }
+      });
     };
     reader.readAsText(file);
   };
@@ -1366,27 +1512,34 @@ function WorkspaceInner({
   ]);
 
   const openNewFolderModal = useCallback(
-    (parentId?: string | null) => {
+    (parentId?: number | null) => {
       if (!permissions.canCreateFolders) {
         warnBlockedAction('create folders');
         return;
       }
-      setNewFolderParentId(parentId !== undefined ? parentId : currentFolderId);
-      setIsNewFolderOpen(true);
+      setNewFolderParentId(parentId !== undefined ? parentId : selectedFolderId);
     },
-    [currentFolderId, permissions.canCreateFolders, warnBlockedAction]
+    [selectedFolderId, permissions.canCreateFolders, warnBlockedAction]
   );
 
   const openUploadModal = useCallback(
-    (targetId?: string | null) => {
+    (targetId?: string | number | null) => {
       if (!permissions.canUploadFiles) {
         warnBlockedAction('upload files');
         return;
       }
-      setUploadTargetFolderId(targetId !== undefined ? targetId : currentFolderId);
+      const resolved =
+        targetId !== undefined
+          ? targetId !== null
+            ? String(targetId)
+            : null
+          : selectedFolderId !== null
+            ? String(selectedFolderId)
+            : null;
+      setUploadTargetFolderId(resolved);
       setIsUploadModalOpen(true);
     },
-    [currentFolderId, permissions.canUploadFiles, warnBlockedAction]
+    [selectedFolderId, permissions.canUploadFiles, warnBlockedAction]
   );
 
   const loadSharingOverview = useCallback(async () => {
@@ -2124,7 +2277,24 @@ function WorkspaceInner({
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {activeFile ? (
+        {isWorkspaceLoading && !activeFile ? (
+          <div className="flex h-full w-full items-center justify-center p-6">
+            <Spinner size="lg" label="Loading workspace files" />
+          </div>
+        ) : workspaceLoadError && !activeFile ? (
+          <div className="flex h-full w-full items-center justify-center p-4 sm:p-6">
+            <EmptyState
+              icon={<FolderOpen className="h-6 w-6" />}
+              title="Unable to load workspace files"
+              description={workspaceLoadError}
+              action={
+                <Button variant="primary" size="sm" onClick={retryWorkspaceLoad}>
+                  Retry
+                </Button>
+              }
+            />
+          </div>
+        ) : activeFile ? (
           <>
             <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
               <MonacoCodeEditor
@@ -2133,7 +2303,7 @@ function WorkspaceInner({
                 value={activeFile.content}
                 languageId={activeFile.languageId}
                 settings={preferences.editorSettings}
-                readOnly={!permissions.canEditFiles}
+                readOnly={activeFile.contentLoaded === false || !permissions.canEditFiles}
                 enableBreakpoints={isDebugSupportedLanguage(activeFile.languageId)}
                 breakpoints={breakpointsByFile[activeFile.id] ?? []}
                 activeDebugLine={(() => {
@@ -2147,7 +2317,11 @@ function WorkspaceInner({
                   return debugRes.events[idx]?.line ?? null;
                 })()}
                 onToggleBreakpoint={handleToggleBreakpoint}
-                onChange={permissions.canEditFiles ? updateFileContent : undefined}
+                onChange={
+                  permissions.canEditFiles && activeFile.contentLoaded !== false
+                    ? updateFileContent
+                    : undefined
+                }
                 onCursorChange={(line, column) => setCursorPosition({ line, column })}
                 onSaveShortcut={() => void saveFile()}
                 onRunShortcut={() => void handleRunCode()}
@@ -2257,7 +2431,21 @@ function WorkspaceInner({
       {/* A. Top Navigation Bar */}
       <WorkspaceHeader
         projectName={activeProject?.name}
-        activeFileName={activeFile ? resolveFileDisplayPath(activeFile, folders) : 'Untitled'}
+        activeFileName={
+          activeFile
+            ? resolveFileDisplayPath(
+                activeFile,
+                folders.map((f) => ({
+                  id: String(f.id),
+                  name: f.name,
+                  parentFolderId: f.parent_folder_id != null ? String(f.parent_folder_id) : null,
+                  path: f.name,
+                  createdAt: Date.parse(f.created_at) || Date.now(),
+                  updatedAt: Date.parse(f.updated_at) || Date.now(),
+                }))
+              )
+            : 'Untitled'
+        }
         saveStatus={saveStatus}
         cloudSync={cloudSync}
         preferences={preferences}
@@ -2455,33 +2643,46 @@ function WorkspaceInner({
                     selectedLanguageId={selectedLanguageId}
                     files={files}
                     folders={folders}
-                    currentFolderId={currentFolderId}
                     expandedFolderIds={expandedFolderIds}
+                    selectedFolderId={selectedFolderId}
+                    isBackendProjectMode={isBackendProjectMode}
                     activeFileId={activeFileId}
                     permissions={permissions}
-                    isRemoteLoading={isRemoteLoading}
                     isExportingZip={isExportingZip}
-                    remoteLoadError={remoteLoadError}
                     width={preferences.explorerWidth}
                     onSelectLanguage={handleSelectLanguage}
                     onSelectFile={handleSelectFile}
                     onRenameFile={openRenameFileModal}
                     onMoveFile={openMoveFileModal}
                     onDeleteFile={requestDeleteFile}
-                    onNewFile={openNewFileModal}
+                    onNewFile={(folderId) => {
+                      if (!permissions.canCreateFiles) {
+                        warnBlockedAction('create files');
+                        return;
+                      }
+                      setNewFileFolderId(folderId ?? null);
+                      setIsNewFileOpen(true);
+                    }}
+                    onToggleFolder={toggleFolderExpanded}
+                    onSelectFolder={setSelectedFolderId}
                     onNewFolder={(parentId) => openNewFolderModal(parentId)}
+                    onRenameFolder={(folder) => {
+                      if (!permissions.canRenameFiles) {
+                        warnBlockedAction('rename folders');
+                        return;
+                      }
+                      setRenameTargetFolder(folder);
+                    }}
+                    onDeleteFolder={(folder) => {
+                      if (!permissions.canDeleteFiles) {
+                        warnBlockedAction('delete folders');
+                        return;
+                      }
+                      setDeleteTargetFolder(folder);
+                    }}
                     onUploadFiles={(targetId) => openUploadModal(targetId)}
                     onExportProjectZip={() => void exportProjectZip()}
                     onExportFolderZip={(folderId) => void exportFolderZip(folderId)}
-                    onNavigateFolder={navigateToFolder}
-                    onToggleFolderExpanded={toggleFolderExpanded}
-                    onExpandAllFolders={expandAllFolders}
-                    onCollapseAllFolders={collapseAllFolders}
-                    onRetryLoad={
-                      workspaceService.isRemoteProject(activeProject?.id ?? projectIdParam, accessToken)
-                        ? () => void reloadRemoteFiles()
-                        : undefined
-                    }
                     onCollapse={toggleExplorer}
                   />
                   <div
@@ -2592,33 +2793,46 @@ function WorkspaceInner({
                   isMobile
                   selectedLanguageId={selectedLanguageId}
                   files={files}
+                  isBackendProjectMode={isBackendProjectMode}
                   folders={folders}
-                  currentFolderId={currentFolderId}
                   expandedFolderIds={expandedFolderIds}
+                  selectedFolderId={selectedFolderId}
                   activeFileId={activeFileId}
                   permissions={permissions}
-                  isRemoteLoading={isRemoteLoading}
                   isExportingZip={isExportingZip}
-                  remoteLoadError={remoteLoadError}
                   onSelectLanguage={handleSelectLanguage}
                   onSelectFile={handleSelectFile}
                   onRenameFile={openRenameFileModal}
                   onMoveFile={openMoveFileModal}
                   onDeleteFile={requestDeleteFile}
-                  onNewFile={openNewFileModal}
+                  onNewFile={(folderId) => {
+                    if (!permissions.canCreateFiles) {
+                      warnBlockedAction('create files');
+                      return;
+                    }
+                    setNewFileFolderId(folderId ?? null);
+                    setIsNewFileOpen(true);
+                  }}
+                  onToggleFolder={toggleFolderExpanded}
+                  onSelectFolder={setSelectedFolderId}
                   onNewFolder={(parentId) => openNewFolderModal(parentId)}
+                  onRenameFolder={(folder) => {
+                    if (!permissions.canRenameFiles) {
+                      warnBlockedAction('rename folders');
+                      return;
+                    }
+                    setRenameTargetFolder(folder);
+                  }}
+                  onDeleteFolder={(folder) => {
+                    if (!permissions.canDeleteFiles) {
+                      warnBlockedAction('delete folders');
+                      return;
+                    }
+                    setDeleteTargetFolder(folder);
+                  }}
                   onUploadFiles={(targetId) => openUploadModal(targetId)}
                   onExportProjectZip={() => void exportProjectZip()}
                   onExportFolderZip={(folderId) => void exportFolderZip(folderId)}
-                  onNavigateFolder={navigateToFolder}
-                  onToggleFolderExpanded={toggleFolderExpanded}
-                  onExpandAllFolders={expandAllFolders}
-                  onCollapseAllFolders={collapseAllFolders}
-                  onRetryLoad={
-                    workspaceService.isRemoteProject(activeProject?.id ?? projectIdParam, accessToken)
-                      ? () => void reloadRemoteFiles()
-                      : undefined
-                  }
                 />
               ) : null}
 
@@ -2774,24 +2988,88 @@ function WorkspaceInner({
       <NewFileModal
         open={isNewFileOpen}
         defaultLanguageId={selectedLanguageId}
-        onClose={() => setIsNewFileOpen(false)}
+        onClose={() => {
+          setIsNewFileOpen(false);
+          setNewFileFolderId(null);
+        }}
         onCreate={(name, lang) => {
-          void createFile(name, lang);
-          setMobileView('editor');
+          const targetFolderId = isBackendProjectMode ? newFileFolderId : null;
+          void createFile(name, lang, targetFolderId).then((created) => {
+            if (created) {
+              expandFolder(targetFolderId);
+              setMobileView('editor');
+            }
+          });
         }}
       />
 
       <NewFolderModal
-        open={isNewFolderOpen}
+        open={newFolderParentId !== undefined}
+        parentFolderName={
+          newFolderParentId != null
+            ? folders.find((f) => f.id === newFolderParentId)?.name ?? null
+            : null
+        }
+        onClose={() => setNewFolderParentId(undefined)}
+        onCreate={async (folderName) => {
+          const parentId = newFolderParentId ?? null;
+          const created = await createFolder(folderName, parentId);
+          if (!created) return false;
+          expandFolder(parentId);
+          expandFolder(created.id);
+          setSelectedFolderId(created.id);
+          return true;
+        }}
+      />
+
+      <RenameFolderModal
+        open={renameTargetFolder !== null}
+        currentName={renameTargetFolder?.name ?? ''}
+        onClose={() => setRenameTargetFolder(null)}
+        onRename={async (nextName) => {
+          if (!renameTargetFolder) return false;
+          const updated = await renameFolder(renameTargetFolder.id, nextName);
+          return updated !== null;
+        }}
+      />
+
+      <DeleteFolderModal
+        open={deleteTargetFolder !== null}
+        folderName={deleteTargetFolder?.name ?? ''}
+        descendantFolderCount={deleteFolderStats.descendantFolderCount}
+        affectedFileCount={deleteFolderStats.affectedFileCount}
+        hasUnsavedFiles={deleteFolderStats.hasUnsavedFiles}
+        onClose={() => setDeleteTargetFolder(null)}
+        onConfirm={async () => {
+          if (!deleteTargetFolder) return false;
+          return deleteFolder(deleteTargetFolder.id);
+        }}
+      />
+
+      <MoveFileModal
+        open={moveTargetFile !== null}
+        file={moveTargetFile}
         folders={folders}
-        defaultParentFolderId={newFolderParentId}
-        onClose={() => setIsNewFolderOpen(false)}
-        onCreate={createFolder}
+        onClose={() => setMoveTargetFile(null)}
+        onMove={async (targetFolderId) => {
+          if (!moveTargetFile) return false;
+          const moved = await moveFile(moveTargetFile.id, targetFolderId);
+          if (!moved) return false;
+          expandFolder(targetFolderId);
+          return true;
+        }}
       />
 
       <UploadFilesModal
         open={isUploadModalOpen}
-        folders={folders}
+        folders={folders.map((f) => ({
+          id: String(f.id),
+          name: f.name,
+          parentFolderId: f.parent_folder_id != null ? String(f.parent_folder_id) : null,
+          path: f.name,
+          createdAt: Date.parse(f.created_at) || Date.now(),
+          updatedAt: Date.parse(f.updated_at) || Date.now(),
+        }))}
         files={files}
         defaultFolderId={uploadTargetFolderId}
         defaultLanguageId={selectedLanguageId}
@@ -2800,7 +3078,18 @@ function WorkspaceInner({
           accessToken
         )}
         onClose={() => setIsUploadModalOpen(false)}
-        onUpload={uploadFiles}
+        onUpload={async (items, targetFolderId) => {
+          const numericFolderId =
+            targetFolderId && /^\d+$/.test(targetFolderId) ? Number(targetFolderId) : null;
+          await uploadFiles(
+            items.map((item) => ({
+              ...item,
+              languageId: item.languageId ?? selectedLanguageId,
+            })),
+            numericFolderId
+          );
+          return { uploaded: [], failed: [] };
+        }}
       />
 
       <RenameFileModal
@@ -2812,15 +3101,6 @@ function WorkspaceInner({
             void renameFile(renameTargetFile.id, nextName);
           }
         }}
-      />
-
-      <MoveFileModal
-        open={moveTargetFile !== null}
-        file={moveTargetFile}
-        files={files}
-        folders={folders}
-        onClose={() => setMoveTargetFile(null)}
-        onMove={moveFile}
       />
 
       <SaveAsModal

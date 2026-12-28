@@ -10,16 +10,25 @@ export type DashboardActivityType =
   | 'code_executed'
   | 'project_deleted';
 
+export interface BackendProjectResponse {
+  id: number;
+  name: string;
+  description: string | null;
+  owner_id: number;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface DashboardProject {
   id: string;
   name: string;
   languageId: LanguageId;
   description?: string;
   fileCount: number;
+  ownerId?: number;
   createdAt: number;
   updatedAt: number;
   lastOpenedAt: number;
-  ownerId?: number;
   role?: ProjectShareRole;
   source?: 'backend' | 'local-demo';
   isDemo?: boolean;
@@ -29,6 +38,11 @@ export interface CreateProjectInput {
   name: string;
   languageId: LanguageId;
   description?: string;
+}
+
+export interface RenameProjectInput {
+  name: string;
+  description?: string | null;
 }
 
 export interface CreateProjectErrors {

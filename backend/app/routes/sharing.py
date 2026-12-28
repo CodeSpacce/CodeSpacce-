@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.integrations.backend_contracts import (
     UserDTO,
@@ -64,14 +64,21 @@ def invite_project_member(
 @router.get("/projects/{project_id}/members", response_model=list[ProjectMemberResponse])
 def list_project_members(
     project_id: int,
+    response: Response,
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> list[ProjectMemberResponse]:
-    members = sharing_service.list_members(
+    members, total = sharing_service.list_members_paginated(
         store,
         project_id=project_id,
         actor_user_id=current_user.id,
+        limit=limit,
+        offset=offset,
     )
+    if total is not None:
+        response.headers["X-Total-Count"] = str(total)
     return [_member_to_response(m) for m in members]
 
 

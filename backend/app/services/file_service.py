@@ -1,8 +1,10 @@
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from typing import Any
 
-from app.database import get_settings
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, load_only
+
+from app.database.config import Settings, get_settings
 from app.integrations.backend_contracts import ProjectRole
 from app.models.file import File
 from app.schemas.file import FileCreate, FileMove, FileUpdate
@@ -12,7 +14,10 @@ from app.services.exceptions import (
     ValidationFailedError,
     handle_pg_integrity_error,
 )
-from app.services.file_security import validate_utf8_text_content
+from app.services.file_security import (
+    enforce_project_file_quota,
+    validate_utf8_text_content,
+)
 from app.services.folder_service import build_folder_path, get_project_folder
 from app.services.project_service import get_project_for_role
 
@@ -49,6 +54,7 @@ def create_file(
     project_id: int,
     owner_id: int,
     data: FileCreate,
+    settings: Settings | None = None,
 ) -> File:
     """Create a file inside an editor-accessible project and optional folder."""
     get_project_for_role(
@@ -58,6 +64,17 @@ def create_file(
         min_role=ProjectRole.EDITOR,
         for_update=True,
     )
+    cfg = settings or get_settings()
+    validated_content = validate_utf8_text_content(
+        data.content,
+        max_bytes=cfg.max_file_content_bytes,
+        label="File content",
+    )
+    existing_count = (
+        db.scalar(select(func.count(File.id)).where(File.project_id == project_id)) or 0
+    )
+    enforce_project_file_quota(existing_count, 1, cfg.max_project_files)
+
     resolved_path = _resolve_file_path(
         db,
         project_id=project_id,
@@ -68,16 +85,6 @@ def create_file(
         raise ValidationFailedError(
             f"file_path does not match target folder location (expected '{resolved_path}')."
         )
-
-    validated_content = (
-        validate_utf8_text_content(
-            data.content,
-            max_bytes=get_settings().max_file_content_bytes,
-            label="File content",
-        )
-        if data.content is not None
-        else None
-    )
 
     file_obj = File(
         name=data.name,
@@ -101,6 +108,54 @@ def create_file(
     return file_obj
 
 
+def list_project_files_paginated(
+    db: Session,
+    *,
+    project_id: int,
+    owner_id: int,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[File], int | None]:
+    """List files in a viewer-accessible project with optional SQL pagination."""
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.VIEWER,
+    )
+    total: int | None = None
+    if limit is not None:
+        total = (
+            db.scalar(select(func.count(File.id)).where(File.project_id == project_id))
+            or 0
+        )
+
+    stmt = (
+        select(File)
+        .options(
+            load_only(
+                File.id,
+                File.name,
+                File.file_path,
+                File.language,
+                File.project_id,
+                File.folder_id,
+                File.version,
+                File.created_at,
+                File.updated_at,
+            )
+        )
+        .where(File.project_id == project_id)
+        .order_by(File.file_path.asc(), File.id.asc())
+    )
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+
+    return list(db.scalars(stmt).all()), total
+
+
 def list_project_files(
     db: Session,
     *,
@@ -108,18 +163,12 @@ def list_project_files(
     owner_id: int,
 ) -> list[File]:
     """List all files within a viewer-accessible project ordered by file_path."""
-    get_project_for_role(
+    files, _ = list_project_files_paginated(
         db,
         project_id=project_id,
-        user_id=owner_id,
-        min_role=ProjectRole.VIEWER,
+        owner_id=owner_id,
     )
-    stmt = (
-        select(File)
-        .where(File.project_id == project_id)
-        .order_by(File.file_path.asc())
-    )
-    return list(db.scalars(stmt).all())
+    return files
 
 
 def get_file_details(
@@ -146,8 +195,9 @@ def update_file(
     file_id: int,
     owner_id: int,
     data: FileUpdate,
+    settings: Settings | None = None,
 ) -> File:
-    """Update a file's name, language, and/or content."""
+    """Update a file atomically with optimistic version checking."""
     get_project_for_role(
         db,
         project_id=project_id,
@@ -155,53 +205,75 @@ def update_file(
         min_role=ProjectRole.EDITOR,
         for_update=True,
     )
+    cfg = settings or get_settings()
     file_obj = _get_project_file(db, project_id=project_id, file_id=file_id)
-    if data.expected_version is not None and file_obj.version != data.expected_version:
-        raise ResourceConflictError(
-            f"File '{file_obj.file_path}' was modified concurrently (version {file_obj.version} != expected {data.expected_version}).",
-            details={
-                "file_id": file_obj.id,
-                "current_version": file_obj.version,
-                "expected_version": data.expected_version,
-            },
-        )
 
-    changed = False
-
+    values: dict[str, Any] = {}
     if data.name is not None and file_obj.name != data.name:
-        file_obj.name = data.name
-        file_obj.file_path = _resolve_file_path(
+        values["name"] = data.name
+        values["file_path"] = _resolve_file_path(
             db,
             project_id=project_id,
             folder_id=file_obj.folder_id,
             name=data.name,
         )
-        changed = True
 
     if data.language is not None and file_obj.language != data.language:
-        file_obj.language = data.language
-        changed = True
+        values["language"] = data.language
 
     if "content" in data.model_fields_set:
-        validated_content = (
-            validate_utf8_text_content(
-                data.content,
-                max_bytes=get_settings().max_file_content_bytes,
-                label="File content",
-            )
-            if data.content is not None
-            else None
+        validated_content = validate_utf8_text_content(
+            data.content,
+            max_bytes=cfg.max_file_content_bytes,
+            label="File content",
         )
         if file_obj.content != validated_content:
-            file_obj.content = validated_content
-            changed = True
+            values["content"] = validated_content
 
-    if not changed:
+    if not values:
+        if file_obj.version != data.expected_version:
+            raise ResourceConflictError(
+                "File was modified concurrently.",
+                details={
+                    "file_id": file_obj.id,
+                    "expected_version": data.expected_version,
+                    "current_version": file_obj.version,
+                    "current_updated_at": file_obj.updated_at.isoformat(),
+                },
+            )
         return file_obj
 
-    file_obj.version += 1
+    values["version"] = File.version + 1
+    values["updated_at"] = func.now()
 
+    stmt = (
+        update(File)
+        .where(
+            File.id == file_id,
+            File.project_id == project_id,
+            File.version == data.expected_version,
+        )
+        .values(**values)
+        .returning(File)
+    )
     try:
+        updated = db.scalars(
+            stmt,
+            execution_options={"populate_existing": True},
+        ).first()
+        if updated is None:
+            current = db.get(File, file_id, populate_existing=True)
+            if current is None or current.project_id != project_id:
+                raise ResourceNotFoundError("File not found in this project.")
+            raise ResourceConflictError(
+                "File was modified concurrently.",
+                details={
+                    "file_id": current.id,
+                    "expected_version": data.expected_version,
+                    "current_version": current.version,
+                    "current_updated_at": current.updated_at.isoformat(),
+                },
+            )
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -210,8 +282,8 @@ def update_file(
             unique_message="A file already exists at this path in the project.",
             fk_message="Target folder or project not found.",
         )
-    db.refresh(file_obj)
-    return file_obj
+    db.refresh(updated)
+    return updated
 
 
 def move_file(

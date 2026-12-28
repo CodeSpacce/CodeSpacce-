@@ -98,7 +98,7 @@ def test_projects_search_query_and_file_expected_version_concurrency(
     # File security rejects null bytes in FileCreate / FileUpdate
     bad_content = workspace_client.patch(
         f"/projects/{p1['id']}/files/{created_file['id']}",
-        json={"content": "bad\x00byte"},
+        json={"content": "bad\x00byte", "expected_version": 2},
         headers=owner_headers,
     )
     assert bad_content.status_code == 400

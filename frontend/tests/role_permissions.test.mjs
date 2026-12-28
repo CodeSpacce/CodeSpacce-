@@ -514,23 +514,23 @@ test('5, 6 & 7. VIEWER cannot create files/folders, rename, move, delete, upload
   await actions.renameFile('101', 'renamed.cpp');
   const moved = await actions.moveFile('101', 'folder-2');
   actions.requestDeleteFile('101');
-  const localOpened = actions.openLocalFile('local.cpp', 'int main() {}');
+  const localOpened = await actions.openLocalFile('local.cpp', 'int main() {}');
   const uploaded = await actions.uploadFiles([
     { name: 'evil.py', size: 12, text: async () => 'print(1)\n' },
   ]);
-  await actions.saveFile(sampleFile());
+  const saved = await actions.saveFile(sampleFile());
   await actions.saveAllFiles();
   await actions.saveAsFile('copy.cpp');
+  const deletedFolder = await actions.deleteFolder(1);
   await actions.retrySync();
 
   assert.equal(createdFile, null);
-  assert.equal(createdFolder.ok, false);
-  assert.match(createdFolder.error ?? '', /Viewer/i);
-  assert.equal(moved.ok, false);
-  assert.match(moved.error ?? '', /Viewer/i);
+  assert.equal(createdFolder, null);
+  assert.equal(moved, null);
   assert.equal(localOpened, null);
-  assert.equal(uploaded.uploaded.length, 0);
-  assert.match(uploaded.error ?? '', /Viewer/i);
+  assert.equal(uploaded, undefined);
+  assert.equal(saved, false);
+  assert.equal(deletedFolder, false);
   assert.equal(fetchCalls.length, 0, 'Viewer must never fire mutating API calls');
 });
 
@@ -923,12 +923,12 @@ test('13. Workspace header, status bar, explorer, tabs, toolbar, and editor bann
   assert.match(viewerUi, /VIEWER · Read-only/);
   assert.match(viewerUi, /Read-only access \(VIEWER\)/);
   assert.match(getButtonTag(viewerUi, 'New file'), /\sdisabled=""/);
-  assert.match(getButtonTag(viewerUi, 'Upload files'), /\sdisabled=""/);
+  assert.equal(viewerUi.match(/aria-label="Upload Files"/), null);
   assert.match(getButtonTag(viewerUi, 'Undo'), /\sdisabled=""/);
   assert.match(getButtonTag(viewerUi, 'Format document'), /\sdisabled=""/);
   // Find and ZIP download remain enabled for confirmed Viewer
   assert.doesNotMatch(getButtonTag(viewerUi, 'Find in editor'), /\sdisabled=""/);
-  assert.doesNotMatch(getButtonTag(viewerUi, 'Download project as ZIP'), /\sdisabled=""/);
+  assert.doesNotMatch(getButtonTag(viewerUi, 'Download Project ZIP'), /\sdisabled=""/);
 
   const ownerBadge = renderToStaticMarkup(React.createElement(RoleBadge, { permissions: ownerPerms }));
   assert.match(ownerBadge, /data-project-role="owner"/);

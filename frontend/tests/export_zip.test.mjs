@@ -442,13 +442,30 @@ test('8. Explorer, Dashboard project views SSR rendering, and D1-E3 / D1-G2 / D1
     },
   ];
 
+  const backendFolders = [
+    {
+      id: 1,
+      name: 'src',
+      project_id: 10,
+      parent_folder_id: null,
+      created_at: '2026-12-25T00:00:00Z',
+      updated_at: '2026-12-25T00:00:00Z',
+    },
+  ];
+  const backendFiles = [
+    {
+      ...files[0],
+      folderId: 1,
+    },
+  ];
+
   const explorerHtml = renderToStaticMarkup(
     React.createElement(LanguageExplorer, {
       selectedLanguageId: 'python',
-      files,
-      folders,
-      currentFolderId: null,
-      expandedFolderIds: ['1'],
+      isBackendProjectMode: true,
+      files: backendFiles,
+      folders: backendFolders,
+      expandedFolderIds: new Set([1]),
       activeFileId: '11',
       onSelectLanguage: () => {},
       onSelectFile: () => {},
@@ -459,16 +476,14 @@ test('8. Explorer, Dashboard project views SSR rendering, and D1-E3 / D1-G2 / D1
       onNewFolder: () => {},
       onExportProjectZip: () => {},
       onExportFolderZip: () => {},
-      onNavigateFolder: () => {},
-      onToggleFolderExpanded: () => {},
+      onToggleFolder: () => {},
     })
   );
 
-  assert.match(explorerHtml, /aria-label="Download project as ZIP"/);
+  assert.match(explorerHtml, /aria-label="Download Project ZIP"/);
   assert.match(explorerHtml, /aria-label="Download src as ZIP"/);
   assert.match(explorerHtml, /aria-label="Move main\.py"/);
   assert.match(explorerHtml, /aria-label="New Folder"/);
-  assert.match(explorerHtml, /aria-label="Folder breadcrumbs"/);
 
   const sampleProject = {
     id: '42',

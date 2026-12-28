@@ -1,9 +1,9 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import Settings, get_db, get_settings
 from app.models.user import User
 from app.routes.auth import get_current_user
 from app.schemas.file import (
@@ -24,6 +24,7 @@ def create_file(
     payload: FileCreate,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> FileResponse:
     """Create a new file inside an owned project."""
     file_obj = file_service.create_file(
@@ -31,6 +32,7 @@ def create_file(
         project_id=project_id,
         owner_id=current_user.id,
         data=payload,
+        settings=settings,
     )
     return FileResponse.model_validate(file_obj)
 
@@ -38,15 +40,22 @@ def create_file(
 @router.get("", response_model=list[FileSummaryResponse])
 def list_files(
     project_id: int,
+    response: Response,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> list[FileSummaryResponse]:
-    """List all files inside an owned project."""
-    files = file_service.list_project_files(
+    """List files inside a viewer-accessible project."""
+    files, total = file_service.list_project_files_paginated(
         db,
         project_id=project_id,
         owner_id=current_user.id,
+        limit=limit,
+        offset=offset,
     )
+    if total is not None:
+        response.headers["X-Total-Count"] = str(total)
     return [FileSummaryResponse.model_validate(file_obj) for file_obj in files]
 
 
@@ -74,6 +83,7 @@ def update_file(
     payload: FileUpdate,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> FileResponse:
     """Update a file's name, language, and/or content."""
     file_obj = file_service.update_file(
@@ -82,6 +92,7 @@ def update_file(
         file_id=file_id,
         owner_id=current_user.id,
         data=payload,
+        settings=settings,
     )
     return FileResponse.model_validate(file_obj)
 

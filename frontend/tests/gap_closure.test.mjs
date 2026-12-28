@@ -131,7 +131,7 @@ test('2. dashboardService passes ?q= search filter when searchQuery is provided'
     requestedUrls.push(String(url));
     return makeJsonResponse(200, []);
   };
-  await dashboardService.loadDashboardSnapshot('python api');
+  await dashboardService.loadDashboardSnapshot('token-123', 1, undefined, 'python api');
   assert.equal(requestedUrls[0], 'http://localhost:8000/projects?q=python%20api');
 });
 

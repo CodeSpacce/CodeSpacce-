@@ -37,7 +37,6 @@ export const API_ENDPOINTS = {
   projects: {
     list: '/projects',
     search: (q: string) => `/projects?q=${encodeURIComponent(q)}`,
-    // Expected shared-projects listing endpoint (currently unavailable/unmounted on backend :8000)
     shared: '/projects/shared',
     create: '/projects',
     byId: (projectId: string | number) => `/projects/${encodeURIComponent(String(projectId))}`,
@@ -63,6 +62,24 @@ export const API_ENDPOINTS = {
     shareLinkById: (projectId: string | number, linkId: string | number) =>
       `/projects/${encodeURIComponent(String(projectId))}/share-links/${encodeURIComponent(String(linkId))}`,
   },
+  folders: {
+    list: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders`,
+    create: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders`,
+    byId: (projectId: string | number, folderId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders/${encodeURIComponent(String(folderId))}`,
+  },
+  files: {
+    list: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files`,
+    create: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files`,
+    byId: (projectId: string | number, fileId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}`,
+    move: (projectId: string | number, fileId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}/move`,
+  },
   assistant: {
     chat: '/assistant/chat',
   },
@@ -83,5 +100,11 @@ export const API_ENDPOINTS = {
       `/projects/${encodeURIComponent(String(projectId))}/github/push`,
     projectPull: (projectId: string | number) =>
       `/projects/${encodeURIComponent(String(projectId))}/github/pull`,
+  },
+  /** @deprecated Legacy workspace endpoints kept until Stage A4.2.2.3 migrates workspaceService.ts. */
+  workspace: {
+    project: '/workspace/project',
+    files: '/workspace/files',
+    fileById: (fileId: string) => `/workspace/files/${encodeURIComponent(fileId)}`,
   },
 } as const;

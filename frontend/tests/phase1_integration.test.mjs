@@ -287,13 +287,13 @@ test('dashboardService syncs projects CRUD against /projects and avoids seeded f
   };
 
   const { dashboardService, validateCreateProjectInput } = dashboardServiceMod;
-  const snapshot = await dashboardService.loadDashboardSnapshot();
+  const snapshot = await dashboardService.loadDashboardSnapshot('token-123', 1);
 
   assert.equal(snapshot.source, 'backend');
   assert.equal(snapshot.projects.length, 1);
   assert.equal(snapshot.projects[0].id, '7');
   assert.equal(snapshot.projects[0].languageId, 'python');
-  assert.equal(snapshot.projects[0].fileCount, 1);
+  assert.equal(snapshot.projects[0].fileCount, 0);
   assert.equal(snapshot.notifications.length, 0, 'must not fabricate seed notifications');
   assert.equal(snapshot.activities.length, 0, 'must not fabricate seed activities');
 
@@ -303,17 +303,21 @@ test('dashboardService syncs projects CRUD against /projects and avoids seeded f
   );
   assert.ok(dupErrors.name);
 
-  const created = await dashboardService.createProject({
-    name: 'Sort Lab',
-    languageId: 'cpp',
-    description: 'C++ algorithms',
-  });
+  const created = await dashboardService.createProject(
+    {
+      name: 'Sort Lab',
+      languageId: 'cpp',
+      description: 'C++ algorithms',
+    },
+    'token-123',
+    1
+  );
   assert.equal(created.project.id, '8');
   assert.equal(created.project.languageId, 'cpp');
-  assert.equal(created.project.fileCount, 1);
+  assert.equal(created.project.fileCount, 0);
   assert.equal(created.project.source, 'backend');
 
-  await dashboardService.deleteProject(created.project);
+  await dashboardService.deleteProject(created.project, 'token-123', 1);
   assert.ok(requests.includes('DELETE http://localhost:8000/projects/8'));
 });
 

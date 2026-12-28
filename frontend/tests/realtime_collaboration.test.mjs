@@ -315,12 +315,12 @@ test('6, 9, 10 & 11. Optimistic concurrency sends expected_version when present,
   assert.equal(patchBodies[0].expected_version, 3);
   assert.equal(saved.version, 4);
 
-  // Omit expected_version when backend FileResponse has no version field (current mounted route behavior)
+  // A4.2.1 requires expected_version on remote PATCH, defaulting to 1 when local version is undefined
   await workspaceServiceMod.workspaceService.saveRemoteFile(
     '42',
     sampleFile({ version: undefined })
   );
-  assert.equal('expected_version' in patchBodies[1], false);
+  assert.equal(patchBodies[1].expected_version, 1);
 
   // 2) 409 Conflict envelope parsed accurately without losing conflict details
   globalThis.fetch = async () =>

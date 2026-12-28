@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { ApiClientError } from '../api/client';
+import { isAbortApiError } from '../api/client';
 import { Button, Card, EmptyState, Spinner, useToast } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import CreateProjectModal from '../components/dashboard/CreateProjectModal';
@@ -50,8 +50,8 @@ export default function Dashboard() {
   const location = useLocation();
   const navigate = useNavigate();
   const { notify } = useToast();
-  const { user, accessToken, isAuthenticated, logout } = useAuth();
-  const isRemoteBackend = dashboardService.isRemoteDashboardAvailable();
+  const { user, accessToken, isAuthInitializing, logout } = useAuth();
+  const isRemoteBackend = dashboardService.isRemoteDashboardAvailable(accessToken);
 
   const state = location.state as RegisterLocationState | null;
   const sessionUser =
@@ -86,28 +86,55 @@ export default function Dashboard() {
   const [deleteTarget, setDeleteTarget] = useState<DashboardProject | null>(null);
   const [exportingProjectId, setExportingProjectId] = useState<string | null>(null);
 
-  const fetchSnapshot = useCallback(async () => {
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    if (isAuthInitializing) {
+      return;
+    }
+    if (dashboardService.isRemoteDashboardAvailable() && (!accessToken || user?.id == null)) {
+      setProjects([]);
+      setActivities([]);
+      setNotifications([]);
+      setLoadError('Sign in to load your backend projects.');
+      setIsLoading(false);
+      return;
+    }
+
+    let active = true;
+    const controller = new AbortController();
     setIsLoading(true);
     setLoadError(null);
-    try {
-      const snapshot = await dashboardService.loadDashboardSnapshot();
-      setProjects(snapshot.projects);
-      setActivities(snapshot.activities);
-      setNotifications(snapshot.notifications);
-    } catch (error) {
-      if (error instanceof ApiClientError && error.status === 401) {
-        setLoadError('Your session has expired. Please sign in again to load your projects.');
-      } else {
+
+    dashboardService
+      .loadDashboardSnapshot(accessToken, user?.id, controller.signal)
+      .then((snapshot) => {
+        if (!active || controller.signal.aborted) return;
+        setProjects(snapshot.projects);
+        setActivities(snapshot.activities);
+        setNotifications(snapshot.notifications);
+      })
+      .catch((error) => {
+        if (!active || controller.signal.aborted || isAbortApiError(error)) return;
+        setProjects([]);
+        setActivities([]);
+        setNotifications([]);
         setLoadError(
           error instanceof Error ? error.message : 'Failed to load dashboard projects.'
         );
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [accessToken, isAuthInitializing, user?.id, reloadNonce]);
 
   const fetchSharedProjects = useCallback(async () => {
+    if (isAuthInitializing) return;
     const requestId = ++sharedRequestIdRef.current;
     setSharedProjectsState((prev) => ({
       ...prev,
@@ -123,15 +150,11 @@ export default function Dashboard() {
     if (sharedRequestIdRef.current === requestId) {
       setSharedProjectsState(nextState);
     }
-  }, [accessToken, isRemoteBackend]);
-
-  useEffect(() => {
-    void fetchSnapshot();
-  }, [fetchSnapshot, user?.id, isAuthenticated]);
+  }, [accessToken, isAuthInitializing, isRemoteBackend]);
 
   useEffect(() => {
     void fetchSharedProjects();
-  }, [fetchSharedProjects, user?.id, isAuthenticated]);
+  }, [fetchSharedProjects, user?.id]);
 
   const recentProjects = useMemo(
     () =>
@@ -202,21 +225,27 @@ export default function Dashboard() {
   const handleCreateProject = async (input: CreateProjectInput) => {
     setIsCreating(true);
     try {
-      const { project, activity, notification } = await dashboardService.createProject(input);
+      const { project, activity, notification } = await dashboardService.createProject(
+        input,
+        accessToken,
+        user?.id
+      );
       setProjects((prev) => [project, ...prev]);
       setActivities((prev) => [activity, ...prev]);
       setNotifications((prev) => [notification, ...prev]);
       notify({
         variant: 'success',
         title: 'Project Created',
-        message: isRemoteBackend
-          ? `"${project.name}" saved to backend database.`
-          : `"${project.name}" added to your local workspace.`,
+        message: project.isDemo
+          ? `"${project.name}" added to your local workspace.`
+          : `"${project.name}" created in your workspace.`,
       });
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Unable to create project right now.';
-      notify({ variant: 'error', message });
+      notify({
+        variant: 'error',
+        title: 'Create Failed',
+        message: error instanceof Error ? error.message : 'Unable to create project.',
+      });
       throw error;
     } finally {
       setIsCreating(false);
@@ -224,7 +253,7 @@ export default function Dashboard() {
   };
 
   const handleOpenProject = (project: DashboardProject) => {
-    dashboardService.touchProjectOpened(project.id, project.name, project.languageId);
+    dashboardService.touchProjectOpened(project.id, project.name, project.languageId, user?.id);
     navigate(`/workspace?project=${encodeURIComponent(project.id)}`, {
       state: {
         ...state,
@@ -246,26 +275,32 @@ export default function Dashboard() {
   const handleConfirmDeleteProject = async (project: DashboardProject) => {
     if (project.role && project.role !== 'owner') {
       const message = 'Only the project owner can delete a shared project.';
-      notify({ variant: 'error', message });
+      notify({ variant: 'error', title: 'Delete Failed', message });
       throw new Error(message);
     }
     setIsDeleting(true);
     try {
-      const { deletedId, activity } = await dashboardService.deleteProject(project);
-      setProjects((prev) => prev.filter((item) => item.id !== deletedId));
-      setActivities((prev) => [activity, ...prev]);
+      const { remaining, activity } = await dashboardService.deleteProject(
+        project.id,
+        accessToken,
+        { name: project.name, languageId: project.languageId },
+        user?.id
+      );
+      setProjects((prev) => remaining ?? prev.filter((p) => p.id !== project.id));
+      if (activity) {
+        setActivities((prev) => [activity, ...prev]);
+      }
       notify({
         variant: 'info',
-        message:
-          isRemoteBackend && project.source === 'backend'
-            ? `Deleted "${project.name}" from backend storage.`
-            : `Deleted "${project.name}" from local dashboard.`,
+        message: project.isDemo
+          ? `Deleted "${project.name}" from local dashboard.`
+          : `Deleted "${project.name}".`,
       });
     } catch (error) {
       notify({
         variant: 'error',
-        message:
-          error instanceof Error ? error.message : `Failed to delete "${project.name}".`,
+        title: 'Delete Failed',
+        message: error instanceof Error ? error.message : `Unable to delete "${project.name}".`,
       });
       throw error;
     } finally {
@@ -310,7 +345,7 @@ export default function Dashboard() {
   const handleMarkNotificationRead = (id: string) => {
     setNotifications((prev) => {
       const next = prev.map((item) => (item.id === id ? { ...item, read: true } : item));
-      dashboardService.saveNotifications(next);
+      dashboardService.saveNotifications(next, user?.id);
       return next;
     });
   };
@@ -318,19 +353,22 @@ export default function Dashboard() {
   const handleMarkAllNotificationsRead = () => {
     setNotifications((prev) => {
       const next = prev.map((item) => ({ ...item, read: true }));
-      dashboardService.saveNotifications(next);
+      dashboardService.saveNotifications(next, user?.id);
       return next;
     });
   };
 
   const handleClearNotifications = () => {
     setNotifications([]);
-    dashboardService.saveNotifications([]);
+    dashboardService.saveNotifications([], user?.id);
   };
 
   const handleExitSession = async () => {
     const hadSession = Boolean(sessionUser?.fullName || sessionUser?.email || user);
     const result = await logout();
+    setProjects([]);
+    setActivities([]);
+    setNotifications([]);
     if (!result.ok && result.error) {
       notify({ variant: 'error', message: result.error });
     } else if (hadSession) {
@@ -382,9 +420,9 @@ export default function Dashboard() {
             <div className="inline-flex items-center gap-2 rounded-full border border-[var(--cs-border)] bg-[var(--cs-surface)] px-3 py-1 text-xs font-medium text-[var(--cs-muted)]">
               <Sparkles className="h-3.5 w-3.5 text-[var(--cs-logo-emerald)]" aria-hidden="true" />
               <span>
-                {isRemoteBackend
-                  ? 'Backend Connected (/projects)'
-                  : 'Local Preview • VITE_API_BASE_URL unset'}
+                {dashboardService.isRemoteDashboardAvailable(accessToken)
+                  ? 'PostgreSQL Workspace • Backend Connected'
+                  : 'Local Demo Workspace • Backend API pending'}
               </span>
             </div>
 
@@ -470,7 +508,7 @@ export default function Dashboard() {
             title="Unable to load dashboard"
             description={loadError}
             action={
-              <Button variant="primary" size="sm" onClick={() => void fetchSnapshot()}>
+              <Button variant="primary" size="sm" onClick={() => setReloadNonce((n) => n + 1)}>
                 Retry
               </Button>
             }
