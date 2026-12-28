@@ -2,14 +2,17 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.database import get_settings
 from app.integrations.backend_contracts import ProjectRole
 from app.models.file import File
 from app.schemas.file import FileCreate, FileMove, FileUpdate
 from app.services.exceptions import (
+    ResourceConflictError,
     ResourceNotFoundError,
     ValidationFailedError,
     handle_pg_integrity_error,
 )
+from app.services.file_security import validate_utf8_text_content
 from app.services.folder_service import build_folder_path, get_project_folder
 from app.services.project_service import get_project_for_role
 
@@ -66,11 +69,21 @@ def create_file(
             f"file_path does not match target folder location (expected '{resolved_path}')."
         )
 
+    validated_content = (
+        validate_utf8_text_content(
+            data.content,
+            max_bytes=get_settings().max_file_content_bytes,
+            label="File content",
+        )
+        if data.content is not None
+        else None
+    )
+
     file_obj = File(
         name=data.name,
         file_path=resolved_path,
         language=data.language,
-        content=data.content,
+        content=validated_content,
         project_id=project_id,
         folder_id=data.folder_id,
     )
@@ -143,6 +156,16 @@ def update_file(
         for_update=True,
     )
     file_obj = _get_project_file(db, project_id=project_id, file_id=file_id)
+    if data.expected_version is not None and file_obj.version != data.expected_version:
+        raise ResourceConflictError(
+            f"File '{file_obj.file_path}' was modified concurrently (version {file_obj.version} != expected {data.expected_version}).",
+            details={
+                "file_id": file_obj.id,
+                "current_version": file_obj.version,
+                "expected_version": data.expected_version,
+            },
+        )
+
     changed = False
 
     if data.name is not None and file_obj.name != data.name:
@@ -159,12 +182,24 @@ def update_file(
         file_obj.language = data.language
         changed = True
 
-    if "content" in data.model_fields_set and file_obj.content != data.content:
-        file_obj.content = data.content
-        changed = True
+    if "content" in data.model_fields_set:
+        validated_content = (
+            validate_utf8_text_content(
+                data.content,
+                max_bytes=get_settings().max_file_content_bytes,
+                label="File content",
+            )
+            if data.content is not None
+            else None
+        )
+        if file_obj.content != validated_content:
+            file_obj.content = validated_content
+            changed = True
 
     if not changed:
         return file_obj
+
+    file_obj.version += 1
 
     try:
         db.commit()

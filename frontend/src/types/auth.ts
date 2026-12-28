@@ -28,6 +28,7 @@ export interface BackendUserResponse {
   auth_provider: AuthProvider;
   email_verified: boolean;
   profile_image?: string | null;
+  github?: string | null;
   created_at: string;
   updated_at: string;
 }

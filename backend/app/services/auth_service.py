@@ -271,12 +271,14 @@ def register_email_user(
     name: str,
     email: str,
     password: str,
+    github: str | None = None,
     settings: Settings,
 ) -> User:
     """Create (or refresh unverified) an email/password account and email an OTP."""
     settings.require_smtp_config()
     normalized_email = email.strip().lower()
     cleaned_name = name.strip()
+    cleaned_github = github.strip().lstrip("@") if github and github.strip() else None
 
     existing = db.scalar(select(User).where(User.email == normalized_email))
     if existing is not None:
@@ -292,6 +294,8 @@ def register_email_user(
         existing.name = cleaned_name
         existing.password_hash = hash_password(password)
         existing.email_verified = False
+        if cleaned_github is not None:
+            existing.github = cleaned_github
         _issue_and_send_registration_otp(db, user=existing, settings=settings)
         db.refresh(existing)
         return existing
@@ -302,6 +306,7 @@ def register_email_user(
         auth_provider="email",
         email_verified=False,
         password_hash=hash_password(password),
+        github=cleaned_github,
         google_id=None,
     )
     db.add(user)
@@ -720,3 +725,34 @@ def reset_password_with_token(
         .values(revoked_at=now)
     )
     db.commit()
+
+
+def update_user_profile(
+    db: Session,
+    *,
+    user: User,
+    name: str | None = None,
+    profile_image: str | None = None,
+    github: str | None = None,
+    fields_set: set[str] | frozenset[str] = frozenset(),
+) -> User:
+    """Persist validated profile updates for the authenticated user."""
+    changed = False
+
+    if "name" in fields_set and name is not None and user.name != name:
+        user.name = name
+        changed = True
+
+    if "profile_image" in fields_set and user.profile_image != profile_image:
+        user.profile_image = profile_image
+        changed = True
+
+    if "github" in fields_set and user.github != github:
+        user.github = github
+        changed = True
+
+    if changed:
+        db.commit()
+        db.refresh(user)
+
+    return user

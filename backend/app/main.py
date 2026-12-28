@@ -10,6 +10,8 @@ from app.database import (
     get_settings,
 )
 from app.routes import (
+    activity_router,
+    assistant_router,
     auth_router,
     compiler_router,
     exports_router,
@@ -56,6 +58,8 @@ app.include_router(compiler_router)
 app.include_router(exports_router)
 app.include_router(github_router)
 app.include_router(sharing_router)
+app.include_router(activity_router)
+app.include_router(assistant_router)
 
 # Unified domain exception handling
 register_domain_exception_handlers(app)

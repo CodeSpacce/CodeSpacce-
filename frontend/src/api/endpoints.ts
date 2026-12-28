@@ -6,6 +6,7 @@ export const API_ENDPOINTS = {
     refresh: '/auth/refresh',
     logout: '/auth/logout',
     me: '/auth/me',
+    updateProfile: '/auth/me',
     forgotPassword: '/auth/forgot-password',
     resetPassword: '/auth/reset-password',
     // Planned email/password contracts (backend implementation pending)
@@ -35,6 +36,7 @@ export const API_ENDPOINTS = {
   },
   projects: {
     list: '/projects',
+    search: (q: string) => `/projects?q=${encodeURIComponent(q)}`,
     // Expected shared-projects listing endpoint (currently unavailable/unmounted on backend :8000)
     shared: '/projects/shared',
     create: '/projects',
@@ -60,5 +62,26 @@ export const API_ENDPOINTS = {
       `/projects/${encodeURIComponent(String(projectId))}/share-links`,
     shareLinkById: (projectId: string | number, linkId: string | number) =>
       `/projects/${encodeURIComponent(String(projectId))}/share-links/${encodeURIComponent(String(linkId))}`,
+  },
+  assistant: {
+    chat: '/assistant/chat',
+  },
+  github: {
+    connect: '/github/connect',
+    connection: '/github/connection',
+    repositories: '/github/repositories',
+    branches: (owner: string, repo: string) =>
+      `/github/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`,
+    deleteBranch: (owner: string, repo: string, branch: string) =>
+      `/github/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${encodeURIComponent(branch)}`,
+    commits: (owner: string, repo: string) =>
+      `/github/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits`,
+    importProject: '/projects/github/import',
+    projectStatus: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/github/status`,
+    projectPush: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/github/push`,
+    projectPull: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/github/pull`,
   },
 } as const;

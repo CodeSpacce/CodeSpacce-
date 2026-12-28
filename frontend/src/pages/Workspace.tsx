@@ -47,6 +47,7 @@ import {
   FileConflictBanner,
 } from '../components/workspace/CollaborationStatusPanel';
 import { EditorPermissionBanner, RoleBadge } from '../components/workspace/RoleBadge';
+import { GitHubModal } from '../components/workspace/GitHubModal';
 import { ShareProjectModal } from '../components/workspace/ShareProjectModal';
 import TerminalPanel, { type TerminalLine } from '../components/workspace/TerminalPanel';
 import WorkspaceHeader from '../components/workspace/WorkspaceHeader';
@@ -447,6 +448,7 @@ function WorkspaceInner({
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [uploadTargetFolderId, setUploadTargetFolderId] = useState<string | null>(null);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isGitHubModalOpen, setIsGitHubModalOpen] = useState(false);
   const [isCollabStatusOpen, setIsCollabStatusOpen] = useState(false);
   const [isLoadingSharing, setIsLoadingSharing] = useState(false);
   const [isInvitingMember, setIsInvitingMember] = useState(false);
@@ -2287,6 +2289,7 @@ function WorkspaceInner({
         onExportProjectZip={() => void exportProjectZip()}
         isExportingZip={isExportingZip}
         onShareProject={openShareModal}
+        onOpenGitHub={() => setIsGitHubModalOpen(true)}
         onToggleExplorer={toggleExplorer}
         onToggleCompiler={toggleCompiler}
         onToggleTerminal={toggleTerminal}
@@ -2916,6 +2919,23 @@ function WorkspaceInner({
         open={isCollabStatusOpen}
         status={collaborationStatus}
         onClose={() => setIsCollabStatusOpen(false)}
+      />
+
+      <GitHubModal
+        open={isGitHubModalOpen}
+        projectId={activeProject?.id ?? projectIdParam}
+        projectName={activeProject?.name}
+        isCloudProject={sharingService.isPersistedCloudProject({
+          projectId: activeProject?.id ?? projectIdParam,
+          projectSource: activeProject?.source,
+        })}
+        canSync={permissions.canManageSharing}
+        onImportedProject={(importedProjectId) => {
+          setIsGitHubModalOpen(false);
+          navigate(`/workspace?project=${encodeURIComponent(String(importedProjectId))}`);
+        }}
+        onProjectSynced={() => void retrySync()}
+        onClose={() => setIsGitHubModalOpen(false)}
       />
 
       <CommandPalette
