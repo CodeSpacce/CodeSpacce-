@@ -1002,6 +1002,9 @@ function WorkspaceInner({
   }, [files]);
 
   useEffect(() => {
+    if (compilerTab === 'input' && (activeFile?.languageId === 'html' || activeFile?.languageId === 'css')) {
+      setCompilerTab('output');
+    }
     if (compilerTab === 'debug' && (!activeFile || !isDebugSupportedLanguage(activeFile.languageId))) {
       setCompilerTab('output');
     }
@@ -1052,7 +1055,7 @@ function WorkspaceInner({
         responseText = `Backend API: ${isApiConfigured() ? 'configured' : 'unset'} | Compiler API: ${
           compilerService.isCompilerEngineConfigured()
             ? compilerService.getCompilerEngineUrl()
-            : 'unset (mock fallback)'
+            : 'unset (compiler unavailable)'
         }`;
       } else if (lower === 'status') {
         const totalProblems = monacoProblems.length + compilerProblems.length;

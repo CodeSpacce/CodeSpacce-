@@ -332,8 +332,7 @@ export default function CompilerPanel({
           ) : (
             <>
               Compiler API is not configured (<code>VITE_COMPILER_API_BASE_URL</code> unset).
-              Compiled languages use the local mock adapter; HTML/CSS and Browser JS run in your
-              browser.
+              HTML, CSS and Browser JS can still run in your browser.
             </>
           )}
         </div>
@@ -425,6 +424,43 @@ export default function CompilerPanel({
             </button>
           ) : null}
         </div>
+        {activeFile && !['html', 'css'].includes(activeFile.languageId) ? (
+          <div className="mt-3 flex flex-col gap-1">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="compiler-stdin"
+                className="text-xs font-medium text-[var(--ide-muted)]"
+              >
+                Input before running (stdin)
+              </label>
+              {stdin ? (
+                <button
+                  type="button"
+                  onClick={() => onChangeStdin('')}
+                  className="text-[11px] text-[var(--ide-muted)] hover:text-[var(--ide-text)]"
+                >
+                  Clear
+                </button>
+              ) : null}
+            </div>
+            <textarea
+              id="compiler-stdin"
+              value={stdin}
+              onChange={(e) => onChangeStdin(e.target.value)}
+              placeholder="e.g. 7 5"
+              rows={activeTab === 'input' ? 6 : 2}
+              className="resize-y rounded-md border border-[var(--ide-border)] bg-[var(--ide-surface-2)] p-2.5 font-mono text-xs text-[var(--ide-text)] placeholder:text-[var(--ide-subtle)] focus:border-[var(--ide-accent-bright)] focus:outline-none"
+            />
+            {activeTab === 'input' && (
+              <p className="text-[11px] text-[var(--ide-subtle)]">
+                {activeFile.languageId === 'javascript' && activeFile.compilerVersion.startsWith('Browser JS')
+                  ? 'Use prompt(), readline(), or stdin. For process.stdin or fs.readFileSync(0), select Node.js.'
+                  : 'Enter all input before running. Each run starts reading from the first line.'}
+              </p>
+            )}
+          </div>
+        ) : null}
+
       </div>
 
       {/* Tabs */}
@@ -437,7 +473,9 @@ export default function CompilerPanel({
           {(
             [
               { id: 'output', label: 'Output' },
-              { id: 'input', label: 'Input' },
+              ...(activeFile && !['html', 'css'].includes(activeFile.languageId)
+                ? [{ id: 'input', label: 'Input' } as const]
+                : []),
               { id: 'errors', label: errorCount > 0 ? `Errors (${errorCount})` : 'Errors' },
               ...(isPythonDebugSupported
                 ? [
@@ -551,7 +589,7 @@ export default function CompilerPanel({
                 </div>
               ) : result.executionSource === 'mock-adapter' ? (
                 <div className="rounded-md border border-[var(--ide-warn)]/35 bg-[var(--ide-warn-soft)] px-2.5 py-1.5 text-[11px] text-[var(--ide-warn)]">
-                  Offline mock execution adapter — compiler engine URL is not configured.
+                  Compiler engine URL is not configured.
                 </div>
               ) : result.executionSource === 'browser-runtime' ? (
                 <div className="rounded-md border border-[var(--ide-accent-border)] bg-[var(--ide-accent-soft)] px-2.5 py-1.5 text-[11px] text-[var(--ide-accent-bright)]">
@@ -563,7 +601,7 @@ export default function CompilerPanel({
                 <div className="overflow-hidden rounded-md border border-[var(--ide-border)] bg-white">
                   <iframe
                     title="Local HTML/CSS preview"
-                    sandbox="allow-scripts"
+                    sandbox={activeFile?.languageId === 'css' ? '' : 'allow-scripts'}
                     srcDoc={result.previewHtml}
                     className="h-52 w-full border-0"
                   />
@@ -578,43 +616,11 @@ export default function CompilerPanel({
                       ? 'See Errors tab for details.'
                       : '(No output)')}
               </pre>
+              {result.stderr && result.status === 'success' && (
+                <pre className="whitespace-pre-wrap break-words font-mono text-xs">{result.stderr}</pre>
+              )}
             </div>
           )
-        ) : null}
-
-        {activeTab === 'input' ? (
-          <div className="flex h-full flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <label
-                htmlFor="compiler-stdin"
-                className="text-xs font-medium text-[var(--ide-muted)]"
-              >
-                Standard Input (stdin)
-              </label>
-              {stdin ? (
-                <button
-                  type="button"
-                  onClick={() => onChangeStdin('')}
-                  className="text-[11px] text-[var(--ide-muted)] hover:text-[var(--ide-text)]"
-                >
-                  Clear
-                </button>
-              ) : null}
-            </div>
-            <textarea
-              id="compiler-stdin"
-              value={stdin}
-              onChange={(e) => onChangeStdin(e.target.value)}
-              placeholder="Enter program input lines here (e.g. 10 20)..."
-              className="min-h-[180px] flex-1 resize-none rounded-md border border-[var(--ide-border)] bg-[var(--ide-surface-2)] p-2.5 font-mono text-xs text-[var(--ide-text)] placeholder:text-[var(--ide-subtle)] focus:border-[var(--ide-accent-bright)] focus:outline-none"
-            />
-            <p className="text-[11px] text-[var(--ide-subtle)]">
-              {activeFile?.languageId === 'javascript' &&
-              activeFile.compilerVersion.startsWith('Browser JS')
-                ? 'Buffered into Browser JS via prompt(), readline(), or stdin. Interactive Node.js streams (process.stdin / fs.readFileSync(0)) require switching to Node.js v24.24.0 (Compiler API).'
-                : 'Passed to the compiler service stdin when executing the active program.'}
-            </p>
-          </div>
         ) : null}
 
         {activeTab === 'errors' ? (
@@ -626,7 +632,7 @@ export default function CompilerPanel({
                 Previous diagnostics and metrics cleared.
               </p>
             </div>
-          ) : !result || (!result.stderr && !result.compileOutput && result.problems.length === 0) ? (
+          ) : !result || (result.status === 'success' && !result.stderr && !result.compileOutput && result.problems.length === 0) ? (
             <div className="flex h-full min-h-[180px] flex-col items-center justify-center px-4 text-center">
               <CheckCircle2
                 className="mb-2 h-6 w-6 text-[var(--ide-accent-bright)]"
@@ -641,6 +647,15 @@ export default function CompilerPanel({
             <div className="space-y-3">
               {renderExecutionMetaStrip(result)}
 
+              {result.status === 'error' && !result.stderr && !result.compileOutput && !result.problems.length && (
+                <p className="text-xs text-[var(--ide-danger)]">Execution failed without diagnostics.</p>
+              )}
+              {result.stdout && (
+                <div className="space-y-1">
+                  <p className="text-xs text-[var(--ide-muted)]">Program output</p>
+                  <pre className="whitespace-pre-wrap break-words font-mono text-xs">{result.stdout}</pre>
+                </div>
+              )}
               {result.compileOutput ? (
                 <div className="space-y-1">
                   <p className="text-[11px] font-semibold tracking-wide text-[var(--ide-muted)] uppercase">

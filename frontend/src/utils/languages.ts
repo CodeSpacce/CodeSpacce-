@@ -36,9 +36,12 @@ int main() {
     cout << "Welcome to CodeSpacce! \\n";
     cout << "Enter two numbers: ";
     int a, b;
-    cin >> a >> b;
+    if (!(cin >> a >> b)) {
+        cerr << "Please enter two integers in the Input tab before running." << endl;
+        return 1;
+    }
 
-    int sum = a + b;
+    long long sum = static_cast<long long>(a) + b;
     cout << "Sum = " << sum << endl;
 
     return 0;
