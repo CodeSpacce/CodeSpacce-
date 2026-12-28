@@ -413,6 +413,24 @@ test('workspaceService maps backend files CRUD to /projects/{id}/files endpoints
   assert.ok(calls.includes('DELETE http://localhost:8000/projects/12/files/31'));
 });
 
+test('browser previews preserve HTML and accept CSS comments and URLs', async () => {
+  const { compilerService } = compilerServiceMod;
+  const html = '<main>Hello</main>';
+  const css = '/* } */\n.workspace-card { background: url(https://example.org/a.png); }';
+  for (const [languageId, content] of [['html', html], ['css', css]]) {
+    const language = languagesMod.getLanguageById(languageId);
+    const result = await compilerService.execute({
+      id: 'preview',
+      name: language.defaultFileName,
+      languageId,
+      compilerVersion: language.defaultCompiler,
+      content,
+    }, '');
+    assert.equal(result.executionStatus, 'accepted');
+    assert.ok(result.previewHtml.includes(content));
+  }
+});
+
 test('compilerService aligns all 8 backend runtimes (incl. PHP/Ruby/Go), handles Browser JS stdin, and preserves runtime errors', async () => {
   const { LANGUAGES, getLanguageById, inferLanguageFromFileName, normalizeCompilerVersion } = languagesMod;
   const { normalizeBackendLanguage } = dashboardServiceMod;

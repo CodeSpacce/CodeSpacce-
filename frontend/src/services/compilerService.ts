@@ -88,16 +88,27 @@ function checkBalancedDelimiters(file: WorkspaceFile): WorkspaceProblem[] {
   const pairs: Record<string, string> = { '(': ')', '{': '}', '[': ']' };
   const closing: Record<string, string> = { ')': '(', '}': '{', ']': '[' };
 
+  let inComment = false;
   const lines = file.content.split('\n');
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
     const line = lines[lineIdx];
     let inString: string | null = null;
     for (let colIdx = 0; colIdx < line.length; colIdx += 1) {
       const ch = line[colIdx];
-      const prev = colIdx > 0 ? line[colIdx - 1] : '';
 
+      if (inComment) {
+        if (ch === '*' && line[colIdx + 1] === '/') {
+          inComment = false;
+          colIdx += 1;
+        }
+        continue;
+      }
+      if (ch === '\\') {
+        colIdx += 1;
+        continue;
+      }
       if (inString) {
-        if (ch === inString && prev !== '\\') {
+        if (ch === inString) {
           inString = null;
         }
         continue;
@@ -108,8 +119,10 @@ function checkBalancedDelimiters(file: WorkspaceFile): WorkspaceProblem[] {
         continue;
       }
 
-      if (ch === '/' && line[colIdx + 1] === '/') {
-        break;
+      if (ch === '/' && line[colIdx + 1] === '*') {
+        inComment = true;
+        colIdx += 1;
+        continue;
       }
 
       if (ch in pairs) {
@@ -231,43 +244,6 @@ function parseDiagnosticProblems(
   }
 
   return problems;
-}
-
-function extractMockPrintedOutput(file: WorkspaceFile, stdin: string): string {
-  const lines = file.content.split('\n');
-  const outputs: string[] = [];
-  const stdinTokens = stdin.trim() ? stdin.trim().split(/\s+/) : [];
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#')) continue;
-
-    if (
-      trimmed.includes('cout') ||
-      trimmed.includes('printf') ||
-      trimmed.includes('print(') ||
-      trimmed.includes('console.log') ||
-      trimmed.includes('System.out.print')
-    ) {
-      const stringMatches = [...trimmed.matchAll(/"([^"]*)"|'([^']*)'/g)];
-      if (stringMatches.length > 0) {
-        const combined = stringMatches
-          .map((m) => (m[1] ?? m[2] ?? '').replace(/\\n/g, ''))
-          .join('');
-        if (combined) outputs.push(combined);
-      }
-    }
-  }
-
-  if (outputs.length === 0) {
-    outputs.push(`Simulated run for ${file.name} (${file.compilerVersion}) completed.`);
-  }
-
-  if (stdinTokens.length > 0) {
-    outputs.push(`[Mock stdin received: ${stdinTokens.join(', ')}]`);
-  }
-
-  return outputs.join('\n');
 }
 
 function parseStdinLines(stdin: string): string[] {
@@ -399,7 +375,7 @@ function executeBrowserRuntime(file: WorkspaceFile, stdin: string): CompilerRunR
       executionSource: 'browser-runtime',
       status: 'success',
       executionStatus: 'accepted',
-      stdout: 'CSS syntax check passed and rendered in browser preview iframe.',
+      stdout: 'CSS preview rendered in the browser.',
       stderr: '',
       compileOutput: '',
       durationMs,
@@ -429,53 +405,6 @@ function executeBrowserRuntime(file: WorkspaceFile, stdin: string): CompilerRunR
   }
 
   return null;
-}
-
-/**
- * Offline fallback mock execution adapter used ONLY when neither the backend
- * compiler proxy nor a standalone compiler URL is configured.
- */
-async function runMockCompilerAdapter(
-  file: WorkspaceFile,
-  stdin: string
-): Promise<CompilerRunResult> {
-  const startedAt = performance.now();
-  await new Promise((resolve) => window.setTimeout(resolve, 260));
-
-  const problems = checkBalancedDelimiters(file);
-  const durationMs = Math.round(performance.now() - startedAt);
-
-  if (problems.length > 0) {
-    return {
-      isMock: true,
-      executionSource: 'mock-adapter',
-      status: 'error',
-      executionStatus: 'compilation_error',
-      stdout: '',
-      stderr: '',
-      compileOutput: problems
-        .map((p) => `${p.fileName}:${p.line}:${p.column}: ${p.message}`)
-        .join('\n'),
-      durationMs,
-      memoryKb: null,
-      compilerVersion: file.compilerVersion,
-      problems,
-    };
-  }
-
-  return {
-    isMock: true,
-    executionSource: 'mock-adapter',
-    status: 'success',
-    executionStatus: 'accepted',
-    stdout: extractMockPrintedOutput(file, stdin),
-    stderr: '',
-    compileOutput: '',
-    durationMs,
-    memoryKb: null,
-    compilerVersion: file.compilerVersion,
-    problems: [],
-  };
 }
 
 const VALID_BACKEND_STATUSES = new Set<CompilerExecutionStatus>([
@@ -826,7 +755,19 @@ export const compilerService = {
       return createCancelledCompilerResult(file, CLIENT_CANCELLED_NOTICE);
     }
 
-    return runMockCompilerAdapter(file, stdin);
+    return {
+      isMock: false,
+      executionSource: 'error',
+      status: 'error',
+      executionStatus: 'service_unavailable',
+      stdout: '',
+      stderr: 'Compiler unavailable. Connect to the compiler service to run this program.',
+      compileOutput: '',
+      durationMs: null,
+      memoryKb: null,
+      compilerVersion: file.compilerVersion,
+      problems: [],
+    };
   },
 
   async submitAsync(

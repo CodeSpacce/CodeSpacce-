@@ -11,6 +11,26 @@ client = TestClient(app)
     "language,source_code,expected_output",
     [
         (
+            "javascript",
+            'console.log("Hello", require("fs").readFileSync(0, "utf8").trim());',
+            "Hello Neel",
+        ),
+        (
+            "php",
+            '<?php echo "Hello " . trim(fgets(STDIN));',
+            "Hello Neel",
+        ),
+        (
+            "ruby",
+            'puts "Hello " + STDIN.gets.chomp',
+            "Hello Neel",
+        ),
+        (
+            "go",
+            'package main\nimport "fmt"\nfunc main(){var name string; fmt.Scan(&name); fmt.Println("Hello", name)}',
+            "Hello Neel",
+        ),
+        (
             "python",
             "name = input()\nprint('Hello', name)",
             "Hello Neel",

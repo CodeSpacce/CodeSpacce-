@@ -196,6 +196,8 @@ test('1, 2 & 3. Debug button and breakpoint UI appear ONLY for Python and are re
 
   // Unsupported language (C++) and null activeFile hide Debug buttons and breakpoint controls
   const cppPanelHtml = renderCompilerPanel({ activeFile: cppFile, activeTab: 'output' });
+  assert.match(cppPanelHtml, /<textarea[^>]*id="compiler-stdin"/);
+  assert.match(cppPanelHtml, /placeholder="e.g. 7 5"/);
   assert.doesNotMatch(cppPanelHtml, /data-testid="compiler-debug-button"/);
   assert.doesNotMatch(cppPanelHtml, /data-testid="python-debug-panel"/);
   assert.doesNotMatch(cppPanelHtml, /data-testid="add-breakpoint-button"/);
