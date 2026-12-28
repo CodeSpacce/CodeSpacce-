@@ -188,9 +188,14 @@ echo "[Backend] Starting FastAPI backend on http://localhost:8000 ..."
 PIDS+=($!)
 
 echo "[Compiler] Starting Compiler Engine on http://localhost:8001 ..."
+compiler_internal_token="${COMPILER_INTERNAL_TOKEN:-}"
+if [ -z "$compiler_internal_token" ] && [ -f "$BACKEND_DIR/.env" ]; then
+  compiler_internal_token="$(grep -E '^COMPILER_INTERNAL_TOKEN=' "$BACKEND_DIR/.env" | tail -n1 | cut -d= -f2- | tr -d "\r'\"" || true)"
+fi
 (
   cd "$ROOT_DIR"
   exec env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. \
+    COMPILER_INTERNAL_TOKEN="$compiler_internal_token" \
     "$ROOT_DIR/.venv/bin/uvicorn" app.main:app --host 127.0.0.1 --port 8001 --reload \
     >"$LOG_DIR/compiler.log" 2>&1
 ) &
