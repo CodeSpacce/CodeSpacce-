@@ -9,7 +9,17 @@ from sqlalchemy.orm import Session
 from app.database import Settings, engine, get_db, get_settings
 from app.main import app
 from app.models import AuthSession, User
+from app.services.rate_limiter import AUTH_RATE_LIMITER
 from app.services.security import create_access_token, hash_refresh_token
+
+
+@pytest.fixture(autouse=True)
+def _reset_auth_rate_limiter() -> Generator[None, None, None]:
+    AUTH_RATE_LIMITER.reset_for_tests()
+    try:
+        yield
+    finally:
+        AUTH_RATE_LIMITER.reset_for_tests()
 
 WORKSPACE_TEST_JWT_SECRET = "workspace-test-jwt-secret-key-at-least-32-chars"
 

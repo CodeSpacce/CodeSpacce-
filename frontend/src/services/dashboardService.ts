@@ -1,5 +1,7 @@
-import { isApiConfigured } from '../api/client';
+import { ApiClientError, apiRequest, isApiConfigured } from '../api/client';
+import { API_ENDPOINTS } from '../api/endpoints';
 import type {
+  BackendProjectResponse,
   CreateProjectErrors,
   CreateProjectInput,
   DashboardActivityItem,
@@ -7,13 +9,15 @@ import type {
   DashboardNotification,
   DashboardProject,
   DashboardSnapshot,
+  RenameProjectInput,
 } from '../types/dashboard';
 import type { LanguageId } from '../types/workspace';
 import { getLanguageById } from '../utils/languages';
 
 const PROJECTS_STORAGE_KEY = 'codespacce-dashboard-projects-v1';
-const ACTIVITY_STORAGE_KEY = 'codespacce-dashboard-activity-v1';
-const NOTIFICATIONS_STORAGE_KEY = 'codespacce-dashboard-notifications-v1';
+const PROJECT_UI_META_PREFIX = 'codespacce-project-ui-meta-v2';
+const ACTIVITY_STORAGE_PREFIX = 'codespacce-dashboard-activity-v2';
+const NOTIFICATIONS_STORAGE_PREFIX = 'codespacce-dashboard-notifications-v2';
 const VIEW_MODE_STORAGE_KEY = 'codespacce-dashboard-view-mode';
 
 export const PROJECT_NAME_MIN_LENGTH = 2;
@@ -219,9 +223,111 @@ export function formatRelativeTime(timestamp: number, now = Date.now()): string 
   return new Date(timestamp).toLocaleDateString();
 }
 
+interface ProjectUiMetadata {
+  languageId?: LanguageId;
+  fileCount?: number;
+  lastOpenedAt?: number;
+}
+
+function resolveUserNamespace(userId?: string | number | null): string | null {
+  if (!isApiConfigured()) {
+    return 'demo';
+  }
+  if (userId === undefined || userId === null) {
+    return null;
+  }
+  const normalized = String(userId).trim();
+  return normalized ? `user-${normalized}` : null;
+}
+
+function scopedKey(prefix: string, userId?: string | number | null): string | null {
+  const ns = resolveUserNamespace(userId);
+  return ns ? `${prefix}:${ns}` : null;
+}
+
+function readProjectUiMetaMap(userId?: string | number | null): Record<string, ProjectUiMetadata> {
+  const key = scopedKey(PROJECT_UI_META_PREFIX, userId);
+  if (!key) return {};
+  const parsed = readJson<unknown>(key);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {};
+  }
+  return parsed as Record<string, ProjectUiMetadata>;
+}
+
+function updateProjectUiMeta(
+  projectId: string,
+  patch: ProjectUiMetadata,
+  userId?: string | number | null
+): void {
+  const key = scopedKey(PROJECT_UI_META_PREFIX, userId);
+  if (!key) return;
+  const map = readProjectUiMetaMap(userId);
+  map[projectId] = { ...map[projectId], ...patch };
+  writeJson(key, map);
+}
+
+function removeProjectUiMeta(projectId: string, userId?: string | number | null): void {
+  const key = scopedKey(PROJECT_UI_META_PREFIX, userId);
+  if (!key) return;
+  const map = readProjectUiMetaMap(userId);
+  if (projectId in map) {
+    delete map[projectId];
+    writeJson(key, map);
+  }
+}
+
+function readScopedArray<T>(prefix: string, userId?: string | number | null): T[] | null {
+  const key = scopedKey(prefix, userId);
+  if (!key) return null;
+  const parsed = readJson<unknown>(key);
+  return Array.isArray(parsed) ? (parsed as T[]) : null;
+}
+
+function writeScopedArray<T>(
+  prefix: string,
+  value: T[],
+  userId?: string | number | null
+): void {
+  const key = scopedKey(prefix, userId);
+  if (!key) return;
+  writeJson(key, value);
+}
+
+function mapBackendProject(
+  project: BackendProjectResponse,
+  meta?: ProjectUiMetadata
+): DashboardProject {
+  const createdMs = Date.parse(project.created_at) || Date.now();
+  const updatedMs = Date.parse(project.updated_at) || createdMs;
+  return {
+    id: String(project.id),
+    name: project.name,
+    languageId: meta?.languageId ?? 'python',
+    description: project.description ?? undefined,
+    fileCount: meta?.fileCount ?? 0,
+    ownerId: project.owner_id,
+    createdAt: createdMs,
+    updatedAt: updatedMs,
+    lastOpenedAt: meta?.lastOpenedAt ?? updatedMs,
+    isDemo: false,
+  };
+}
+
+function requireAccessToken(accessToken?: string | null): string {
+  if (!accessToken) {
+    throw new ApiClientError({
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required. Please sign in to manage projects.',
+    });
+  }
+  return accessToken;
+}
+
 export const dashboardService = {
-  isRemoteDashboardAvailable(): boolean {
-    return isApiConfigured();
+  isRemoteDashboardAvailable(accessToken?: string | null): boolean {
+    return Boolean(isApiConfigured() && (accessToken === undefined || accessToken));
   },
 
   loadViewMode(): 'grid' | 'list' {
@@ -243,11 +349,50 @@ export const dashboardService = {
     }
   },
 
-  async loadDashboardSnapshot(): Promise<DashboardSnapshot> {
+  async loadDashboardSnapshot(
+    accessToken?: string | null,
+    userId?: string | number | null,
+    signal?: AbortSignal
+  ): Promise<DashboardSnapshot> {
+    if (isApiConfigured()) {
+      const token = requireAccessToken(accessToken);
+      if (resolveUserNamespace(userId) === null) {
+        throw new ApiClientError({
+          status: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Authenticated user identity is required to load dashboard.',
+        });
+      }
+      const remoteProjects = await apiRequest<BackendProjectResponse[]>(
+        API_ENDPOINTS.projects.list,
+        {
+          method: 'GET',
+          credentials: 'include',
+          retryOnUnauthorized: true,
+          retryTransientGet: true,
+          signal,
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      const uiMetaMap = readProjectUiMetaMap(userId);
+      const projects = remoteProjects.map((p) =>
+        mapBackendProject(p, uiMetaMap[String(p.id)])
+      );
+      const storedActivities = readScopedArray<DashboardActivityItem>(ACTIVITY_STORAGE_PREFIX, userId) ?? [];
+      const storedNotifications =
+        readScopedArray<DashboardNotification>(NOTIFICATIONS_STORAGE_PREFIX, userId) ?? [];
+
+      return {
+        projects: [...projects].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt),
+        activities: [...storedActivities].sort((a, b) => b.timestamp - a.timestamp),
+        notifications: [...storedNotifications].sort((a, b) => b.createdAt - a.createdAt),
+      };
+    }
+
     const now = Date.now();
     const storedProjects = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY);
-    const storedActivities = readJson<DashboardActivityItem[]>(ACTIVITY_STORAGE_KEY);
-    const storedNotifications = readJson<DashboardNotification[]>(NOTIFICATIONS_STORAGE_KEY);
+    const storedActivities = readScopedArray<DashboardActivityItem>(ACTIVITY_STORAGE_PREFIX, 'demo');
+    const storedNotifications = readScopedArray<DashboardNotification>(NOTIFICATIONS_STORAGE_PREFIX, 'demo');
 
     const projects =
       Array.isArray(storedProjects) && storedProjects.length > 0
@@ -256,17 +401,12 @@ export const dashboardService = {
           ? storedProjects
           : createSeedProjects(now);
 
-    const activities = Array.isArray(storedActivities)
-      ? storedActivities
-      : createSeedActivities(now);
-
-    const notifications = Array.isArray(storedNotifications)
-      ? storedNotifications
-      : createSeedNotifications(now);
+    const activities = storedActivities ?? createSeedActivities(now);
+    const notifications = storedNotifications ?? createSeedNotifications(now);
 
     if (storedProjects === null) writeJson(PROJECTS_STORAGE_KEY, projects);
-    if (storedActivities === null) writeJson(ACTIVITY_STORAGE_KEY, activities);
-    if (storedNotifications === null) writeJson(NOTIFICATIONS_STORAGE_KEY, notifications);
+    if (storedActivities === null) writeScopedArray(ACTIVITY_STORAGE_PREFIX, activities, 'demo');
+    if (storedNotifications === null) writeScopedArray(NOTIFICATIONS_STORAGE_PREFIX, notifications, 'demo');
 
     return {
       projects: [...projects].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt),
@@ -276,18 +416,96 @@ export const dashboardService = {
   },
 
   getProjectById(projectId: string): DashboardProject | null {
+    if (isApiConfigured()) {
+      return null;
+    }
     const stored = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY);
     const projects = Array.isArray(stored) ? stored : createSeedProjects(Date.now());
     return projects.find((p) => p.id === projectId) ?? null;
   },
 
-  async createProject(input: CreateProjectInput): Promise<{
+  async getRemoteProjectById(
+    projectId: string | number,
+    accessToken?: string | null,
+    userId?: string | number | null,
+    signal?: AbortSignal
+  ): Promise<DashboardProject> {
+    const token = requireAccessToken(accessToken);
+    if (resolveUserNamespace(userId) === null) {
+      throw new ApiClientError({
+        status: 401,
+        code: 'UNAUTHORIZED',
+        message: 'Authenticated user identity is required to load project.',
+      });
+    }
+    const project = await apiRequest<BackendProjectResponse>(
+      API_ENDPOINTS.projects.byId(projectId),
+      {
+        method: 'GET',
+        credentials: 'include',
+        retryOnUnauthorized: true,
+        retryTransientGet: true,
+        signal,
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    const uiMetaMap = readProjectUiMetaMap(userId);
+    return mapBackendProject(project, uiMetaMap[String(project.id)]);
+  },
+
+  async createProject(
+    input: CreateProjectInput,
+    accessToken?: string | null,
+    userId?: string | number | null
+  ): Promise<{
     project: DashboardProject;
     activity: DashboardActivityItem;
     notification: DashboardNotification;
   }> {
-    const now = Date.now();
     const lang = getLanguageById(input.languageId);
+
+    if (isApiConfigured()) {
+      const token = requireAccessToken(accessToken);
+      const created = await apiRequest<BackendProjectResponse>(API_ENDPOINTS.projects.create, {
+        method: 'POST',
+        credentials: 'include',
+        retryOnUnauthorized: true,
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          name: input.name.trim(),
+          description: input.description?.trim() || null,
+        }),
+      });
+      const now = Date.now();
+      const uiMeta: ProjectUiMetadata = {
+        languageId: input.languageId,
+        fileCount: 0,
+        lastOpenedAt: now,
+      };
+      updateProjectUiMeta(String(created.id), uiMeta, userId);
+      const project = mapBackendProject(created, uiMeta);
+
+      const activity = this.appendActivity({
+        type: 'project_created',
+        projectId: project.id,
+        projectName: project.name,
+        languageId: project.languageId,
+        summary: `Created new ${lang.name} project`,
+        isDemo: false,
+        userId,
+      });
+
+      const notification = this.appendNotification({
+        title: `Created "${project.name}"`,
+        description: 'Project saved to your workspace.',
+        isDemo: false,
+        userId,
+      });
+
+      return { project, activity, notification };
+    }
+
+    const now = Date.now();
     const slug = input.name
       .trim()
       .toLowerCase()
@@ -317,18 +535,95 @@ export const dashboardService = {
       projectName: project.name,
       languageId: project.languageId,
       summary: `Created new ${lang.name} project`,
+      isDemo: true,
     });
 
     const notification = this.appendNotification({
       title: `Created "${project.name}"`,
       description: `${lang.name} starter project is ready to open in the IDE.`,
+      isDemo: true,
     });
 
     return { project, activity, notification };
   },
 
-  touchProjectOpened(projectId: string, projectName?: string, languageId?: LanguageId): void {
+  async renameProject(
+    projectId: string,
+    input: RenameProjectInput,
+    accessToken?: string | null,
+    userId?: string | number | null
+  ): Promise<DashboardProject> {
+    if (isApiConfigured()) {
+      const token = requireAccessToken(accessToken);
+      const updated = await apiRequest<BackendProjectResponse>(
+        API_ENDPOINTS.projects.byId(projectId),
+        {
+          method: 'PATCH',
+          credentials: 'include',
+          retryOnUnauthorized: true,
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            name: input.name.trim(),
+            ...(input.description !== undefined ? { description: input.description } : {}),
+          }),
+        }
+      );
+      const uiMetaMap = readProjectUiMetaMap(userId);
+      return mapBackendProject(updated, uiMetaMap[String(updated.id)]);
+    }
+
+    const stored = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY) ?? [];
     const now = Date.now();
+    let updatedProject: DashboardProject | undefined;
+    const next = stored.map((proj) => {
+      if (proj.id !== projectId) return proj;
+      updatedProject = {
+        ...proj,
+        name: input.name.trim(),
+        ...(input.description !== undefined
+          ? { description: input.description ?? undefined }
+          : {}),
+        updatedAt: now,
+      };
+      return updatedProject;
+    });
+    if (!updatedProject) {
+      throw new Error('Project not found.');
+    }
+    writeJson(PROJECTS_STORAGE_KEY, next);
+    return updatedProject;
+  },
+
+  touchProjectOpened(
+    projectId: string,
+    projectName?: string,
+    languageId?: LanguageId,
+    userId?: string | number | null
+  ): void {
+    const now = Date.now();
+    if (isApiConfigured()) {
+      updateProjectUiMeta(
+        projectId,
+        {
+          lastOpenedAt: now,
+          ...(languageId ? { languageId } : {}),
+        },
+        userId
+      );
+      if (projectName) {
+        this.appendActivity({
+          type: 'project_opened',
+          projectId,
+          projectName,
+          languageId,
+          summary: 'Opened project in Monaco IDE',
+          isDemo: false,
+          userId,
+        });
+      }
+      return;
+    }
+
     const stored = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY);
     if (!Array.isArray(stored)) return;
 
@@ -347,27 +642,72 @@ export const dashboardService = {
         projectName: projectName ?? touchedProject.name,
         languageId: languageId ?? touchedProject.languageId,
         summary: 'Opened project in Monaco IDE',
+        isDemo: true,
       });
     }
   },
 
-  syncProjectStats(projectId: string, fileCount: number): void {
+  syncProjectStats(
+    projectId: string,
+    fileCount: number,
+    userId?: string | number | null
+  ): void {
+    const safeCount = Math.max(0, fileCount);
+    if (isApiConfigured()) {
+      updateProjectUiMeta(projectId, { fileCount: safeCount }, userId);
+      return;
+    }
     const now = Date.now();
     const stored = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY);
     if (!Array.isArray(stored)) return;
 
     const next = stored.map((proj) =>
-      proj.id === projectId
-        ? { ...proj, fileCount: Math.max(0, fileCount), updatedAt: now }
-        : proj
+      proj.id === projectId ? { ...proj, fileCount: safeCount, updatedAt: now } : proj
     );
     writeJson(PROJECTS_STORAGE_KEY, next);
   },
 
-  deleteProject(projectId: string): {
-    remaining: DashboardProject[];
+  async deleteProject(
+    projectId: string,
+    accessToken?: string | null,
+    projectMeta?: { name: string; languageId?: LanguageId },
+    userId?: string | number | null
+  ): Promise<{
+    remaining?: DashboardProject[];
     activity?: DashboardActivityItem;
-  } {
+  }> {
+    if (isApiConfigured()) {
+      const token = requireAccessToken(accessToken);
+      await apiRequest<null>(API_ENDPOINTS.projects.byId(projectId), {
+        method: 'DELETE',
+        credentials: 'include',
+        retryOnUnauthorized: true,
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      removeProjectUiMeta(projectId, userId);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(`codespacce-project-files-${projectId}`);
+          window.localStorage.removeItem(`codespacce-project-active-${projectId}`);
+          window.localStorage.removeItem(`codespacce-project-tabs-${projectId}`);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      const activity = projectMeta
+        ? this.appendActivity({
+            type: 'project_deleted',
+            projectId,
+            projectName: projectMeta.name,
+            languageId: projectMeta.languageId,
+            summary: 'Deleted project',
+            isDemo: false,
+            userId,
+          })
+        : undefined;
+      return { activity };
+    }
+
     const existing = readJson<DashboardProject[]>(PROJECTS_STORAGE_KEY) ?? [];
     const target = existing.find((p) => p.id === projectId);
     const remaining = existing.filter((p) => p.id !== projectId);
@@ -390,6 +730,7 @@ export const dashboardService = {
           projectName: target.name,
           languageId: target.languageId,
           summary: 'Removed project from local dashboard',
+          isDemo: true,
         })
       : undefined;
 
@@ -402,6 +743,8 @@ export const dashboardService = {
     projectName: string;
     languageId?: LanguageId;
     summary: string;
+    isDemo?: boolean;
+    userId?: string | number | null;
   }): DashboardActivityItem {
     const now = Date.now();
     const entry: DashboardActivityItem = {
@@ -412,16 +755,21 @@ export const dashboardService = {
       languageId: params.languageId,
       summary: params.summary,
       timestamp: now,
-      isDemo: true,
+      isDemo: params.isDemo ?? !isApiConfigured(),
     };
 
-    const current = readJson<DashboardActivityItem[]>(ACTIVITY_STORAGE_KEY) ?? [];
+    const current = readScopedArray<DashboardActivityItem>(ACTIVITY_STORAGE_PREFIX, params.userId) ?? [];
     const next = [entry, ...current].slice(0, 20);
-    writeJson(ACTIVITY_STORAGE_KEY, next);
+    writeScopedArray(ACTIVITY_STORAGE_PREFIX, next, params.userId);
     return entry;
   },
 
-  appendNotification(params: { title: string; description: string }): DashboardNotification {
+  appendNotification(params: {
+    title: string;
+    description: string;
+    isDemo?: boolean;
+    userId?: string | number | null;
+  }): DashboardNotification {
     const now = Date.now();
     const entry: DashboardNotification = {
       id: `dash-notif-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -429,15 +777,19 @@ export const dashboardService = {
       description: params.description,
       createdAt: now,
       read: false,
-      isDemo: true,
+      isDemo: params.isDemo ?? !isApiConfigured(),
     };
-    const current = readJson<DashboardNotification[]>(NOTIFICATIONS_STORAGE_KEY) ?? [];
+    const current =
+      readScopedArray<DashboardNotification>(NOTIFICATIONS_STORAGE_PREFIX, params.userId) ?? [];
     const next = [entry, ...current].slice(0, 20);
-    writeJson(NOTIFICATIONS_STORAGE_KEY, next);
+    writeScopedArray(NOTIFICATIONS_STORAGE_PREFIX, next, params.userId);
     return entry;
   },
 
-  saveNotifications(notifications: DashboardNotification[]): void {
-    writeJson(NOTIFICATIONS_STORAGE_KEY, notifications);
+  saveNotifications(
+    notifications: DashboardNotification[],
+    userId?: string | number | null
+  ): void {
+    writeScopedArray(NOTIFICATIONS_STORAGE_PREFIX, notifications, userId);
   },
 };

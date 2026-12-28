@@ -312,6 +312,7 @@ def pull_from_github(
                 file_id=upd_file.id,
                 content=new_text,
                 update_content=True,
+                expected_version=upd_file.version,
             )
 
         for add_path, new_text in to_add:

@@ -664,7 +664,9 @@ def test_github_import_security_and_rollback() -> None:
     assert len(store.projects) == project_count_before
 
 
-def test_github_push_and_pull_sync_and_conflict_handling() -> None:
+def test_github_push_and_pull_sync_and_conflict_handling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     remote_state: dict[str, Any] = {
         "head_sha": "sha-1",
         "trees": {
@@ -778,6 +780,37 @@ def test_github_push_and_pull_sync_and_conflict_handling() -> None:
     assert pull_repeat.status_code == 200
     assert pull_repeat.json()["added_files"] == 0
     assert pull_repeat.json()["updated_files"] == 0
+
+    # Concurrent user edit between initial list_files() and store.transaction() -> 409 conflict
+    remote_state["head_sha"] = "sha-3"
+    remote_state["trees"]["sha-3"] = [
+        {"path": "app.py", "mode": "100644", "type": "blob", "sha": "blob-app-3", "size": 6},
+        {"path": "new.py", "mode": "100644", "type": "blob", "sha": "b_new", "size": 8},
+    ]
+    remote_state["blobs"]["blob-app-3"] = base64.b64encode(b"v = 3\n").decode()
+
+    orig_list_files = store.list_files
+    bumped = {"done": False}
+
+    def _list_files_then_concurrent_edit(project_id_arg: int):
+        listed = orig_list_files(project_id_arg)
+        if not bumped["done"]:
+            bumped["done"] = True
+            target = store.get_file_by_path(project_id_arg, "app.py")
+            assert target is not None
+            store.update_file(
+                project_id=project_id_arg,
+                file_id=target.id,
+                content="v = concurrent-user-edit\n",
+                update_content=True,
+                expected_version=target.version,
+            )
+        return listed
+
+    monkeypatch.setattr(store, "list_files", _list_files_then_concurrent_edit)
+    race_pull = client.post(f"/projects/{pid}/github/pull")
+    assert race_pull.status_code == 409
+    assert store.get_file_by_path(pid, "app.py").content == "v = concurrent-user-edit\n"
 
 
 def test_github_branch_creation_and_error_cases(caplog: pytest.LogCaptureFixture) -> None:

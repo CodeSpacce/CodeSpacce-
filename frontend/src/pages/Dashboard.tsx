@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { isAbortApiError } from '../api/client';
 import { Button, Card, EmptyState, Spinner, useToast } from '../components/ui';
 import { useAuth } from '../contexts/AuthContext';
 import CreateProjectModal from '../components/dashboard/CreateProjectModal';
@@ -41,7 +42,7 @@ export default function Dashboard() {
   const location = useLocation();
   const navigate = useNavigate();
   const { notify } = useToast();
-  const { user, logout } = useAuth();
+  const { user, accessToken, isAuthInitializing, logout } = useAuth();
 
   const state = location.state as RegisterLocationState | null;
   const sessionUser =
@@ -66,22 +67,38 @@ export default function Dashboard() {
   const [deleteTarget, setDeleteTarget] = useState<DashboardProject | null>(null);
 
   useEffect(() => {
+    if (isAuthInitializing) {
+      return;
+    }
+    if (dashboardService.isRemoteDashboardAvailable() && (!accessToken || user?.id == null)) {
+      setProjects([]);
+      setActivities([]);
+      setNotifications([]);
+      setLoadError('Sign in to load your backend projects.');
+      setIsLoading(false);
+      return;
+    }
+
     let active = true;
+    const controller = new AbortController();
     setIsLoading(true);
     setLoadError(null);
 
     dashboardService
-      .loadDashboardSnapshot()
+      .loadDashboardSnapshot(accessToken, user?.id, controller.signal)
       .then((snapshot) => {
-        if (!active) return;
+        if (!active || controller.signal.aborted) return;
         setProjects(snapshot.projects);
         setActivities(snapshot.activities);
         setNotifications(snapshot.notifications);
       })
       .catch((error) => {
-        if (!active) return;
+        if (!active || controller.signal.aborted || isAbortApiError(error)) return;
+        setProjects([]);
+        setActivities([]);
+        setNotifications([]);
         setLoadError(
-          error instanceof Error ? error.message : 'Failed to load local dashboard workspace.'
+          error instanceof Error ? error.message : 'Failed to load dashboard projects.'
         );
       })
       .finally(() => {
@@ -90,8 +107,9 @@ export default function Dashboard() {
 
     return () => {
       active = false;
+      controller.abort();
     };
-  }, []);
+  }, [accessToken, isAuthInitializing, user?.id]);
 
   const recentProjects = useMemo(
     () =>
@@ -133,22 +151,35 @@ export default function Dashboard() {
   const handleCreateProject = async (input: CreateProjectInput) => {
     setIsCreating(true);
     try {
-      const { project, activity, notification } = await dashboardService.createProject(input);
+      const { project, activity, notification } = await dashboardService.createProject(
+        input,
+        accessToken,
+        user?.id
+      );
       setProjects((prev) => [project, ...prev]);
       setActivities((prev) => [activity, ...prev]);
       setNotifications((prev) => [notification, ...prev]);
       notify({
         variant: 'success',
         title: 'Project Created',
-        message: `"${project.name}" added to your local workspace.`,
+        message: project.isDemo
+          ? `"${project.name}" added to your local workspace.`
+          : `"${project.name}" created in your workspace.`,
       });
+    } catch (error) {
+      notify({
+        variant: 'error',
+        title: 'Create Failed',
+        message: error instanceof Error ? error.message : 'Unable to create project.',
+      });
+      throw error;
     } finally {
       setIsCreating(false);
     }
   };
 
   const handleOpenProject = (project: DashboardProject) => {
-    dashboardService.touchProjectOpened(project.id, project.name, project.languageId);
+    dashboardService.touchProjectOpened(project.id, project.name, project.languageId, user?.id);
     navigate(`/workspace?project=${encodeURIComponent(project.id)}`, {
       state: {
         ...state,
@@ -157,22 +188,37 @@ export default function Dashboard() {
     });
   };
 
-  const handleConfirmDeleteProject = (project: DashboardProject) => {
-    const { remaining, activity } = dashboardService.deleteProject(project.id);
-    setProjects(remaining);
-    if (activity) {
-      setActivities((prev) => [activity, ...prev]);
+  const handleConfirmDeleteProject = async (project: DashboardProject) => {
+    try {
+      const { remaining, activity } = await dashboardService.deleteProject(
+        project.id,
+        accessToken,
+        { name: project.name, languageId: project.languageId },
+        user?.id
+      );
+      setProjects((prev) => remaining ?? prev.filter((p) => p.id !== project.id));
+      if (activity) {
+        setActivities((prev) => [activity, ...prev]);
+      }
+      notify({
+        variant: 'info',
+        message: project.isDemo
+          ? `Deleted "${project.name}" from local dashboard.`
+          : `Deleted "${project.name}".`,
+      });
+    } catch (error) {
+      notify({
+        variant: 'error',
+        title: 'Delete Failed',
+        message: error instanceof Error ? error.message : `Unable to delete "${project.name}".`,
+      });
     }
-    notify({
-      variant: 'info',
-      message: `Deleted "${project.name}" from local dashboard.`,
-    });
   };
 
   const handleMarkNotificationRead = (id: string) => {
     setNotifications((prev) => {
       const next = prev.map((item) => (item.id === id ? { ...item, read: true } : item));
-      dashboardService.saveNotifications(next);
+      dashboardService.saveNotifications(next, user?.id);
       return next;
     });
   };
@@ -180,19 +226,22 @@ export default function Dashboard() {
   const handleMarkAllNotificationsRead = () => {
     setNotifications((prev) => {
       const next = prev.map((item) => ({ ...item, read: true }));
-      dashboardService.saveNotifications(next);
+      dashboardService.saveNotifications(next, user?.id);
       return next;
     });
   };
 
   const handleClearNotifications = () => {
     setNotifications([]);
-    dashboardService.saveNotifications([]);
+    dashboardService.saveNotifications([], user?.id);
   };
 
   const handleExitSession = async () => {
     const hadSession = Boolean(sessionUser?.fullName || sessionUser?.email || user);
     const result = await logout();
+    setProjects([]);
+    setActivities([]);
+    setNotifications([]);
     if (!result.ok && result.error) {
       notify({ variant: 'error', message: result.error });
     } else if (hadSession) {
@@ -242,8 +291,8 @@ export default function Dashboard() {
             <div className="inline-flex items-center gap-2 rounded-full border border-[var(--cs-border)] bg-[var(--cs-surface)] px-3 py-1 text-xs font-medium text-[var(--cs-muted)]">
               <Sparkles className="h-3.5 w-3.5 text-[var(--cs-logo-emerald)]" aria-hidden="true" />
               <span>
-                {dashboardService.isRemoteDashboardAvailable()
-                  ? 'API Configured'
+                {dashboardService.isRemoteDashboardAvailable(accessToken)
+                  ? 'PostgreSQL Workspace • Backend Connected'
                   : 'Local Demo Workspace • Backend API pending'}
               </span>
             </div>

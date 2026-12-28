@@ -275,3 +275,124 @@ def test_compiler_service_url_rejects_unix_socket_and_requires_http():
         compiler_service_url="https://worker.internal:8443",
     )
     assert valid.compiler_service_url == "https://worker.internal:8443"
+
+
+def test_compiler_client_reuses_shared_pool_concurrently_and_closes_on_shutdown(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.services.compiler_client import (
+        CompilerServiceClient,
+        close_shared_compiler_client,
+    )
+
+    close_shared_compiler_client()
+    created_clients = []
+
+    class TrackingClient:
+        def __init__(self, **_kwargs):
+            self.is_closed = False
+            self.request_count = 0
+            created_clients.append(self)
+
+        def request(self, method, url, json=None, headers=None):
+            self.request_count += 1
+            return SimpleNamespace(status_code=200, json=lambda: {"languages": ["python"]})
+
+        def close(self):
+            self.is_closed = True
+
+    monkeypatch.setattr(httpx, "Client", TrackingClient)
+    cfg = _make_settings()
+    _install_user(user_id=88, settings=cfg)
+
+    with TestClient(app) as client:
+        def _hit(_idx: int) -> int:
+            return client.get("/compiler/languages").status_code
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            statuses = list(pool.map(_hit, range(6)))
+
+        assert all(code == 200 for code in statuses)
+        assert len(created_clients) == 1
+        assert created_clients[0].request_count == 6
+        assert created_clients[0].is_closed is False
+
+    # Lifespan shutdown closed the shared client
+    assert created_clients[0].is_closed is True
+    close_shared_compiler_client()
+
+    # Explicit client injection works independently of the shared pool
+    injected = TrackingClient()
+    direct = CompilerServiceClient(cfg, client=injected)  # type: ignore[arg-type]
+    assert direct.list_languages() == {"languages": ["python"]}
+    assert injected.request_count == 1
+    assert injected.is_closed is False
+
+
+def test_shared_client_reused_across_different_timeouts_and_lifespan_closes_db_on_error(monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    import app.main as main_mod
+    from app.services.compiler_client import (
+        CompilerServiceClient,
+        close_shared_compiler_client,
+        get_shared_compiler_client,
+    )
+
+    close_shared_compiler_client()
+    seen_timeouts = []
+
+    shared = get_shared_compiler_client()
+    try:
+        def fake_request(**kwargs):
+            seen_timeouts.append(kwargs.get("timeout"))
+            return SimpleNamespace(status_code=200, json=lambda: {"status": "ok"})
+
+        monkeypatch.setattr(shared, "request", fake_request)
+
+        cfg_short = Settings(
+            _env_file=None,
+            postgres_password="test_password",
+            jwt_secret_key="test-jwt-secret-key-at-least-32-characters-long",
+            compiler_timeout_seconds=12.0,
+        )
+        cfg_long = Settings(
+            _env_file=None,
+            postgres_password="test_password",
+            jwt_secret_key="test-jwt-secret-key-at-least-32-characters-long",
+            compiler_timeout_seconds=60.0,
+        )
+
+        def _call(cfg: Settings):
+            return CompilerServiceClient(cfg).list_languages()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(_call, [cfg_short, cfg_long, cfg_short, cfg_long]))
+
+        assert results == [{"status": "ok"}] * 4
+        assert get_shared_compiler_client() is shared
+        assert shared.is_closed is False
+        assert httpx.Timeout(12.0, connect=5.0) in seen_timeouts
+        assert httpx.Timeout(60.0, connect=5.0) in seen_timeouts
+    finally:
+        close_shared_compiler_client()
+
+    # Verify lifespan calls close_database_connections even if close_shared_compiler_client raises
+    db_closed = {"called": False}
+
+    def _fail_compiler_close():
+        raise RuntimeError("compiler close failed")
+
+    def _mark_db_closed():
+        db_closed["called"] = True
+
+    monkeypatch.setattr(main_mod, "close_shared_compiler_client", _fail_compiler_close)
+    monkeypatch.setattr(main_mod, "close_database_connections", _mark_db_closed)
+
+    async def _run_lifespan():
+        async with main_mod.lifespan(app):
+            pass
+
+    with pytest.raises(RuntimeError, match="compiler close failed"):
+        asyncio.run(_run_lifespan())
+
+    assert db_closed["called"] is True

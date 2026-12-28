@@ -1,10 +1,12 @@
 import { type FormEvent, useEffect, useState } from 'react';
 import type { PendingDiscardAction } from '../../hooks/useWorkspaceFiles';
 import type {
+  BackendFolder,
   EditorAutoIndent,
   EditorSettings,
   EditorThemePreference,
   LanguageId,
+  WorkspaceFile,
 } from '../../types/workspace';
 import { getLanguageById, LANGUAGES } from '../../utils/languages';
 import { Button, Dropdown, Input, Modal } from '../ui';
@@ -533,6 +535,384 @@ export function ProfileModal({
           </span>
         </div>
       </div>
+    </Modal>
+  );
+}
+
+export function NewFolderModal({
+  open,
+  parentFolderName,
+  onClose,
+  onCreate,
+}: {
+  open: boolean;
+  parentFolderName: string | null;
+  onClose: () => void;
+  onCreate: (folderName: string) => Promise<boolean>;
+}) {
+  const [name, setName] = useState('');
+  const [error, setError] = useState<string | undefined>();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setName('');
+    setError(undefined);
+    setIsSubmitting(false);
+  }, [open]);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError('Folder name is required.');
+      return;
+    }
+    if (/[\\/:*?"<>|]/.test(trimmed) || trimmed === '.' || trimmed === '..') {
+      setError('Folder name contains invalid characters.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const ok = await onCreate(trimmed);
+      if (ok) {
+        onClose();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={isSubmitting ? () => {} : onClose}
+      title="Create New Folder"
+      description={
+        parentFolderName
+          ? `Create a subfolder inside "${parentFolderName}".`
+          : 'Create a folder at the project root.'
+      }
+      size="sm"
+    >
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+        <Input
+          label="Folder Name"
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            if (error) setError(undefined);
+          }}
+          placeholder="e.g. src"
+          error={error}
+          autoFocus
+        />
+
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" size="sm" onClick={onClose} disabled={isSubmitting}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" size="sm" disabled={isSubmitting}>
+            {isSubmitting ? 'Creating...' : 'Create Folder'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function RenameFolderModal({
+  open,
+  currentName,
+  onClose,
+  onRename,
+}: {
+  open: boolean;
+  currentName: string;
+  onClose: () => void;
+  onRename: (nextName: string) => Promise<boolean>;
+}) {
+  const [name, setName] = useState(currentName);
+  const [error, setError] = useState<string | undefined>();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setName(currentName);
+    setError(undefined);
+    setIsSubmitting(false);
+  }, [open, currentName]);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setError('Folder name is required.');
+      return;
+    }
+    if (/[\\/:*?"<>|]/.test(trimmed) || trimmed === '.' || trimmed === '..') {
+      setError('Folder name contains invalid characters.');
+      return;
+    }
+    if (trimmed === currentName) {
+      onClose();
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const ok = await onRename(trimmed);
+      if (ok) {
+        onClose();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={isSubmitting ? () => {} : onClose}
+      title="Rename Folder"
+      description="Enter a new name for this folder."
+      size="sm"
+    >
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+        <Input
+          label="Folder Name"
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            if (error) setError(undefined);
+          }}
+          error={error}
+          autoFocus
+        />
+
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" size="sm" onClick={onClose} disabled={isSubmitting}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" size="sm" disabled={isSubmitting}>
+            {isSubmitting ? 'Renaming...' : 'Rename'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function DeleteFolderModal({
+  open,
+  folderName,
+  descendantFolderCount,
+  affectedFileCount,
+  hasUnsavedFiles,
+  onClose,
+  onConfirm,
+}: {
+  open: boolean;
+  folderName: string;
+  descendantFolderCount: number;
+  affectedFileCount: number;
+  hasUnsavedFiles: boolean;
+  onClose: () => void;
+  onConfirm: () => Promise<boolean>;
+}) {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+
+  useEffect(() => {
+    if (!open) return;
+    setIsSubmitting(false);
+    setError(undefined);
+  }, [open]);
+
+  const handleConfirm = async () => {
+    if (isSubmitting) return;
+    if (hasUnsavedFiles) {
+      setError('Save or discard unsaved changes in this folder before deleting it.');
+      return;
+    }
+    setIsSubmitting(true);
+    setError(undefined);
+    try {
+      const ok = await onConfirm();
+      if (ok) {
+        onClose();
+      } else {
+        setError('Unable to delete folder. Resolve any unsaved files or permissions issues.');
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={isSubmitting ? () => {} : onClose}
+      title="Delete Folder"
+      description={`Deleting "${folderName}" permanently removes all nested folders and files inside it.`}
+      size="sm"
+      footer={
+        <>
+          <Button variant="secondary" size="sm" onClick={onClose} disabled={isSubmitting}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={() => void handleConfirm()}
+            disabled={isSubmitting}
+          >
+            {isSubmitting ? 'Deleting...' : 'Delete Folder'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-2 text-xs text-[var(--cs-muted)]">
+        <p>
+          Affected items:{' '}
+          <strong className="text-[var(--cs-navy)]">{descendantFolderCount}</strong> nested{' '}
+          {descendantFolderCount === 1 ? 'folder' : 'folders'} and{' '}
+          <strong className="text-[var(--cs-navy)]">{affectedFileCount}</strong>{' '}
+          {affectedFileCount === 1 ? 'file' : 'files'}.
+        </p>
+        {hasUnsavedFiles ? (
+          <p className="rounded-md border border-[var(--cs-coral)]/40 bg-[var(--cs-coral)]/10 px-2.5 py-2 text-[var(--cs-coral)]">
+            This folder contains unsaved file changes. Save or discard them before deleting.
+          </p>
+        ) : null}
+        {error && !hasUnsavedFiles ? (
+          <p className="text-[var(--cs-coral)]">{error}</p>
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+function buildFolderLabelMap(folders: ReadonlyArray<BackendFolder>): Map<number, string> {
+  const byId = new Map<number, BackendFolder>(folders.map((f) => [f.id, f]));
+  const cache = new Map<number, string>();
+  const resolve = (id: number, visiting: Set<number>): string => {
+    const cached = cache.get(id);
+    if (cached !== undefined) return cached;
+    const folder = byId.get(id);
+    if (!folder || visiting.has(id)) return '';
+    visiting.add(id);
+    const label =
+      folder.parent_folder_id !== null
+        ? `${resolve(folder.parent_folder_id, visiting)}/${folder.name}`.replace(/^\/+/, '')
+        : folder.name;
+    visiting.delete(id);
+    cache.set(id, label);
+    return label;
+  };
+  for (const folder of folders) {
+    resolve(folder.id, new Set<number>());
+  }
+  return cache;
+}
+
+export function MoveFileModal({
+  open,
+  file,
+  folders,
+  onClose,
+  onMove,
+}: {
+  open: boolean;
+  file: WorkspaceFile | null;
+  folders: ReadonlyArray<BackendFolder>;
+  onClose: () => void;
+  onMove: (targetFolderId: number | null) => Promise<boolean>;
+}) {
+  const [selectedValue, setSelectedValue] = useState<string>('root');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const options = (() => {
+    if (!file) return [];
+    const currentFolderId = file.folderId ?? null;
+    const labelMap = buildFolderLabelMap(folders);
+    const items: Array<{ value: string; label: string; description?: string }> = [];
+    if (currentFolderId !== null) {
+      items.push({ value: 'root', label: 'Project Root', description: '/' });
+    }
+    const sortedFolders = [...folders].sort((a, b) =>
+      (labelMap.get(a.id) ?? a.name).localeCompare(labelMap.get(b.id) ?? b.name)
+    );
+    for (const folder of sortedFolders) {
+      if (folder.id !== currentFolderId) {
+        items.push({
+          value: String(folder.id),
+          label: labelMap.get(folder.id) ?? folder.name,
+        });
+      }
+    }
+    return items;
+  })();
+
+  useEffect(() => {
+    if (!open) return;
+    setSelectedValue(options[0]?.value ?? '');
+    setIsSubmitting(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, file?.id]);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSubmitting || !selectedValue) return;
+    const targetFolderId = selectedValue === 'root' ? null : Number(selectedValue);
+    setIsSubmitting(true);
+    try {
+      const ok = await onMove(targetFolderId);
+      if (ok) {
+        onClose();
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={isSubmitting ? () => {} : onClose}
+      title="Move File"
+      description={file ? `Choose a new destination for "${file.name}".` : undefined}
+      size="sm"
+    >
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+        {options.length === 0 ? (
+          <p className="text-xs text-[var(--cs-muted)]">
+            No other destination folders are available. Create a folder first.
+          </p>
+        ) : (
+          <Dropdown<string>
+            label="Destination"
+            value={selectedValue}
+            onChange={setSelectedValue}
+            options={options}
+          />
+        )}
+
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" size="sm" onClick={onClose} disabled={isSubmitting}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            disabled={isSubmitting || options.length === 0}
+          >
+            {isSubmitting ? 'Moving...' : 'Move File'}
+          </Button>
+        </div>
+      </form>
     </Modal>
   );
 }

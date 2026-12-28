@@ -32,6 +32,30 @@ export const API_ENDPOINTS = {
     languages: '/compiler/languages',
     health: '/compiler/health',
   },
+  projects: {
+    list: '/projects',
+    create: '/projects',
+    byId: (projectId: string | number) => `/projects/${encodeURIComponent(String(projectId))}`,
+  },
+  folders: {
+    list: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders`,
+    create: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders`,
+    byId: (projectId: string | number, folderId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders/${encodeURIComponent(String(folderId))}`,
+  },
+  files: {
+    list: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files`,
+    create: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files`,
+    byId: (projectId: string | number, fileId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}`,
+    move: (projectId: string | number, fileId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}/move`,
+  },
+  /** @deprecated Legacy workspace endpoints kept until Stage A4.2.2.3 migrates workspaceService.ts. */
   workspace: {
     project: '/workspace/project',
     files: '/workspace/files',

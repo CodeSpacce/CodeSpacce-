@@ -423,14 +423,41 @@ class SQLAlchemyWorkspaceStore:
         member, user = row
         return _to_member_dto(member, user)
 
-    def list_members(self, project_id: int) -> list[ProjectMemberDTO]:
-        rows = self._db.execute(
+    def list_members_paginated(
+        self,
+        project_id: int,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[list[ProjectMemberDTO], int | None]:
+        total: int | None = None
+        if limit is not None:
+            total = (
+                self._db.scalar(
+                    select(func.count(ProjectMember.id)).where(
+                        ProjectMember.project_id == project_id
+                    )
+                )
+                or 0
+            )
+
+        stmt = (
             select(ProjectMember, User)
             .join(User, ProjectMember.user_id == User.id)
             .where(ProjectMember.project_id == project_id)
             .order_by(ProjectMember.created_at.asc(), ProjectMember.id.asc())
-        ).all()
-        return [_to_member_dto(member, user) for member, user in rows]
+        )
+        if offset > 0:
+            stmt = stmt.offset(offset)
+        if limit is not None:
+            stmt = stmt.limit(limit)
+
+        rows = self._db.execute(stmt).all()
+        return [_to_member_dto(member, user) for member, user in rows], total
+
+    def list_members(self, project_id: int) -> list[ProjectMemberDTO]:
+        members, _ = self.list_members_paginated(project_id)
+        return members
 
     def upsert_member(
         self,

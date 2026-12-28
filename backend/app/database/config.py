@@ -66,12 +66,26 @@ class Settings(BaseSettings):
     oauth_state_expire_minutes: int = 10
 
     # File & Export limits (Developer 4)
+    max_request_body_bytes: int = Field(default=2_097_152, ge=1024)
+    max_compiler_proxy_body_bytes: int = Field(default=16_777_216, ge=1024)
     max_file_content_bytes: int = Field(default=1_048_576, ge=1024)
     max_folder_depth: int = Field(default=20, ge=1, le=100)
     max_project_files: int = Field(default=500, ge=1)
     max_export_archive_bytes: int = Field(default=26_214_400, ge=1024)
     max_export_file_count: int = Field(default=1000, ge=1)
     export_spool_threshold_bytes: int = Field(default=5_242_880, ge=65536)
+
+    # Authentication Rate Limiting
+    auth_rate_limit_window_seconds: int = Field(default=300, ge=1)
+    auth_login_max_attempts_per_ip: int = Field(default=20, ge=1)
+    auth_login_max_attempts_per_account: int = Field(default=10, ge=1)
+    auth_register_max_attempts_per_ip: int = Field(default=10, ge=1)
+    auth_register_max_attempts_per_account: int = Field(default=5, ge=1)
+    auth_password_reset_max_attempts_per_ip: int = Field(default=10, ge=1)
+    auth_password_reset_max_attempts_per_account: int = Field(default=5, ge=1)
+    # Enable ONLY when backend is strictly isolated behind a trusted reverse proxy
+    # (e.g., Nginx setting X-Real-IP $remote_addr / appending X-Forwarded-For).
+    trust_proxy_headers: bool = False
 
     # GitHub OAuth 2.0, API & Token Encryption (Developer 4)
     github_client_id: str | None = None

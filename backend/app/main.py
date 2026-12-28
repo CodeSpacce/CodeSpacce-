@@ -2,9 +2,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from app.database import (
+    Settings,
     check_database_connection,
     close_database_connections,
     get_settings,
@@ -19,19 +21,168 @@ from app.routes import (
     projects_router,
     sharing_router,
 )
+from app.services.compiler_client import close_shared_compiler_client
 from app.services.exceptions import register_domain_exception_handlers
+
+
+class _BodyLimitExceededError(Exception):
+    """Internal signal raised when streaming request body exceeds configured cap."""
+
+
+class MaxBodySizeMiddleware:
+    """Pure ASGI middleware enforcing pre-parse HTTP request body size limits."""
+
+    def __init__(self, app, *, default_settings: Settings, fastapi_app: FastAPI) -> None:
+        self.app = app
+        self._default_settings = default_settings
+        self._fastapi_app = fastapi_app
+
+    def _limit_for_path(self, path: str) -> int:
+        override = self._fastapi_app.dependency_overrides.get(get_settings)
+        active_settings = override() if callable(override) else self._default_settings
+        if path == "/compiler" or path.startswith("/compiler/"):
+            return active_settings.max_compiler_proxy_body_bytes
+        return active_settings.max_request_body_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        limit = self._limit_for_path(scope.get("path", ""))
+        headers = [(k.lower(), v) for k, v in scope.get("headers", ())]
+        content_lengths = [v for k, v in headers if k == b"content-length"]
+
+        if len(content_lengths) > 1:
+            resp = JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"detail": "Duplicate Content-Length headers are not allowed."},
+            )
+            await resp(scope, receive, send)
+            return
+
+        if content_lengths:
+            try:
+                declared = int(content_lengths[0].decode("ascii"))
+            except (UnicodeDecodeError, ValueError):
+                declared = -1
+            if declared < 0:
+                resp = JSONResponse(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    content={"detail": "Invalid Content-Length header."},
+                )
+                await resp(scope, receive, send)
+                return
+            if declared > limit:
+                resp = JSONResponse(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    content={
+                        "detail": f"Request body exceeds maximum allowed size of {limit} bytes."
+                    },
+                )
+                await resp(scope, receive, send)
+                return
+
+        received_bytes = 0
+        body_too_large = False
+        response_started = False
+
+        async def guarded_send(message):
+            nonlocal response_started
+            if body_too_large:
+                return
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        async def bounded_receive():
+            nonlocal received_bytes, body_too_large
+            message = await receive()
+            if message.get("type") == "http.request":
+                chunk = message.get("body", b"")
+                received_bytes += len(chunk)
+                if received_bytes > limit:
+                    body_too_large = True
+                    raise _BodyLimitExceededError()
+            return message
+
+        try:
+            await self.app(scope, bounded_receive, guarded_send)
+        except _BodyLimitExceededError:
+            pass
+
+        if body_too_large and not response_started:
+            resp = JSONResponse(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                content={
+                    "detail": f"Request body exceeds maximum allowed size of {limit} bytes."
+                },
+            )
+            await resp(scope, receive, send)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Manage application startup and shutdown lifecycle."""
     yield
-    close_database_connections()
+    try:
+        close_shared_compiler_client()
+    finally:
+        close_database_connections()
+
+
+class SelectiveGZipMiddleware:
+    """Apply GZipMiddleware (>= minimum_size) while skipping ZIP responses."""
+
+    def __init__(self, app, *, minimum_size: int = 1000) -> None:
+        self.app = app
+        self._minimum_size = minimum_size
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("path", "").endswith("/export"):
+            await self.app(scope, receive, send)
+            return
+
+        synthetic_identity = False
+
+        async def guarded_inner_app(inner_scope, inner_receive, inner_send):
+            async def tag_zip_send(message):
+                nonlocal synthetic_identity
+                if message.get("type") == "http.response.start":
+                    raw_headers = list(message.get("headers", ()))
+                    has_encoding = any(k.lower() == b"content-encoding" for k, _ in raw_headers)
+                    is_zip = any(
+                        k.lower() == b"content-type"
+                        and v.lower().startswith(b"application/zip")
+                        for k, v in raw_headers
+                    )
+                    if is_zip and not has_encoding:
+                        synthetic_identity = True
+                        raw_headers.append((b"content-encoding", b"identity"))
+                        message = {**message, "headers": raw_headers}
+                await inner_send(message)
+
+            await self.app(inner_scope, inner_receive, tag_zip_send)
+
+        async def strip_synthetic_send(message):
+            if synthetic_identity and message.get("type") == "http.response.start":
+                cleaned = [
+                    (k, v)
+                    for k, v in message.get("headers", ())
+                    if not (k.lower() == b"content-encoding" and v == b"identity")
+                ]
+                message = {**message, "headers": cleaned}
+            await send(message)
+
+        gzip_app = GZipMiddleware(guarded_inner_app, minimum_size=self._minimum_size)
+        await gzip_app(scope, receive, strip_synthetic_send)
 
 
 settings = get_settings()
 app = FastAPI(title="CodingPlatform Backend", lifespan=lifespan)
 
+app.add_middleware(SelectiveGZipMiddleware, minimum_size=1000)
+app.add_middleware(MaxBodySizeMiddleware, default_settings=settings, fastapi_app=app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

@@ -62,6 +62,7 @@ class FileUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     language: str | None = Field(default=None, min_length=1, max_length=64)
     content: str | None = None
+    expected_version: int = Field(..., ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -104,6 +105,7 @@ class FileSummaryResponse(BaseModel):
     language: str
     project_id: int
     folder_id: int | None = None
+    version: int
     created_at: datetime
     updated_at: datetime
 

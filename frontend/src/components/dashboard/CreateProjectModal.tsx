@@ -53,8 +53,12 @@ export default function CreateProjectModal({
     }
 
     setErrors({});
-    await onCreate(payload);
-    onClose();
+    try {
+      await onCreate(payload);
+      onClose();
+    } catch {
+      // Parent handler already notifies the user and rethrows to keep the modal open.
+    }
   };
 
   return (

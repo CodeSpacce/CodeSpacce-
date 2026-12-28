@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -144,6 +144,45 @@ def create_folder(
     return folder
 
 
+def list_project_folders_paginated(
+    db: Session,
+    *,
+    project_id: int,
+    owner_id: int,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[Folder], int | None]:
+    """List folders in a viewer-accessible project with optional SQL pagination."""
+    get_project_for_role(
+        db,
+        project_id=project_id,
+        user_id=owner_id,
+        min_role=ProjectRole.VIEWER,
+    )
+    total: int | None = None
+    if limit is not None:
+        total = (
+            db.scalar(select(func.count(Folder.id)).where(Folder.project_id == project_id))
+            or 0
+        )
+
+    stmt = (
+        select(Folder)
+        .where(Folder.project_id == project_id)
+        .order_by(
+            Folder.parent_folder_id.asc().nulls_first(),
+            Folder.name.asc(),
+            Folder.id.asc(),
+        )
+    )
+    if offset > 0:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+
+    return list(db.scalars(stmt).all()), total
+
+
 def list_project_folders(
     db: Session,
     *,
@@ -151,18 +190,12 @@ def list_project_folders(
     owner_id: int,
 ) -> list[Folder]:
     """List all folders within a viewer-accessible project."""
-    get_project_for_role(
+    folders, _ = list_project_folders_paginated(
         db,
         project_id=project_id,
-        user_id=owner_id,
-        min_role=ProjectRole.VIEWER,
+        owner_id=owner_id,
     )
-    stmt = (
-        select(Folder)
-        .where(Folder.project_id == project_id)
-        .order_by(Folder.parent_folder_id.asc().nulls_first(), Folder.name.asc())
-    )
-    return list(db.scalars(stmt).all())
+    return folders
 
 
 def get_folder_details(

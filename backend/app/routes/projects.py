@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -26,11 +26,21 @@ def create_project(
 
 @router.get("", response_model=list[ProjectResponse])
 def list_projects(
+    response: Response,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> list[ProjectResponse]:
-    """List all projects belonging to the authenticated user."""
-    projects = project_service.list_user_projects(db, owner_id=current_user.id)
+    """List all projects belonging to or shared with the authenticated user."""
+    projects, total = project_service.list_user_projects_paginated(
+        db,
+        owner_id=current_user.id,
+        limit=limit,
+        offset=offset,
+    )
+    if total is not None:
+        response.headers["X-Total-Count"] = str(total)
     return [ProjectResponse.model_validate(project) for project in projects]
 
 
