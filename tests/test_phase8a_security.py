@@ -176,7 +176,12 @@ def test_build_artifact_quota_and_symlink_rejection(tmp_path):
     ext = tmp_path / "outside.txt"
     ext.write_text("ext")
     link = tmp_path / "bad_link"
-    os.symlink(str(ext), str(link))
+    try:
+        os.symlink(str(ext), str(link))
+    except OSError:
+        if os.name == "nt":
+            pytest.skip("Symlink creation requires elevated privilege on Windows")
+        raise
     with pytest.raises(ValueError, match="Symlinks"):
         executor._validate_build_artifacts(str(tmp_path))
     link.unlink()

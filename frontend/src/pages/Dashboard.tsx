@@ -24,6 +24,7 @@ import {
 } from '../components/dashboard/ProjectViews';
 import RecentActivityPanel from '../components/dashboard/RecentActivityPanel';
 import SharedWithMeSection from '../components/dashboard/SharedWithMeSection';
+import { GitHubModal } from '../components/workspace/GitHubModal';
 import LanguageIcon from '../components/workspace/LanguageIcon';
 import {
   dashboardService,
@@ -79,6 +80,7 @@ export default function Dashboard() {
   );
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isGitHubModalOpen, setIsGitHubModalOpen] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DashboardProject | null>(null);
@@ -358,6 +360,7 @@ export default function Dashboard() {
         viewMode={viewMode}
         onChangeViewMode={handleChangeViewMode}
         onNewProject={() => setIsCreateModalOpen(true)}
+        onOpenGitHub={() => setIsGitHubModalOpen(true)}
         onOpenIde={() => navigate('/workspace', { state })}
         onMarkNotificationRead={handleMarkNotificationRead}
         onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
@@ -713,6 +716,15 @@ export default function Dashboard() {
         isRemoteBackend={isRemoteBackend}
         onClose={() => setDeleteTarget(null)}
         onConfirmDelete={handleConfirmDeleteProject}
+      />
+
+      <GitHubModal
+        open={isGitHubModalOpen}
+        onImportedProject={(importedProjectId) => {
+          setIsGitHubModalOpen(false);
+          navigate(`/workspace?project=${encodeURIComponent(String(importedProjectId))}`);
+        }}
+        onClose={() => setIsGitHubModalOpen(false)}
       />
     </div>
   );

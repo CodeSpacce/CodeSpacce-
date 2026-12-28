@@ -170,7 +170,7 @@ test('authService registration omits unsupported backend github field while loca
   };
 
   const { authService } = authServiceMod;
-  assert.equal(authService.isProfileUpdateSupported(), false);
+  assert.equal(authService.isProfileUpdateSupported(), true);
 
   profilePrefsMod.saveLocalGithubHandle('Dev@Example.com', 'https://github.com/devhandle');
   assert.equal(profilePrefsMod.getLocalGithubHandle('dev@example.com'), 'https://github.com/devhandle');
@@ -178,7 +178,7 @@ test('authService registration omits unsupported backend github field while loca
   const res = await authService.register({
     fullName: 'Dev User',
     email: 'Dev@Example.com',
-    github: 'https://github.com/devhandle',
+    github: 'devhandle',
     password: 'StrongPassword!123',
   });
 
@@ -187,8 +187,8 @@ test('authService registration omits unsupported backend github field while loca
     name: 'Dev User',
     email: 'Dev@Example.com',
     password: 'StrongPassword!123',
+    github: 'devhandle',
   });
-  assert.equal('github' in capturedBody, false);
   assert.ok(validationMod.mapOAuthErrorParam('account_exists_email'));
 
   let forgotPayload = null;

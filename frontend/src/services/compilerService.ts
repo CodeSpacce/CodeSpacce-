@@ -316,9 +316,44 @@ export function executeLocalJavascript(
     return next ?? '';
   };
 
+  const blockedRuntimeGlobal = (name: string) =>
+    new Proxy(
+      function blockedGlobal() {
+        throw new ReferenceError(`${name} is not defined`);
+      },
+      {
+        get() {
+          throw new ReferenceError(`${name} is not defined`);
+        },
+        apply() {
+          throw new ReferenceError(`${name} is not defined`);
+        },
+        construct() {
+          throw new ReferenceError(`${name} is not defined`);
+        },
+      }
+    );
+
   try {
-    const fn = new Function('console', 'prompt', 'readline', 'stdin', file.content);
-    fn(capturedConsole, promptReader, readlineReader, stdin);
+    const fn = new Function(
+      'console',
+      'prompt',
+      'readline',
+      'stdin',
+      'process',
+      'require',
+      'Buffer',
+      file.content
+    );
+    fn(
+      capturedConsole,
+      promptReader,
+      readlineReader,
+      stdin,
+      blockedRuntimeGlobal('process'),
+      blockedRuntimeGlobal('require'),
+      blockedRuntimeGlobal('Buffer')
+    );
     return {
       stdout: logs.join('\n') || '(No console output)',
       stderr: '',

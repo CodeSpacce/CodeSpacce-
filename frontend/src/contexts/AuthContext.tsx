@@ -37,7 +37,12 @@ interface AuthContextValue {
   setBackendSession: (tokenData: BackendTokenResponse) => void;
   refreshSession: (silent?: boolean) => Promise<boolean>;
   setDemoSessionUser: (registration?: Partial<Omit<RegistrationFormData, 'password'>>) => void;
-  updateLocalUserProfile: (patch: { fullName: string; profileImage?: string | null }) => void;
+  updateLocalUserProfile: (patch: {
+    fullName: string;
+    profileImage?: string | null;
+    github?: string | null;
+  }) => void;
+  applyBackendUserProfile: (updated: BackendTokenResponse['user']) => void;
   logout: () => Promise<LogoutResult>;
   clearAuthError: () => void;
 }
@@ -199,19 +204,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const updateLocalUserProfile = useCallback(
-    (patch: { fullName: string; profileImage?: string | null }) => {
+    (patch: { fullName: string; profileImage?: string | null; github?: string | null }) => {
       setUser((prev) =>
         prev
           ? {
               ...prev,
               fullName: patch.fullName.trim(),
               profileImage: patch.profileImage ?? prev.profileImage ?? null,
+              github: patch.github !== undefined ? patch.github ?? undefined : prev.github,
             }
           : prev
       );
     },
     []
   );
+
+  const applyBackendUserProfile = useCallback((updated: BackendTokenResponse['user']) => {
+    const mapped = mapBackendUser(updated);
+    setUser((prev) => ({
+      ...mapped,
+      github: mapped.github ?? prev?.github ?? getLocalGithubHandle(mapped.email),
+    }));
+  }, []);
 
   const logout = useCallback(async (): Promise<LogoutResult> => {
     const hadBackendSession = Boolean(accessToken || user?.source === 'backend');
@@ -261,6 +275,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshSession,
       setDemoSessionUser,
       updateLocalUserProfile,
+      applyBackendUserProfile,
       logout,
       clearAuthError,
     }),
@@ -275,6 +290,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshSession,
       setDemoSessionUser,
       updateLocalUserProfile,
+      applyBackendUserProfile,
       logout,
       clearAuthError,
     ]

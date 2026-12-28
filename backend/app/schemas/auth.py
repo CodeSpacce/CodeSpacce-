@@ -1,16 +1,43 @@
 from datetime import datetime
 import re
 from typing import Literal
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 EMAIL_REGEX = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+GITHUB_HANDLE_REGEX = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 
 
 def _validate_normalized_email(value: str) -> str:
     cleaned = value.strip().lower()
     if not EMAIL_REGEX.match(cleaned):
         raise ValueError("Enter a valid email address.")
+    return cleaned
+
+
+def _validate_optional_github_handle(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().lstrip("@")
+    if not cleaned:
+        return None
+    if not GITHUB_HANDLE_REGEX.match(cleaned):
+        raise ValueError("Enter a valid GitHub username (letters, numbers, single hyphens).")
+    return cleaned
+
+
+def _validate_optional_profile_image(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 512:
+        raise ValueError("Profile image URL must be 512 characters or fewer.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("Profile image URL must start with http:// or https://.")
     return cleaned
 
 
@@ -37,6 +64,7 @@ class UserResponse(BaseModel):
     auth_provider: Literal["email", "google"]
     email_verified: bool
     profile_image: str | None = None
+    github: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -62,6 +90,7 @@ class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=255)
     email: str = Field(..., min_length=3, max_length=255)
     password: str = Field(..., min_length=8, max_length=128)
+    github: str | None = Field(default=None, max_length=100)
 
     @field_validator("name")
     @classmethod
@@ -80,6 +109,46 @@ class RegisterRequest(BaseModel):
     @classmethod
     def validate_password(cls, value: str) -> str:
         return _validate_password_strength(value)
+
+    @field_validator("github")
+    @classmethod
+    def clean_github(cls, value: str | None) -> str | None:
+        return _validate_optional_github_handle(value)
+
+
+class ProfileUpdateRequest(BaseModel):
+    """Request payload for updating the authenticated user's profile."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=255)
+    profile_image: str | None = Field(default=None, max_length=512)
+    github: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_null_name(cls, data: object) -> object:
+        if isinstance(data, dict) and "name" in data and data["name"] is None:
+            raise ValueError("Display name cannot be null.")
+        return data
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Full name must be at least 2 characters.")
+        return cleaned
+
+    @field_validator("profile_image")
+    @classmethod
+    def validate_profile_image(cls, value: str | None) -> str | None:
+        return _validate_optional_profile_image(value)
+
+    @field_validator("github")
+    @classmethod
+    def clean_github(cls, value: str | None) -> str | None:
+        return _validate_optional_github_handle(value)
 
 
 class RegisterResponse(BaseModel):

@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Code2,
   FolderPlus,
+  GitBranch,
   LogIn,
   LogOut,
   Settings,
@@ -32,6 +33,7 @@ interface DashboardHeaderProps {
   viewMode: ProjectViewMode;
   onChangeViewMode: (mode: ProjectViewMode) => void;
   onNewProject: () => void;
+  onOpenGitHub?: () => void;
   onOpenIde: () => void;
   onMarkNotificationRead: (id: string) => void;
   onMarkAllNotificationsRead: () => void;
@@ -47,6 +49,7 @@ export default function DashboardHeader({
   viewMode,
   onChangeViewMode,
   onNewProject,
+  onOpenGitHub,
   onOpenIde,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
@@ -150,7 +153,18 @@ export default function DashboardHeader({
 
           {/* Right: Actions, Notifications, Theme, Profile */}
           <div ref={menusRef} className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <div className="hidden md:flex">
+            <div className="hidden items-center gap-1.5 md:flex">
+              {onOpenGitHub ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={onOpenGitHub}
+                  leftIcon={<GitBranch className="h-3.5 w-3.5" aria-hidden="true" />}
+                  className="whitespace-nowrap"
+                >
+                  GitHub
+                </Button>
+              ) : null}
               <Button
                 variant="primary"
                 size="sm"

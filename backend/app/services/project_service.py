@@ -82,21 +82,37 @@ def create_project(db: Session, *, owner_id: int, data: ProjectCreate) -> Projec
     return project
 
 
-def list_user_projects(db: Session, *, owner_id: int) -> list[Project]:
+def list_user_projects(
+    db: Session,
+    *,
+    owner_id: int,
+    q: str | None = None,
+) -> list[Project]:
     """Return all projects owned by or shared with the authenticated user."""
     member_project_ids = select(ProjectMember.project_id).where(
         ProjectMember.user_id == owner_id
     )
-    stmt = (
-        select(Project)
-        .where(
+    stmt = select(Project).where(
+        or_(
+            Project.owner_id == owner_id,
+            Project.id.in_(member_project_ids),
+        )
+    )
+    cleaned_q = q.strip() if q else ""
+    if cleaned_q:
+        escaped_q = (
+            cleaned_q.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        pattern = f"%{escaped_q}%"
+        stmt = stmt.where(
             or_(
-                Project.owner_id == owner_id,
-                Project.id.in_(member_project_ids),
+                Project.name.ilike(pattern, escape="\\"),
+                Project.description.ilike(pattern, escape="\\"),
             )
         )
-        .order_by(Project.created_at.desc(), Project.id.desc())
-    )
+    stmt = stmt.order_by(Project.created_at.desc(), Project.id.desc())
     return list(db.scalars(stmt).all())
 
 

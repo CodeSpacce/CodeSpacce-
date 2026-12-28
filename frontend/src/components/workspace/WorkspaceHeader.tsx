@@ -12,6 +12,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   Home,
   Keyboard,
   LayoutGrid,
@@ -79,6 +80,7 @@ interface WorkspaceHeaderProps {
   onExportProjectZip?: () => void;
   isExportingZip?: boolean;
   onShareProject?: () => void;
+  onOpenGitHub?: () => void;
   onToggleExplorer: () => void;
   onToggleCompiler: () => void;
   onToggleTerminal: () => void;
@@ -156,6 +158,7 @@ export default function WorkspaceHeader({
   onExportProjectZip,
   isExportingZip = false,
   onShareProject,
+  onOpenGitHub,
   onToggleExplorer,
   onToggleCompiler,
   onToggleTerminal,
@@ -575,8 +578,21 @@ export default function WorkspaceHeader({
         </div>
       </div>
 
-      {/* Right: Share, Theme Toggle, Settings, Notifications, Profile */}
+      {/* Right: GitHub, Share, Theme Toggle, Settings, Notifications, Profile */}
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+        {onOpenGitHub ? (
+          <button
+            type="button"
+            onClick={onOpenGitHub}
+            title="GitHub Integration"
+            aria-label="GitHub Integration"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--ide-border)] bg-[var(--ide-surface-2)] text-[var(--ide-text)] transition-colors hover:border-[var(--ide-accent-border)] hover:bg-[var(--ide-accent-soft)] hover:text-[var(--ide-accent-bright)] focus-visible:outline-2 focus-visible:outline-[var(--ide-accent-bright)] sm:h-8 sm:w-auto sm:gap-1.5 sm:px-2.5"
+          >
+            <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden text-xs font-medium sm:inline">GitHub</span>
+          </button>
+        ) : null}
+
         {onShareProject ? (
           <button
             type="button"

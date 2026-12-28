@@ -18,7 +18,7 @@ export default function ProfileSetup() {
   const navigate = useNavigate();
   const { notify } = useToast();
   const setPrimaryHover = usePrimaryHover();
-  const { user, updateLocalUserProfile } = useAuth();
+  const { user, updateLocalUserProfile, applyBackendUserProfile } = useAuth();
 
   const routeState = location.state as AuthRouteLocationState | null;
   const initialName = user?.fullName || routeState?.registration?.fullName || '';
@@ -28,12 +28,13 @@ export default function ProfileSetup() {
   const [fullName, setFullName] = useState(initialName);
   const [profileImage, setProfileImage] = useState(initialAvatar);
   const [errors, setErrors] = useState<ProfileSetupErrors>({});
+  const [isSaving, setIsSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const isBackendMode = authService.isBackendConfigured();
   const isCloudProfileUpdateSupported = authService.isProfileUpdateSupported();
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
     setSaveNotice(null);
@@ -46,28 +47,37 @@ export default function ProfileSetup() {
     }
 
     setErrors({});
+    setIsSaving(true);
 
     try {
-      updateLocalUserProfile({
-        fullName: fullName.trim(),
-        profileImage: profileImage.trim() || null,
-      });
-
-      if (!isCloudProfileUpdateSupported) {
-        setSaveNotice(
-          isBackendMode
-            ? 'Updated only in your browser session. Cloud profile persistence requires a backend PATCH /auth/me endpoint.'
-            : 'Profile details updated in local session preview.'
-        );
+      if (isCloudProfileUpdateSupported && user?.source === 'backend') {
+        const updated = await authService.updateProfile({
+          fullName: fullName.trim(),
+          profileImage: profileImage.trim() || null,
+        });
+        applyBackendUserProfile(updated);
+        setSaveNotice('Profile updated and persisted to your CodeSpacce account.');
+        notify({
+          variant: 'success',
+          message: 'Profile saved to backend.',
+        });
+      } else {
+        updateLocalUserProfile({
+          fullName: fullName.trim(),
+          profileImage: profileImage.trim() || null,
+        });
+        setSaveNotice('Profile details updated in local session preview.');
         notify({
           variant: 'info',
-          message: isBackendMode
-            ? 'Updated in browser session only (backend PATCH /auth/me not available).'
-            : 'Local session profile updated.',
+          message: 'Local session profile updated.',
         });
       }
-    } catch {
-      setSaveError('Unable to update local session profile.');
+    } catch (error) {
+      setSaveError(
+        error instanceof Error ? error.message : 'Unable to save profile updates.'
+      );
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -153,13 +163,18 @@ export default function ProfileSetup() {
 
         <button
           type="submit"
+          disabled={isSaving}
           onPointerEnter={() => setPrimaryHover(true)}
           onPointerLeave={() => setPrimaryHover(false)}
-          className="cs-primary cs-rise cs-delay-4 mt-2"
+          className="cs-primary cs-rise cs-delay-4 mt-2 disabled:opacity-60"
         >
           <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
           <span>
-            {isCloudProfileUpdateSupported ? 'Save Profile' : 'Apply to Current Session'}
+            {isSaving
+              ? 'Saving...'
+              : isCloudProfileUpdateSupported
+                ? 'Save Profile'
+                : 'Apply to Current Session'}
           </span>
         </button>
 

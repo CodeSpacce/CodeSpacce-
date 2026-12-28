@@ -299,9 +299,13 @@ export const dashboardService = {
     }
   },
 
-  async loadDashboardSnapshot(): Promise<DashboardSnapshot> {
+  async loadDashboardSnapshot(searchQuery?: string): Promise<DashboardSnapshot> {
     if (isApiConfigured()) {
-      const backendProjects = await apiRequest<BackendProjectResponse[]>(API_ENDPOINTS.projects.list);
+      const cleanedQuery = searchQuery?.trim();
+      const projectsUrl = cleanedQuery
+        ? API_ENDPOINTS.projects.search(cleanedQuery)
+        : API_ENDPOINTS.projects.list;
+      const backendProjects = await apiRequest<BackendProjectResponse[]>(projectsUrl);
 
       const fileLists = await Promise.all(
         backendProjects.map(async (proj) => {

@@ -493,9 +493,17 @@ def test_workspace_materialization_containment_permissions_and_symlink_rejection
     outside_target = tmp_path / "outside_secret.txt"
     outside_target.write_text("KEEP_UNTOUCHED", encoding="utf-8")
 
+    def _make_symlink(src: str, dst: str) -> None:
+        try:
+            os.symlink(src, dst)
+        except OSError:
+            if os.name == "nt":
+                pytest.skip("Symlink creation requires elevated privilege on Windows")
+            raise
+
     ws_sym_dir = tmp_path / "ws_sym_dir"
     ws_sym_dir.mkdir()
-    os.symlink(str(outside_target), str(ws_sym_dir / "nested"))
+    _make_symlink(str(outside_target), str(ws_sym_dir / "nested"))
     with pytest.raises(OSError):
         materialize_project_workspace(str(ws_sym_dir), proj)
     assert outside_target.read_text(encoding="utf-8") == "KEEP_UNTOUCHED"
@@ -503,10 +511,39 @@ def test_workspace_materialization_containment_permissions_and_symlink_rejection
     # Symlink pre-existing at leaf file must be rejected by O_EXCL / O_NOFOLLOW
     ws_sym_leaf = tmp_path / "ws_sym_leaf"
     ws_sym_leaf.mkdir()
-    os.symlink(str(outside_target), str(ws_sym_leaf / "main.py"))
+    _make_symlink(str(outside_target), str(ws_sym_leaf / "main.py"))
     with pytest.raises(OSError):
         materialize_project_workspace(str(ws_sym_leaf), proj)
     assert outside_target.read_text(encoding="utf-8") == "KEEP_UNTOUCHED"
+
+
+def test_windows_contained_materialization_fallback(tmp_path):
+    from app.services.project_workspace import _materialize_windows_contained
+
+    ws = tmp_path / "win_ws"
+    ws.mkdir()
+    v_files, entry, total = validate_project_submission(
+        "main.py",
+        [
+            ("main.py", "print('win')"),
+            ("nested/sub/mod.py", "Z = 99"),
+        ],
+    )
+    proj = validate_language_project(LANGUAGE_REGISTRY["python"], entry, v_files, total)
+    _materialize_windows_contained(str(ws), proj, create_build_dir=True)
+
+    assert (ws / BUILD_DIR_NAME).is_dir()
+    assert (ws / "main.py").read_text(encoding="utf-8") == "print('win')"
+    assert (ws / "nested" / "sub" / "mod.py").read_text(encoding="utf-8") == "Z = 99"
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("KEEP", encoding="utf-8")
+    ws_trap = tmp_path / "win_trap"
+    ws_trap.mkdir()
+    os.symlink(str(outside), str(ws_trap / "nested"))
+    with pytest.raises(OSError):
+        _materialize_windows_contained(str(ws_trap), proj)
+    assert outside.read_text(encoding="utf-8") == "KEEP"
 
 
 def test_multifile_cleanup_and_semaphore_release_on_failures(monkeypatch):

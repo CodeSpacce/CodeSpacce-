@@ -8,6 +8,8 @@ __pycache__/
 node_modules/
 dist/
 dist-ssr/
+test-results/
+playwright-report/
 *.local
 .DS_Store
 
