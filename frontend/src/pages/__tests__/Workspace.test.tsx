@@ -230,11 +230,36 @@ describe('Workspace page integration', () => {
     it('shows loading spinner, displays workspaceLoadError on failure, and recovers on Retry', async () => {
       const user = userEvent.setup();
       const deferredFolders = createDeferred<Response>();
+      let retryPhase = false;
 
-      fetchMock
-        .mockResolvedValueOnce(jsonResponse(makeProject(10, 'Alpha Project'), 200))
-        .mockReturnValueOnce(deferredFolders.promise)
-        .mockResolvedValueOnce(jsonResponse([], 200));
+      fetchMock.mockImplementation(async (input) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname;
+        if (pathname === '/projects/10') {
+          return jsonResponse(makeProject(10, 'Alpha Project'), 200);
+        }
+        if (pathname === '/projects/10/members') {
+          return jsonResponse([], 200);
+        }
+        if (pathname === '/projects/10/folders') {
+          if (!retryPhase) {
+            return deferredFolders.promise;
+          }
+          return jsonResponse([makeFolder(1, 'src', null, 10)], 200);
+        }
+        if (pathname === '/projects/10/files') {
+          if (!retryPhase) {
+            return jsonResponse([], 200);
+          }
+          return jsonResponse([makeSummary(101, 'main.py', 1, 'src/main.py', 10)], 200);
+        }
+        if (pathname === '/projects/10/files/101') {
+          return jsonResponse(
+            makeFullFile(101, 'main.py', 'print("ok")', 1, 'src/main.py', 10),
+            200
+          );
+        }
+        throw new Error(`Unexpected fetch in Test B: ${pathname}`);
+      });
 
       render(<WorkspaceHarness />);
 
@@ -253,16 +278,9 @@ describe('Workspace page integration', () => {
       expect(screen.getByText('Workspace read failed')).toBeInTheDocument();
 
       // Retry succeeds
-      fetchMock
-        .mockResolvedValueOnce(jsonResponse([makeFolder(1, 'src', null, 10)], 200))
-        .mockResolvedValueOnce(
-          jsonResponse([makeSummary(101, 'main.py', 1, 'src/main.py', 10)], 200)
-        )
-        .mockResolvedValueOnce(
-          jsonResponse(makeFullFile(101, 'main.py', 'print("ok")', 1, 'src/main.py', 10), 200)
-        );
+      retryPhase = true;
 
-      await user.click(screen.getByRole('button', { name: 'Retry' }));
+      await user.click(screen.getAllByRole('button', { name: 'Retry' })[0]);
 
       await waitFor(() => {
         expect(screen.getByTestId('mock-monaco')).toHaveTextContent('print("ok")');
@@ -274,15 +292,42 @@ describe('Workspace page integration', () => {
   describe('C. Component wiring', () => {
     it('wires LanguageExplorer and WorkspaceModals for folder creation, file move, and folder deletion', async () => {
       const user = userEvent.setup();
-      fetchMock
-        .mockResolvedValueOnce(jsonResponse(makeProject(10, 'Alpha Project'), 200))
-        .mockResolvedValueOnce(jsonResponse([makeFolder(1, 'src', null, 10)], 200))
-        .mockResolvedValueOnce(
-          jsonResponse([makeSummary(101, 'main.py', null, 'main.py', 10)], 200)
-        )
-        .mockResolvedValueOnce(
-          jsonResponse(makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 10), 200)
-        );
+      fetchMock.mockImplementation(async (input, init) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname;
+        const method = (init?.method ?? 'GET').toUpperCase();
+
+        if (pathname === '/projects/10' && method === 'GET') {
+          return jsonResponse(makeProject(10, 'Alpha Project'), 200);
+        }
+        if (pathname === '/projects/10/members' && method === 'GET') {
+          return jsonResponse([], 200);
+        }
+        if (pathname === '/projects/10/folders' && method === 'GET') {
+          return jsonResponse([makeFolder(1, 'src', null, 10)], 200);
+        }
+        if (pathname === '/projects/10/files' && method === 'GET') {
+          return jsonResponse([makeSummary(101, 'main.py', null, 'main.py', 10)], 200);
+        }
+        if (pathname === '/projects/10/files/101' && method === 'GET') {
+          return jsonResponse(
+            makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 10),
+            200
+          );
+        }
+        if (pathname === '/projects/10/folders' && method === 'POST') {
+          return jsonResponse(makeFolder(2, 'utils', null, 10), 201);
+        }
+        if (pathname === '/projects/10/files/101/move' && method === 'PATCH') {
+          return jsonResponse(
+            makeFullFile(101, 'main.py', 'print(1)', 1, 'src/main.py', 10),
+            200
+          );
+        }
+        if (pathname === '/projects/10/folders/2' && method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+        throw new Error(`Unexpected fetch in Test C: ${method} ${pathname}`);
+      });
 
       render(<WorkspaceHarness />);
       await waitFor(() => {
@@ -290,7 +335,6 @@ describe('Workspace page integration', () => {
       });
 
       // 1. Create folder via LanguageExplorer -> NewFolderModal -> backend POST
-      fetchMock.mockResolvedValueOnce(jsonResponse(makeFolder(2, 'utils', null, 10), 201));
       await user.click(screen.getByRole('button', { name: 'New Folder' }));
       const newFolderDialog = screen.getByRole('dialog', { name: 'Create New Folder' });
       await user.type(within(newFolderDialog).getByLabelText('Folder Name'), 'utils');
@@ -299,9 +343,6 @@ describe('Workspace page integration', () => {
       await waitFor(() => expect(screen.getByText('utils')).toBeInTheDocument());
 
       // 2. Move main.py into 'src' via LanguageExplorer -> MoveFileModal -> backend PATCH
-      fetchMock.mockResolvedValueOnce(
-        jsonResponse(makeFullFile(101, 'main.py', 'print(1)', 1, 'src/main.py', 10), 200)
-      );
       await user.click(screen.getByRole('button', { name: 'Move main.py' }));
       const moveDialog = screen.getByRole('dialog', { name: 'Move File' });
       await user.click(within(moveDialog).getByRole('button', { name: 'Move File' }));
@@ -311,7 +352,6 @@ describe('Workspace page integration', () => {
       });
 
       // 3. Delete empty 'utils' folder via LanguageExplorer -> DeleteFolderModal -> backend DELETE
-      fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
       await user.click(screen.getByRole('button', { name: 'Delete utils' }));
       const deleteDialog = screen.getByRole('dialog', { name: 'Delete Folder' });
       await user.click(within(deleteDialog).getByRole('button', { name: 'Delete Folder' }));

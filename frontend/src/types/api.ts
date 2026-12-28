@@ -1,5 +1,6 @@
 export type ApiErrorCode =
   | 'ABORTED'
+  | 'CANCELLED'
   | 'NETWORK_ERROR'
   | 'TIMEOUT'
   | 'BAD_REQUEST'

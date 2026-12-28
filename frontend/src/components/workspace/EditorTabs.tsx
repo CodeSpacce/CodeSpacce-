@@ -6,6 +6,9 @@ interface EditorTabsProps {
   files: ReadonlyArray<WorkspaceFile>;
   activeFileId: string | null;
   canReopenClosedTab?: boolean;
+  canCreateFiles?: boolean;
+  canRenameFiles?: boolean;
+  readOnlyReason?: string;
   onSelectTab: (fileId: string) => void;
   onCloseTab: (fileId: string) => void;
   onRenameTab?: (file: WorkspaceFile) => void;
@@ -17,6 +20,9 @@ export default function EditorTabs({
   files,
   activeFileId,
   canReopenClosedTab = false,
+  canCreateFiles = true,
+  canRenameFiles = true,
+  readOnlyReason,
   onSelectTab,
   onCloseTab,
   onRenameTab,
@@ -54,8 +60,12 @@ export default function EditorTabs({
               role="tab"
               aria-selected={isActive}
               onClick={() => onSelectTab(file.id)}
-              onDoubleClick={() => onRenameTab?.(file)}
-              title={onRenameTab ? `${file.name} (double-click to rename)` : file.name}
+              onDoubleClick={canRenameFiles ? () => onRenameTab?.(file) : undefined}
+              title={
+                canRenameFiles && onRenameTab
+                  ? `${file.name} (double-click to rename)`
+                  : file.name
+              }
               className="flex h-full items-center gap-1.5 pr-1.5 focus-visible:outline-none"
             >
               <LanguageIcon languageId={file.languageId} className="h-3.5 w-3.5 shrink-0" />
@@ -87,10 +97,15 @@ export default function EditorTabs({
 
       <button
         type="button"
+        disabled={!canCreateFiles}
         onClick={onNewFile}
-        title="New File (Ctrl+Alt+N)"
+        title={
+          canCreateFiles
+            ? 'New File (Ctrl+Alt+N)'
+            : readOnlyReason ?? 'Read-only mode: creating files is disabled'
+        }
         aria-label="New file"
-        className="ml-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)]"
+        className="ml-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-[var(--ide-muted)] transition-colors hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] disabled:cursor-not-allowed disabled:opacity-40"
       >
         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
       </button>

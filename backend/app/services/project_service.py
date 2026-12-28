@@ -1,4 +1,4 @@
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.integrations.backend_contracts import ROLE_RANK, ProjectRole
@@ -88,8 +88,9 @@ def list_user_projects_paginated(
     owner_id: int,
     limit: int | None = None,
     offset: int = 0,
+    q: str | None = None,
 ) -> tuple[list[Project], int | None]:
-    """Return projects accessible to the user with optional SQL pagination."""
+    """Return projects accessible to the user with optional search and SQL pagination."""
     member_project_ids = select(ProjectMember.project_id).where(
         ProjectMember.user_id == owner_id
     )
@@ -97,6 +98,21 @@ def list_user_projects_paginated(
         Project.owner_id == owner_id,
         Project.id.in_(member_project_ids),
     )
+    cleaned_q = q.strip() if q else ""
+    if cleaned_q:
+        escaped_q = (
+            cleaned_q.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        pattern = f"%{escaped_q}%"
+        where_clause = and_(
+            where_clause,
+            or_(
+                Project.name.ilike(pattern, escape="\\"),
+                Project.description.ilike(pattern, escape="\\"),
+            ),
+        )
     total: int | None = None
     if limit is not None:
         total = db.scalar(select(func.count(Project.id)).where(where_clause)) or 0
@@ -114,9 +130,14 @@ def list_user_projects_paginated(
     return list(db.scalars(stmt).all()), total
 
 
-def list_user_projects(db: Session, *, owner_id: int) -> list[Project]:
+def list_user_projects(
+    db: Session,
+    *,
+    owner_id: int,
+    q: str | None = None,
+) -> list[Project]:
     """Return all projects owned by or shared with the authenticated user."""
-    projects, _ = list_user_projects_paginated(db, owner_id=owner_id)
+    projects, _ = list_user_projects_paginated(db, owner_id=owner_id, q=q)
     return projects
 
 

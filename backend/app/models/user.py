@@ -55,6 +55,7 @@ class User(TimestampMixin, Base):
     )
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     profile_image: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    github: Mapped[str | None] = mapped_column(String(100), nullable=True)
     google_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
 
     projects: Mapped[list["Project"]] = relationship(

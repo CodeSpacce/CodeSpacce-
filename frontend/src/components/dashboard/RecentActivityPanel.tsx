@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, EmptyState } from '../ui';
 
 interface RecentActivityPanelProps {
   activities: ReadonlyArray<DashboardActivityItem>;
+  isRemoteBackend?: boolean;
   onSelectProject?: (projectId: string) => void;
 }
 
@@ -33,6 +34,7 @@ function ActivityIcon({ type }: { type: DashboardActivityType }) {
 
 export default function RecentActivityPanel({
   activities,
+  isRemoteBackend = false,
   onSelectProject,
 }: RecentActivityPanelProps) {
   return (
@@ -44,10 +46,14 @@ export default function RecentActivityPanel({
             <span>Recent Activity</span>
           </span>
         }
-        description="Workspace actions from this browser session."
+        description={
+          isRemoteBackend
+            ? 'Session actions only — persistent backend /activity API pending.'
+            : 'Workspace actions from this browser session.'
+        }
         action={
           <span className="rounded-full border border-[var(--cs-border)] bg-[var(--cs-surface-solid)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--cs-muted)]">
-            Local Demo
+            {isRemoteBackend ? 'Session Feed' : 'Local Preview'}
           </span>
         }
       />
@@ -57,7 +63,11 @@ export default function RecentActivityPanel({
           <EmptyState
             icon={<Activity className="h-5 w-5" />}
             title="No recent activity"
-            description="Create or open a project to track activity here."
+            description={
+              isRemoteBackend
+                ? 'Actions from your current browser session appear here while backend activity history API (/activity) is pending.'
+                : 'Create or open a project to track activity here.'
+            }
             className="border-0 bg-transparent px-3 py-6 shadow-none"
           />
         ) : (

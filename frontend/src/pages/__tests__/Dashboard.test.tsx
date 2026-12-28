@@ -309,7 +309,7 @@ describe('Dashboard page integration', () => {
       expect(within(screen.getByLabelText('Recent project activity')).getByText('Secret Activity')).toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: 'User profile menu' }));
-      await user.click(screen.getByRole('menuitem', { name: 'Exit Local Session' }));
+      await user.click(screen.getByRole('menuitem', { name: 'Sign Out' }));
 
       await waitFor(() => {
         expect(screen.getByText('Login Page')).toBeInTheDocument();

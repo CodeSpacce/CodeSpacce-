@@ -5,10 +5,17 @@ import {
   configureMonacoEnvironment,
   registerCodeSpacceMonaco,
 } from '../utils/monacoSetup';
+import { buildMonacoDebugDecorations } from '../utils/debugger';
 
 configureMonacoEnvironment();
 
 interface UseMonacoEditorOptions {
+  readOnly?: boolean;
+  fileId?: string;
+  enableBreakpoints?: boolean;
+  breakpoints?: readonly number[];
+  activeDebugLine?: number | null;
+  onToggleBreakpoint?: (line: number) => void;
   onCursorChange: (line: number, column: number) => void;
   onSaveShortcut?: () => void;
   onRunShortcut?: () => void;
@@ -21,6 +28,12 @@ interface UseMonacoEditorOptions {
 }
 
 export function useMonacoEditor({
+  readOnly = false,
+  fileId,
+  enableBreakpoints = false,
+  breakpoints = [],
+  activeDebugLine = null,
+  onToggleBreakpoint,
   onCursorChange,
   onSaveShortcut,
   onRunShortcut,
@@ -34,7 +47,15 @@ export function useMonacoEditor({
   const editorRef = useRef<monacoType.editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<typeof monacoType | null>(null);
   const disposablesRef = useRef<monacoType.IDisposable[]>([]);
+  const decorationsCollectionRef =
+    useRef<monacoType.editor.IEditorDecorationsCollection | null>(null);
 
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const enableBreakpointsRef = useRef(enableBreakpoints);
+  enableBreakpointsRef.current = enableBreakpoints;
+  const onToggleBreakpointRef = useRef(onToggleBreakpoint);
+  onToggleBreakpointRef.current = onToggleBreakpoint;
   const onCursorChangeRef = useRef(onCursorChange);
   onCursorChangeRef.current = onCursorChange;
   const onSaveRef = useRef(onSaveShortcut);
@@ -54,11 +75,45 @@ export function useMonacoEditor({
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
 
+  const syncDebugDecorations = useCallback(() => {
+    const editor = editorRef.current;
+    const monacoInstance = monacoRef.current;
+    const collection = decorationsCollectionRef.current;
+    if (!editor || !monacoInstance || !collection) return;
+
+    if (!enableBreakpoints) {
+      collection.clear();
+      return;
+    }
+
+    const totalLines = editor.getModel()?.getLineCount();
+    const specs = buildMonacoDebugDecorations(
+      enableBreakpoints,
+      breakpoints,
+      activeDebugLine,
+      totalLines
+    );
+
+    collection.set(
+      specs.map((spec) => ({
+        range: new monacoInstance.Range(spec.lineNumber, 1, spec.lineNumber, 1),
+        options: {
+          isWholeLine: spec.kind === 'active-line',
+          glyphMarginClassName: spec.glyphMarginClassName,
+          className: spec.className,
+          glyphMarginHoverMessage: { value: spec.hoverMessage },
+        },
+      }))
+    );
+  }, [activeDebugLine, breakpoints, enableBreakpoints]);
+
   const disposeListeners = useCallback(() => {
     for (const d of disposablesRef.current) {
       d.dispose();
     }
     disposablesRef.current = [];
+    decorationsCollectionRef.current?.clear();
+    decorationsCollectionRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -78,6 +133,10 @@ export function useMonacoEditor({
       disposeListeners();
       editorRef.current = editor;
       monacoRef.current = monacoInstance;
+      decorationsCollectionRef.current =
+        typeof editor.createDecorationsCollection === 'function'
+          ? editor.createDecorationsCollection([])
+          : null;
 
       const pos = editor.getPosition();
       if (pos) {
@@ -89,6 +148,25 @@ export function useMonacoEditor({
           onCursorChangeRef.current(event.position.lineNumber, event.position.column);
         })
       );
+
+      if (typeof editor.onMouseDown === 'function') {
+        disposablesRef.current.push(
+          editor.onMouseDown((event) => {
+            if (!enableBreakpointsRef.current || !onToggleBreakpointRef.current) return;
+            const mouseTarget = monacoInstance?.editor?.MouseTargetType;
+            if (!mouseTarget) return;
+            const targetType = event.target.type;
+            const lineNumber = event.target.position?.lineNumber;
+            if (
+              typeof lineNumber === 'number' &&
+              (targetType === mouseTarget.GUTTER_GLYPH_MARGIN ||
+                targetType === mouseTarget.GUTTER_LINE_NUMBERS)
+            ) {
+              onToggleBreakpointRef.current(lineNumber);
+            }
+          })
+        );
+      }
 
       // Intercept IDE shortcuts inside Monaco before Monaco's built-in keybindings consume them
       disposablesRef.current.push(
@@ -148,20 +226,25 @@ export function useMonacoEditor({
       );
 
       onReadyRef.current?.();
+      syncDebugDecorations();
     },
-    [disposeListeners]
+    [disposeListeners, syncDebugDecorations]
   );
+
+  useEffect(() => {
+    syncDebugDecorations();
+  }, [fileId, syncDebugDecorations]);
 
   const undo = useCallback(() => {
     const editor = editorRef.current;
-    if (!editor) return;
+    if (!editor || readOnlyRef.current) return;
     editor.trigger('toolbar', 'undo', null);
     editor.focus();
   }, []);
 
   const redo = useCallback(() => {
     const editor = editorRef.current;
-    if (!editor) return;
+    if (!editor || readOnlyRef.current) return;
     editor.trigger('toolbar', 'redo', null);
     editor.focus();
   }, []);
@@ -177,19 +260,23 @@ export function useMonacoEditor({
     const editor = editorRef.current;
     if (!editor) return;
     editor.focus();
+    if (readOnlyRef.current) {
+      void editor.getAction('actions.find')?.run();
+      return;
+    }
     void editor.getAction('editor.action.startFindReplaceAction')?.run();
   }, []);
 
   const triggerSuggest = useCallback(() => {
     const editor = editorRef.current;
-    if (!editor) return;
+    if (!editor || readOnlyRef.current) return;
     editor.focus();
     editor.trigger('toolbar', 'editor.action.triggerSuggest', null);
   }, []);
 
   const formatDocument = useCallback(async (): Promise<boolean> => {
     const editor = editorRef.current;
-    if (!editor) return false;
+    if (!editor || readOnlyRef.current) return false;
     const action = editor.getAction('editor.action.formatDocument');
     if (action && action.isSupported()) {
       await action.run();
@@ -201,7 +288,7 @@ export function useMonacoEditor({
   const applyFormattedContent = useCallback((nextContent: string): boolean => {
     const editor = editorRef.current;
     const model = editor?.getModel();
-    if (!editor || !model) return false;
+    if (!editor || !model || readOnlyRef.current) return false;
 
     const currentValue = model.getValue();
     if (currentValue === nextContent) return true;

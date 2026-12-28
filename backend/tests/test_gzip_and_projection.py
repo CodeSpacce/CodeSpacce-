@@ -280,3 +280,34 @@ def test_file_list_and_detail_ownership_isolation_intact(
     # Keep gzip import verified by testing raw gzip decompression helper
     compressed = gzip.compress(b'{"ok":true}')
     assert gzip.decompress(compressed) == b'{"ok":true}'
+
+
+def test_cors_exposes_content_disposition_and_total_count_headers():
+    from app.main import app, settings
+
+    allowed_origin = settings.cors_origins[0] if settings.cors_origins else "http://localhost:5173"
+    with TestClient(app) as client:
+        resp = client.get("/health", headers={"Origin": allowed_origin})
+        assert resp.status_code == 200
+        assert resp.headers.get("access-control-allow-origin") == allowed_origin
+        assert resp.headers.get("access-control-allow-credentials") == "true"
+
+        exposed = {
+            h.strip().lower()
+            for h in resp.headers.get("access-control-expose-headers", "").split(",")
+            if h.strip()
+        }
+        assert "content-disposition" in exposed
+        assert "x-total-count" in exposed
+
+        preflight = client.options(
+            "/projects",
+            headers={
+                "Origin": allowed_origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "Authorization, Content-Type, X-Request-ID",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers.get("access-control-allow-origin") == allowed_origin
+        assert preflight.headers.get("access-control-allow-credentials") == "true"

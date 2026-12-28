@@ -22,19 +22,13 @@ export interface LanguageDefinition {
   starterCode: string;
 }
 
-export interface WorkspaceFile {
+export interface WorkspaceFolder {
   id: string;
   name: string;
-  languageId: LanguageId;
-  content: string;
-  savedContent: string;
-  compilerVersion: string;
+  parentFolderId: string | null;
+  path: string;
   createdAt: number;
   updatedAt: number;
-  version?: number;
-  folderId?: number | null;
-  filePath?: string;
-  contentLoaded?: boolean;
 }
 
 export interface BackendFolder {
@@ -91,9 +85,61 @@ export interface FileMoveInput {
   folder_id: number | null;
 }
 
+export interface WorkspaceFile {
+  id: string;
+  name: string;
+  filePath?: string;
+  folderId?: string | number | null;
+  languageId: LanguageId;
+  content: string;
+  savedContent: string;
+  compilerVersion: string;
+  version?: number;
+  contentLoaded?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FileVersionConflictInfo {
+  fileId: string;
+  fileName: string;
+  message: string;
+  expectedVersion: number | null;
+  currentVersion: number | null;
+  currentUpdatedAt: string | null;
+}
+
 export type SaveStatus = 'saved' | 'saving' | 'unsaved' | 'error';
 
-export type CompilerTab = 'output' | 'input' | 'errors';
+export type CloudSyncMode = 'cloud' | 'local';
+
+export type CloudSyncState =
+  | 'cloud-synced'
+  | 'cloud-syncing'
+  | 'cloud-unsaved'
+  | 'cloud-local-buffer'
+  | 'cloud-offline'
+  | 'cloud-error'
+  | 'local-only'
+  | 'local-unsaved'
+  | 'local-saving'
+  | 'local-error';
+
+export interface CloudSyncInfo {
+  mode: CloudSyncMode;
+  state: CloudSyncState;
+  headerLabel: string;
+  statusBarLabel: string;
+  storageLabel: string;
+  tooltip: string;
+  lastSyncedAt: number | null;
+  canRetry: boolean;
+  pendingFileCount: number;
+  localOnlyFileCount: number;
+  errorMessage: string | null;
+}
+
+export type CompilerTab = 'output' | 'input' | 'errors' | 'debug';
 
 export type BottomDockTab = 'terminal' | 'problems' | 'console';
 
@@ -127,6 +173,7 @@ export interface ConsoleLogEntry {
 export type CompilerExecutionStatus =
   | 'idle'
   | 'accepted'
+  | 'cancelled'
   | 'compilation_error'
   | 'runtime_error'
   | 'time_limit_exceeded'
@@ -153,9 +200,44 @@ export interface CompilerRunResult {
   compileOutput?: string;
   durationMs: number | null;
   memoryKb?: number | null;
+  peakMemoryKb?: number | null;
   compilerVersion: string;
   problems: WorkspaceProblem[];
   previewHtml?: string;
+}
+
+export type DebugExecutionStatus =
+  | 'idle'
+  | 'accepted'
+  | 'runtime_error'
+  | 'time_limit_exceeded'
+  | 'docker_unavailable'
+  | 'service_unavailable'
+  | 'endpoint_unavailable'
+  | 'unauthorized'
+  | 'validation_error'
+  | 'unsupported_language'
+  | 'timeout'
+  | 'invalid_response'
+  | 'internal_error';
+
+export interface DebugTraceEvent {
+  step: number;
+  event: 'breakpoint' | 'line' | 'exception' | string;
+  line: number;
+  function: string;
+  locals: Record<string, string>;
+}
+
+export interface DebugSessionResult {
+  executionSource: 'compiler-debug-api' | 'error';
+  status: 'success' | 'error';
+  executionStatus: DebugExecutionStatus;
+  stdout: string;
+  stderr: string;
+  events: DebugTraceEvent[];
+  durationMs: number | null;
+  compilerVersion: string;
 }
 
 export type EditorThemePreference =

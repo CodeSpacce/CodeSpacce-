@@ -247,6 +247,14 @@ export default function TerminalPanel({
         </div>
 
         <div className="flex items-center gap-1">
+          {activeTab === 'terminal' ? (
+            <span
+              className="hidden rounded border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ide-subtle)] sm:inline-block"
+              title="Simulated workspace CLI. Interactive OS PTY requires a backend WebSocket terminal service."
+            >
+              Local CLI (Simulated)
+            </span>
+          ) : null}
           <button
             type="button"
             onClick={onClearActiveTab}

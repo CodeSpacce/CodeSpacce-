@@ -6,6 +6,7 @@ export const API_ENDPOINTS = {
     refresh: '/auth/refresh',
     logout: '/auth/logout',
     me: '/auth/me',
+    updateProfile: '/auth/me',
     forgotPassword: '/auth/forgot-password',
     resetPassword: '/auth/reset-password',
     // Planned email/password contracts (backend implementation pending)
@@ -21,7 +22,8 @@ export const API_ENDPOINTS = {
     executeBatch: '/execute/batch',
     debug: '/debug',
     languages: '/languages',
-    health: '/health/workers',
+    health: '/health',
+    workerHealth: '/health/workers',
   },
   compilerProxy: {
     execute: '/compiler/execute',
@@ -34,8 +36,31 @@ export const API_ENDPOINTS = {
   },
   projects: {
     list: '/projects',
+    search: (q: string) => `/projects?q=${encodeURIComponent(q)}`,
+    shared: '/projects/shared',
     create: '/projects',
     byId: (projectId: string | number) => `/projects/${encodeURIComponent(String(projectId))}`,
+    files: (projectId: string | number) => `/projects/${encodeURIComponent(String(projectId))}/files`,
+    fileById: (projectId: string | number, fileId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}`,
+    moveFile: (projectId: string | number, fileId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}/move`,
+    folders: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders`,
+    folderById: (projectId: string | number, folderId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders/${encodeURIComponent(String(folderId))}`,
+    exportZip: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/export`,
+    exportFolderZip: (projectId: string | number, folderId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders/${encodeURIComponent(String(folderId))}/export`,
+    members: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/members`,
+    memberById: (projectId: string | number, userId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/members/${encodeURIComponent(String(userId))}`,
+    shareLinks: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/share-links`,
+    shareLinkById: (projectId: string | number, linkId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/share-links/${encodeURIComponent(String(linkId))}`,
   },
   folders: {
     list: (projectId: string | number) =>
@@ -54,6 +79,27 @@ export const API_ENDPOINTS = {
       `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}`,
     move: (projectId: string | number, fileId: string | number) =>
       `/projects/${encodeURIComponent(String(projectId))}/files/${encodeURIComponent(String(fileId))}/move`,
+  },
+  assistant: {
+    chat: '/assistant/chat',
+  },
+  github: {
+    connect: '/github/connect',
+    connection: '/github/connection',
+    repositories: '/github/repositories',
+    branches: (owner: string, repo: string) =>
+      `/github/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`,
+    deleteBranch: (owner: string, repo: string, branch: string) =>
+      `/github/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${encodeURIComponent(branch)}`,
+    commits: (owner: string, repo: string) =>
+      `/github/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits`,
+    importProject: '/projects/github/import',
+    projectStatus: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/github/status`,
+    projectPush: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/github/push`,
+    projectPull: (projectId: string | number) =>
+      `/projects/${encodeURIComponent(String(projectId))}/github/pull`,
   },
   /** @deprecated Legacy workspace endpoints kept until Stage A4.2.2.3 migrates workspaceService.ts. */
   workspace: {

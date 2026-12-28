@@ -1,6 +1,10 @@
 import {
+  Archive,
+  Bug,
   Code2,
+  FolderInput,
   FolderOpen,
+  FolderPlus,
   Maximize2,
   PanelBottom,
   PanelLeftOpen,
@@ -11,8 +15,11 @@ import {
   Save,
   Search,
   Settings,
+  Share2,
   Sparkles,
+  Square,
   Terminal as TerminalIcon,
+  Upload,
 } from 'lucide-react';
 import {
   type ChangeEvent,
@@ -35,6 +42,13 @@ import LanguageExplorer from '../components/workspace/LanguageExplorer';
 import MonacoCodeEditor, {
   type MonacoCodeEditorHandle,
 } from '../components/workspace/MonacoCodeEditor';
+import {
+  CollaborationStatusModal,
+  FileConflictBanner,
+} from '../components/workspace/CollaborationStatusPanel';
+import { EditorPermissionBanner, RoleBadge } from '../components/workspace/RoleBadge';
+import { GitHubModal } from '../components/workspace/GitHubModal';
+import { ShareProjectModal } from '../components/workspace/ShareProjectModal';
 import TerminalPanel, { type TerminalLine } from '../components/workspace/TerminalPanel';
 import WorkspaceHeader from '../components/workspace/WorkspaceHeader';
 import {
@@ -44,24 +58,52 @@ import {
   MoveFileModal,
   NewFileModal,
   NewFolderModal,
-  PlaceholderDestinationModal,
   ProfileModal,
+  ProjectsSwitcherModal,
   RenameFileModal,
   RenameFolderModal,
   SaveAsModal,
   ShortcutsModal,
+  UploadFilesModal,
 } from '../components/workspace/WorkspaceModals';
 import WorkspaceStatusBar from '../components/workspace/WorkspaceStatusBar';
 import { useAuth } from '../contexts/AuthContext';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useMonacoDiagnostics } from '../hooks/useMonacoDiagnostics';
+import { useProjectPermissions } from '../hooks/useProjectPermissions';
 import { useTheme } from '../hooks/useTheme';
 import { useWorkspaceFiles } from '../hooks/useWorkspaceFiles';
-import { compilerService, mapCompilerClientError } from '../services/compilerService';
+import {
+  CLIENT_CANCELLED_NOTICE,
+  compilerService,
+  createCancelledCompilerResult,
+  mapCompilerClientError,
+} from '../services/compilerService';
+import { debuggerService } from '../services/debuggerService';
 import { dashboardService } from '../services/dashboardService';
+import { assessCollaborationStatus } from '../services/realtimeCollaborationService';
+import {
+  canManageCollaborators,
+  canManageShareLinks,
+  classifySharingError,
+  sanitizeShareLinkErrorMessage,
+  sharingService,
+  upsertCollaboratorInList,
+  upsertShareLinkInList,
+} from '../services/sharingService';
+import { workspaceService } from '../services/workspaceService';
 import '../styles/workspace.css';
 import type { RegisterLocationState } from '../types/auth';
 import type { DashboardProject } from '../types/dashboard';
+import type {
+  CollaboratorActionFeedback,
+  CollaboratorRole,
+  CreatedShareLinkResult,
+  CreateShareLinkInput,
+  InviteCollaboratorInput,
+  ProjectSharingOverview,
+  ShareLinkActionFeedback,
+} from '../types/sharing';
 import type {
   ActivitySectionId,
   BackendFolder,
@@ -69,12 +111,30 @@ import type {
   CompilerRunResult,
   CompilerTab,
   ConsoleLogEntry,
+  DebugSessionResult,
   MobileWorkspaceView,
   WorkspaceFile,
   WorkspaceNotification,
   WorkspacePreferences,
   WorkspaceProblem,
 } from '../types/workspace';
+import {
+  clearFileExecutionResult,
+  formatMemoryValue,
+  pruneCompilerResultsByFileIds,
+  setFileExecutionResult,
+} from '../utils/executionMetrics';
+import {
+  clearFileDebugResult,
+  isDebugSupportedLanguage,
+  normalizeBreakpointsForContent,
+  pruneDebugMapByFileIds,
+  setFileDebugResult,
+  toggleBreakpointLine,
+} from '../utils/debugger';
+import { createExecutionCoordinator } from '../utils/executionCancellation';
+import { resolveFileDisplayPath } from '../utils/folderTree';
+import { UPLOAD_ACCEPT_ATTR } from '../utils/fileUpload';
 import { getLanguageById } from '../utils/languages';
 import {
   DEFAULT_EDITOR_FONT_SIZE,
@@ -83,11 +143,20 @@ import {
   loadWorkspacePreferences,
   saveWorkspacePreferences,
 } from '../utils/workspace';
-import { formatWithLocalFormatter } from '../utils/codeFormatter';
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
+import {
+  computePointerResizeSize,
+  PANEL_SIZE_BOUNDS,
+  type ResizablePanelId,
+  resolveSeparatorKeyResize,
+} from '../utils/panelResize';
+import {
+  formatWithLocalFormatter,
+  MONACO_WORKER_FORMAT_LANGUAGES,
+} from '../utils/codeFormatter';
+import {
+  filterPaletteCommandsByPermissions,
+  getPermissionBlockedMessage,
+} from '../utils/projectPermissions';
 
 function nowTimeLabel(): string {
   return new Date().toLocaleTimeString([], {
@@ -105,7 +174,7 @@ export default function Workspace() {
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { user, accessToken, isAuthInitializing } = useAuth();
+  const { user: authUser, accessToken, isAuthInitializing } = useAuth();
   const routeState = location.state as WorkspaceLocationState | null;
   const projectIdParam = searchParams.get('project')?.trim() || undefined;
   const isRemoteProjectId = Boolean(
@@ -142,7 +211,7 @@ export default function Workspace() {
       setIsProjectLoading(true);
       return;
     }
-    if (!accessToken || user?.id == null) {
+    if (!accessToken || authUser?.id == null) {
       setRemoteProject(undefined);
       setIsProjectLoading(false);
       setProjectLoadError('Sign in to access this project workspace.');
@@ -155,7 +224,7 @@ export default function Workspace() {
     setProjectLoadError(null);
 
     dashboardService
-      .getRemoteProjectById(projectIdParam, accessToken, user.id, controller.signal)
+      .getRemoteProjectById(projectIdParam, accessToken, authUser.id, controller.signal)
       .then((proj) => {
         if (!active || controller.signal.aborted) return;
         setRemoteProject(proj);
@@ -181,7 +250,7 @@ export default function Workspace() {
     projectIdParam,
     isAuthInitializing,
     accessToken,
-    user?.id,
+    authUser?.id,
   ]);
 
   const activeProject = useMemo(() => {
@@ -190,6 +259,9 @@ export default function Workspace() {
     }
     if (routeMatchedProject) {
       return routeMatchedProject;
+    }
+    if (remoteProject && remoteProject.id === projectIdParam) {
+      return remoteProject;
     }
     if (projectIdParam) {
       return dashboardService.getProjectById(projectIdParam) ?? undefined;
@@ -224,7 +296,8 @@ export default function Workspace() {
 
   return (
     <WorkspaceInner
-      key={activeProject?.id ?? projectIdParam ?? 'default'}
+      key={projectIdParam ?? 'default'}
+      projectIdParam={projectIdParam}
       activeProject={activeProject}
       routeState={routeState}
     />
@@ -232,28 +305,59 @@ export default function Workspace() {
 }
 
 function WorkspaceInner({
+  projectIdParam,
   activeProject,
   routeState,
 }: {
+  projectIdParam?: string;
   activeProject?: DashboardProject;
   routeState: WorkspaceLocationState | null;
 }) {
   const navigate = useNavigate();
   const { notify } = useToast();
   const { toggleTheme } = useTheme();
-  const { accessToken } = useAuth();
+  const { user: authUser, accessToken } = useAuth();
   const isDesktopLayout = useMediaQuery('(min-width: 1024px)');
 
-  const sessionUser = routeState?.registration;
+  const sessionUser =
+    routeState?.registration ??
+    (authUser
+      ? { fullName: authUser.fullName, email: authUser.email, github: authUser.github }
+      : undefined);
 
   const [preferences, setPreferences] = useState<WorkspacePreferences>(loadWorkspacePreferences);
   const [cursorPosition, setCursorPosition] = useState({ line: 1, column: 1 });
 
-  // Compiler state
+  // Compiler state (scoped per file ID so switching tabs or starting new runs never shows stale metrics)
   const [compilerTab, setCompilerTab] = useState<CompilerTab>('output');
   const [stdin, setStdin] = useState('');
   const [isRunning, setIsRunning] = useState(false);
-  const [compilerResult, setCompilerResult] = useState<CompilerRunResult | null>(null);
+  const [isStopping, setIsStopping] = useState(false);
+  const executionCoordinatorRef = useRef(createExecutionCoordinator());
+  const debugCoordinatorRef = useRef(createExecutionCoordinator());
+  const [compilerResultsByFile, setCompilerResultsByFile] = useState<
+    Record<string, CompilerRunResult>
+  >({});
+  const [isDebugging, setIsDebugging] = useState(false);
+  const [breakpointsByFile, setBreakpointsByFile] = useState<Record<string, number[]>>({});
+  const [breakpointErrorByFile, setBreakpointErrorByFile] = useState<
+    Record<string, string | null>
+  >({});
+  const [debugResultsByFile, setDebugResultsByFile] = useState<
+    Record<string, DebugSessionResult>
+  >({});
+  const [selectedDebugStepByFile, setSelectedDebugStepByFile] = useState<Record<string, number>>(
+    {}
+  );
+
+  useEffect(() => {
+    const coordinator = executionCoordinatorRef.current;
+    const debugCoordinator = debugCoordinatorRef.current;
+    return () => {
+      coordinator.dispose();
+      debugCoordinator.dispose();
+    };
+  }, []);
 
   // Bottom dock state
   const [bottomDockTab, setBottomDockTab] = useState<BottomDockTab>('terminal');
@@ -263,14 +367,16 @@ function WorkspaceInner({
       timestamp: nowTimeLabel(),
       level: 'info',
       source: 'ide',
-      message: 'CodeSpacce Monaco Workspace initialized (local mock compiler adapter active).',
+      message: compilerService.isCompilerEngineConfigured()
+        ? `Monaco Workspace ready (Compiler API: ${compilerService.getCompilerEngineUrl()}).`
+        : 'Monaco Workspace initialized (offline local compiler adapter active).',
     },
   ]);
   const [terminalLines, setTerminalLines] = useState<TerminalLine[]>([
     {
       id: 'term-welcome',
       kind: 'output',
-      text: "CodeSpacce Terminal — type 'help' for available workspace commands.",
+      text: "CodeSpacce Local CLI (simulated workspace shell — OS PTY requires backend WebSocket service). Type 'help' for commands.",
     },
   ]);
 
@@ -297,6 +403,13 @@ function WorkspaceInner({
     [notify]
   );
 
+  const { permissions, refreshPermissions } = useProjectPermissions({
+    projectId: activeProject?.id ?? projectIdParam,
+    projectSource: activeProject?.source,
+    currentUserId: authUser?.id,
+    accessToken,
+  });
+
   const {
     files,
     folders,
@@ -304,19 +417,24 @@ function WorkspaceInner({
     activeFile,
     activeFileId,
     selectedLanguageId,
+    isRemoteLoading,
+    remoteLoadError,
+    reloadRemoteFiles,
     saveStatus,
     isWorkspaceLoading,
     workspaceLoadError,
     retryWorkspaceLoad,
     isBackendProjectMode,
+    cloudSync,
+    retrySync,
     canReopenClosedTab,
     pendingDiscard,
     openFile,
     selectLanguage,
     createFile,
+    createFolder,
     renameFile,
     moveFile,
-    createFolder,
     renameFolder,
     deleteFolder,
     updateFileContent,
@@ -329,14 +447,25 @@ function WorkspaceInner({
     resolvePendingDiscard,
     reopenClosedTab,
     openLocalFile,
+    uploadFiles,
     downloadActiveFile,
+    isExportingZip,
+    exportProjectZip,
+    exportFolderZip,
+    fileConflictsById,
+    reloadingConflictFileId,
+    reloadFileFromServer,
+    dismissFileConflict,
   } = useWorkspaceFiles({
-    projectId: activeProject?.id,
+    projectId: activeProject?.id ?? projectIdParam,
     projectName: activeProject?.name,
     initialLanguageId: activeProject?.languageId,
+    permissions,
     onLog: appendConsoleLog,
     onNotify: notifyMessage,
   });
+
+  const compilerResult = activeFileId ? (compilerResultsByFile[activeFileId] ?? null) : null;
 
   // Drawers, modals, & responsive views
   const [mobileView, setMobileView] = useState<MobileWorkspaceView>('editor');
@@ -394,9 +523,15 @@ function WorkspaceInner({
         }
       }
     }
-    const affectedFiles = files.filter(
-      (f) => f.folderId != null && allIds.has(f.folderId)
-    );
+    const affectedFiles = files.filter((f) => {
+      const numericId =
+        typeof f.folderId === 'number'
+          ? f.folderId
+          : typeof f.folderId === 'string' && /^\d+$/.test(f.folderId)
+            ? Number(f.folderId)
+            : null;
+      return numericId != null && allIds.has(numericId);
+    });
     return {
       descendantFolderCount: Math.max(0, allIds.size - 1),
       affectedFileCount: affectedFiles.length,
@@ -454,23 +589,38 @@ function WorkspaceInner({
     [activeFile?.id, openFile, isDesktopLayout, mobileView, flushPendingNavigation]
   );
   const [isNewFileOpen, setIsNewFileOpen] = useState(false);
+  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [uploadTargetFolderId, setUploadTargetFolderId] = useState<string | null>(null);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isGitHubModalOpen, setIsGitHubModalOpen] = useState(false);
+  const [isCollabStatusOpen, setIsCollabStatusOpen] = useState(false);
+  const [isLoadingSharing, setIsLoadingSharing] = useState(false);
+  const [isInvitingMember, setIsInvitingMember] = useState(false);
+  const [mutatingMemberUserId, setMutatingMemberUserId] = useState<number | null>(null);
+  const [collaboratorFeedback, setCollaboratorFeedback] =
+    useState<CollaboratorActionFeedback | null>(null);
+  const [isCreatingShareLink, setIsCreatingShareLink] = useState(false);
+  const [revokingLinkId, setRevokingLinkId] = useState<number | null>(null);
+  const [createdShareLink, setCreatedShareLink] = useState<CreatedShareLinkResult | null>(null);
+  const [shareLinkFeedback, setShareLinkFeedback] = useState<ShareLinkActionFeedback | null>(null);
+  const [sharingOverview, setSharingOverview] = useState<ProjectSharingOverview | null>(null);
+  const shareLoadRequestIdRef = useRef(0);
+  const isInvitingMemberRef = useRef(false);
+  const mutatingMemberRef = useRef<number | null>(null);
+  const isCreatingShareLinkRef = useRef(false);
+  const revokingLinkIdRef = useRef<number | null>(null);
   const [renameTargetFile, setRenameTargetFile] = useState<WorkspaceFile | null>(null);
   const [isSaveAsOpen, setIsSaveAsOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
-  const [placeholderSection, setPlaceholderSection] = useState<string | null>(null);
+  const [isProjectsSwitcherOpen, setIsProjectsSwitcherOpen] = useState(false);
+  const [switcherProjects, setSwitcherProjects] = useState<DashboardProject[]>([]);
+  const [isSwitcherLoading, setIsSwitcherLoading] = useState(false);
+  const [switcherError, setSwitcherError] = useState<string | null>(null);
 
-  const [notifications, setNotifications] = useState<WorkspaceNotification[]>([
-    {
-      id: 'notif-1',
-      title: 'Monaco Editor ready',
-      description: 'Syntax highlighting, IntelliSense snippets, and local mock compiler active.',
-      time: 'Just now',
-      read: false,
-    },
-  ]);
+  const [notifications, setNotifications] = useState<WorkspaceNotification[]>([]);
 
   const editorRef = useRef<MonacoCodeEditorHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -494,25 +644,18 @@ function WorkspaceInner({
       const drag = dragStateRef.current;
       if (!drag) return;
 
-      if (drag.type === 'explorer') {
-        const delta = event.clientX - drag.startPos;
-        setPreferences((prev) => ({
-          ...prev,
-          explorerWidth: clamp(drag.startSize + delta, 180, 340),
-        }));
-      } else if (drag.type === 'compiler') {
-        const delta = drag.startPos - event.clientX;
-        setPreferences((prev) => ({
-          ...prev,
-          compilerWidth: clamp(drag.startSize + delta, 270, 520),
-        }));
-      } else if (drag.type === 'terminal') {
-        const delta = drag.startPos - event.clientY;
-        setPreferences((prev) => ({
-          ...prev,
-          terminalHeight: clamp(drag.startSize + delta, 100, 340),
-        }));
-      }
+      const currentPos = drag.type === 'terminal' ? event.clientY : event.clientX;
+      const nextSize = computePointerResizeSize(
+        drag.type,
+        drag.startSize,
+        drag.startPos,
+        currentPos
+      );
+      const prefKey = PANEL_SIZE_BOUNDS[drag.type].preferenceKey;
+      setPreferences((prev) => ({
+        ...prev,
+        [prefKey]: nextSize,
+      }));
     };
 
     const handlePointerUp = () => {
@@ -524,19 +667,44 @@ function WorkspaceInner({
 
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
   }, []);
 
   const startResize = (
-    type: 'explorer' | 'compiler' | 'terminal',
+    type: ResizablePanelId,
     clientPos: number,
     startSize: number
   ) => {
     dragStateRef.current = { type, startPos: clientPos, startSize };
     setDraggingHandle(type);
+  };
+
+  const handleResizeSeparatorKeyDown = (
+    panel: ResizablePanelId,
+    currentSize: number,
+    event: React.KeyboardEvent<HTMLDivElement>
+  ) => {
+    const nextSize = resolveSeparatorKeyResize(panel, currentSize, event.key, event.shiftKey);
+    if (nextSize === null) return;
+    event.preventDefault();
+    const prefKey = PANEL_SIZE_BOUNDS[panel].preferenceKey;
+    setPreferences((prev) => ({
+      ...prev,
+      [prefKey]: nextSize,
+    }));
+  };
+
+  const resetPanelSize = (panel: ResizablePanelId) => {
+    const { preferenceKey, defaultSize } = PANEL_SIZE_BOUNDS[panel];
+    setPreferences((prev) => ({
+      ...prev,
+      [preferenceKey]: defaultSize,
+    }));
   };
 
   const handleSelectFile = useCallback(
@@ -555,36 +723,135 @@ function WorkspaceInner({
     [selectLanguage]
   );
 
+  const collaborationStatus = useMemo(
+    () =>
+      assessCollaborationStatus({
+        projectId: activeProject?.id ?? projectIdParam,
+        permissions,
+        activeConflictCount: Object.keys(fileConflictsById).length,
+      }),
+    [activeProject?.id, projectIdParam, permissions, fileConflictsById]
+  );
+
+  const activeFileConflict = activeFileId ? (fileConflictsById[activeFileId] ?? null) : null;
+
+  useEffect(() => {
+    if (!permissions.canCreateFiles) setIsNewFileOpen(false);
+    if (!permissions.canCreateFolders) setNewFolderParentId(undefined);
+    if (!permissions.canUploadFiles) setIsUploadModalOpen(false);
+    if (!permissions.canRenameFiles) setRenameTargetFile(null);
+    if (!permissions.canMoveFiles) setMoveTargetFile(null);
+    if (!permissions.canSaveFiles || !permissions.canCreateFiles) setIsSaveAsOpen(false);
+  }, [
+    permissions.canCreateFiles,
+    permissions.canCreateFolders,
+    permissions.canUploadFiles,
+    permissions.canRenameFiles,
+    permissions.canMoveFiles,
+    permissions.canSaveFiles,
+  ]);
+
+  const warnBlockedAction = useCallback(
+    (actionDescription: string) => {
+      const msg = getPermissionBlockedMessage(permissions, actionDescription);
+      appendConsoleLog('warn', 'permissions', msg);
+      notify({ variant: 'warning', message: msg });
+    },
+    [permissions, appendConsoleLog, notify]
+  );
+
+  const openNewFileModal = useCallback(() => {
+    if (!permissions.canCreateFiles) {
+      warnBlockedAction('create files');
+      return;
+    }
+    setIsNewFileOpen(true);
+  }, [permissions.canCreateFiles, warnBlockedAction]);
+
+  const openRenameFileModal = useCallback(
+    (file: WorkspaceFile) => {
+      if (!permissions.canRenameFiles) {
+        warnBlockedAction('rename files');
+        return;
+      }
+      setRenameTargetFile(file);
+    },
+    [permissions.canRenameFiles, warnBlockedAction]
+  );
+
+  const openMoveFileModal = useCallback(
+    (file: WorkspaceFile) => {
+      if (!permissions.canMoveFiles) {
+        warnBlockedAction('move files');
+        return;
+      }
+      setMoveTargetFile(file);
+    },
+    [permissions.canMoveFiles, warnBlockedAction]
+  );
+
+  const openSaveAsModal = useCallback(() => {
+    if (!permissions.canSaveFiles || !permissions.canCreateFiles) {
+      warnBlockedAction('save new file copies');
+      return;
+    }
+    if (activeFile) setIsSaveAsOpen(true);
+  }, [permissions.canSaveFiles, permissions.canCreateFiles, activeFile, warnBlockedAction]);
+
+  const triggerLocalFilePicker = useCallback(() => {
+    if (!permissions.canCreateFiles) {
+      warnBlockedAction('import local files');
+      return;
+    }
+    fileInputRef.current?.click();
+  }, [permissions.canCreateFiles, warnBlockedAction]);
+
   const handleLocalFileSelected = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    if (!permissions.canCreateFiles) {
+      warnBlockedAction('import local files');
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = () => {
       const content = typeof reader.result === 'string' ? reader.result : '';
       openLocalFile(file.name, content).then((opened) => {
-      if (opened) {
-        setMobileView('editor');
-      }
-    });
-      setMobileView('editor');
+        if (opened) {
+          setMobileView('editor');
+        }
+      });
     };
     reader.readAsText(file);
   };
 
   const handleFormatCode = useCallback(async () => {
+    if (!permissions.canFormatCode) {
+      warnBlockedAction('format code');
+      return;
+    }
     if (!activeFile) {
       notify({ variant: 'warning', message: 'Open a file before formatting.' });
       return;
     }
 
     try {
-      const formattedByMonaco = await editorRef.current?.formatDocument();
-      if (formattedByMonaco) {
-        appendConsoleLog('info', 'editor', `Formatted ${activeFile.name} with Monaco formatter.`);
-        notify({ variant: 'success', message: `Formatted ${activeFile.name}` });
-        return;
+      if (MONACO_WORKER_FORMAT_LANGUAGES.has(activeFile.languageId)) {
+        const formattedByMonaco = await editorRef.current?.formatDocument();
+        if (formattedByMonaco) {
+          appendConsoleLog(
+            'info',
+            'editor',
+            `Formatted ${activeFile.name} using Monaco's built-in ${activeFile.languageId.toUpperCase()} language formatter.`
+          );
+          notify({
+            variant: 'success',
+            message: `Formatted ${activeFile.name} with Monaco ${activeFile.languageId.toUpperCase()} formatter.`,
+          });
+          return;
+        }
       }
 
       const localOutcome = formatWithLocalFormatter(
@@ -603,12 +870,21 @@ function WorkspaceInner({
         editorRef.current?.applyFormattedContent(localOutcome.content);
       }
 
+      if (localOutcome.status === 'partial') {
+        appendConsoleLog('warn', 'editor', `${activeFile.name}: ${localOutcome.message}`);
+        notify({
+          variant: 'warning',
+          message: localOutcome.message,
+        });
+        return;
+      }
+
       appendConsoleLog('info', 'editor', `${activeFile.name}: ${localOutcome.message}`);
       notify({
         variant: 'info',
         message: localOutcome.changed
           ? localOutcome.message
-          : `${activeFile.name} is already cleanly formatted.`,
+          : `${activeFile.name} is already indented. (${localOutcome.missingTool} backend formatter unavailable)`,
       });
     } catch (error) {
       const message =
@@ -619,28 +895,45 @@ function WorkspaceInner({
   }, [activeFile, preferences.editorSettings.tabSize, appendConsoleLog, notify]);
 
   const handleRunCode = useCallback(async () => {
-    if (!activeFile || isRunning) return;
+    if (!activeFile || isDebugging) return;
+    const started = executionCoordinatorRef.current.begin(activeFile.id);
+    if (!started) return;
+    const { executionId, signal } = started;
+    const targetFile = activeFile;
     setIsRunning(true);
+    setIsStopping(false);
+    setCompilerResultsByFile((prev) => clearFileExecutionResult(prev, targetFile.id));
+    clearCompilerProblems(targetFile.id);
     setPreferences((prev) => ({ ...prev, isCompilerCollapsed: false }));
     appendConsoleLog(
       'info',
       'compiler',
-      `Running ${activeFile.name} (${activeFile.compilerVersion})...`
+      `Running ${targetFile.name} (${targetFile.compilerVersion})...`
     );
 
+    const useProxy = Boolean(isApiConfigured() && accessToken);
+    const resolvedProjectIdStr = activeProject?.id ?? projectIdParam;
+    const numericProjectId =
+      resolvedProjectIdStr && /^\d+$/.test(resolvedProjectIdStr)
+        ? Number.parseInt(resolvedProjectIdStr, 10)
+        : undefined;
+
     try {
-      const numericProjectId =
-        activeProject?.id && /^\d+$/.test(activeProject.id)
-          ? Number.parseInt(activeProject.id, 10)
-          : undefined;
-      const result = await compilerService.execute(activeFile, stdin, {
+      const result = await compilerService.execute(targetFile, stdin, {
+        signal,
         accessToken,
         projectId: numericProjectId,
       });
-      setCompilerResult(result);
-      syncCompilerProblems(activeFile.id, result.problems);
+      if (!executionCoordinatorRef.current.isCurrent(executionId)) {
+        return;
+      }
+      setCompilerResultsByFile((prev) => setFileExecutionResult(prev, targetFile.id, result));
+      syncCompilerProblems(targetFile.id, result.problems);
 
-      if (result.status === 'error') {
+      if (result.executionStatus === 'cancelled') {
+        setCompilerTab('output');
+        appendConsoleLog('warn', 'compiler', result.stderr || CLIENT_CANCELLED_NOTICE);
+      } else if (result.status === 'error') {
         setCompilerTab('errors');
         const diagnostic =
           result.compileOutput?.trim() || result.stderr.trim() || 'Execution failed.';
@@ -649,22 +942,221 @@ function WorkspaceInner({
         setCompilerTab('output');
         const timingNote =
           result.durationMs !== null ? ` in ${result.durationMs} ms` : '';
+        const memoryNote =
+          typeof result.memoryKb === 'number' ? `, ${formatMemoryValue(result.memoryKb)}` : '';
         appendConsoleLog(
           'info',
           'compiler',
-          `Execution finished${timingNote} (${result.executionSource}).`
+          `Execution finished${timingNote}${memoryNote} (${result.executionSource}).`
         );
+        dashboardService.appendActivity({
+          type: 'code_executed',
+          projectId: resolvedProjectIdStr ?? undefined,
+          projectName: activeProject?.name ?? targetFile.name,
+          languageId: targetFile.languageId,
+          summary: `Executed ${targetFile.name} (${targetFile.compilerVersion})`,
+        });
       }
     } catch (error) {
-      const fallback = mapCompilerClientError(error, activeFile);
-      syncCompilerProblems(activeFile.id, fallback.problems);
-      setCompilerResult(fallback);
-      setCompilerTab('errors');
-      appendConsoleLog('error', 'compiler', fallback.stderr || 'Compiler error.');
+      if (!executionCoordinatorRef.current.isCurrent(executionId)) {
+        return;
+      }
+      const fallback = mapCompilerClientError(error, targetFile, { viaProxy: useProxy });
+      syncCompilerProblems(targetFile.id, fallback.problems);
+      setCompilerResultsByFile((prev) => setFileExecutionResult(prev, targetFile.id, fallback));
+      setCompilerTab(fallback.executionStatus === 'cancelled' ? 'output' : 'errors');
+      appendConsoleLog(
+        fallback.executionStatus === 'cancelled' ? 'warn' : 'error',
+        'compiler',
+        fallback.stderr || 'Compiler error.'
+      );
     } finally {
-      setIsRunning(false);
+      if (executionCoordinatorRef.current.finish(executionId)) {
+        setIsRunning(false);
+        setIsStopping(false);
+      }
     }
-  }, [activeFile, activeProject?.id, accessToken, isRunning, stdin, appendConsoleLog, syncCompilerProblems]);
+  }, [
+    activeFile,
+    activeProject?.id,
+    projectIdParam,
+    accessToken,
+    isDebugging,
+    stdin,
+    appendConsoleLog,
+    clearCompilerProblems,
+    syncCompilerProblems,
+  ]);
+
+  const handleStopCode = useCallback(() => {
+    const stopOutcome = executionCoordinatorRef.current.cancel();
+    if (!stopOutcome.cancelled) {
+      return;
+    }
+
+    setIsRunning(false);
+    setIsStopping(false);
+    const targetFileId = stopOutcome.targetFileId ?? activeFileId;
+    const targetFile = files.find((file) => file.id === targetFileId) ?? activeFile;
+    if (targetFile) {
+      clearCompilerProblems(targetFile.id);
+      setCompilerResultsByFile((prev) =>
+        setFileExecutionResult(
+          prev,
+          targetFile.id,
+          createCancelledCompilerResult(targetFile, CLIENT_CANCELLED_NOTICE)
+        )
+      );
+    }
+    setCompilerTab('output');
+    appendConsoleLog('warn', 'compiler', CLIENT_CANCELLED_NOTICE);
+  }, [activeFile, activeFileId, appendConsoleLog, clearCompilerProblems, files]);
+
+  const handleToggleBreakpoint = useCallback(
+    (line: number) => {
+      if (!activeFile || !isDebugSupportedLanguage(activeFile.languageId)) {
+        return;
+      }
+      const lineCount = activeFile.content.split(/\r\n|\r|\n/).length;
+      const existing = breakpointsByFile[activeFile.id] ?? [];
+      const next = toggleBreakpointLine(existing, line, lineCount);
+      setBreakpointErrorByFile((prev) => ({
+        ...prev,
+        [activeFile.id]: next.error ?? null,
+      }));
+      if (!next.error) {
+        setBreakpointsByFile((prev) => ({
+          ...prev,
+          [activeFile.id]: next.breakpoints,
+        }));
+      }
+    },
+    [activeFile, breakpointsByFile]
+  );
+
+  const handleClearBreakpoints = useCallback(() => {
+    if (!activeFile) return;
+    setBreakpointsByFile((prev) => ({ ...prev, [activeFile.id]: [] }));
+    setBreakpointErrorByFile((prev) => ({ ...prev, [activeFile.id]: null }));
+  }, [activeFile]);
+
+  const handleDebugCode = useCallback(async () => {
+    if (!activeFile || isRunning) return;
+    if (!debuggerService.isLanguageSupported(activeFile.languageId)) {
+      notify({
+        variant: 'info',
+        message: 'Sandboxed debugging is currently supported for Python files only.',
+      });
+      return;
+    }
+
+    const started = debugCoordinatorRef.current.begin(activeFile.id);
+    if (!started) return;
+    const { executionId: debugId, signal } = started;
+    const targetFile = activeFile;
+
+    const normalized = normalizeBreakpointsForContent(
+      breakpointsByFile[targetFile.id] ?? [],
+      targetFile.content
+    );
+    if (normalized.removedLines.length > 0) {
+      setBreakpointsByFile((prev) => ({
+        ...prev,
+        [targetFile.id]: normalized.breakpoints,
+      }));
+    }
+    setBreakpointErrorByFile((prev) => ({ ...prev, [targetFile.id]: null }));
+
+    setIsDebugging(true);
+    setDebugResultsByFile((prev) => clearFileDebugResult(prev, targetFile.id));
+    setSelectedDebugStepByFile((prev) => ({ ...prev, [targetFile.id]: 0 }));
+    setCompilerTab('debug');
+    setPreferences((prev) => ({ ...prev, isCompilerCollapsed: false }));
+    appendConsoleLog(
+      'info',
+      'debugger',
+      `Debugging ${targetFile.name} with ${normalized.breakpoints.length} breakpoint(s)...`
+    );
+
+    try {
+      const resolvedProjectIdStr = activeProject?.id ?? projectIdParam;
+      const numericProjectId =
+        resolvedProjectIdStr && /^\d+$/.test(resolvedProjectIdStr)
+          ? Number.parseInt(resolvedProjectIdStr, 10)
+          : undefined;
+      const result = await debuggerService.runDebugSession(
+        targetFile,
+        normalized.breakpoints,
+        stdin,
+        {
+          signal,
+          accessToken,
+          projectId: numericProjectId,
+        }
+      );
+      if (!debugCoordinatorRef.current.isCurrent(debugId)) {
+        return;
+      }
+
+      setDebugResultsByFile((prev) => setFileDebugResult(prev, targetFile.id, result));
+      setSelectedDebugStepByFile((prev) => ({ ...prev, [targetFile.id]: 0 }));
+
+      if (result.events.length > 0) {
+        editorRef.current?.revealPosition(result.events[0].line, 1);
+      }
+
+      if (result.status === 'success') {
+        const timingNote = result.durationMs !== null ? ` in ${result.durationMs} ms` : '';
+        appendConsoleLog(
+          'info',
+          'debugger',
+          `Debug session finished${timingNote} (${result.events.length} trace events).`
+        );
+      } else if (result.executionStatus === 'endpoint_unavailable') {
+        appendConsoleLog('warn', 'debugger', result.stderr);
+      } else {
+        appendConsoleLog('error', 'debugger', result.stderr || 'Debugger session failed.');
+      }
+    } finally {
+      if (debugCoordinatorRef.current.finish(debugId)) {
+        setIsDebugging(false);
+      }
+    }
+  }, [activeFile, activeProject?.id, projectIdParam, accessToken, appendConsoleLog, breakpointsByFile, isRunning, notify, stdin]);
+
+  const handleSelectDebugStep = useCallback(
+    (stepIndex: number) => {
+      if (!activeFile) return;
+      const debugResult = debugResultsByFile[activeFile.id];
+      if (!debugResult || debugResult.events.length === 0) return;
+      const bounded = Math.min(Math.max(0, stepIndex), debugResult.events.length - 1);
+      setSelectedDebugStepByFile((prev) => ({ ...prev, [activeFile.id]: bounded }));
+      const evt = debugResult.events[bounded];
+      if (evt) {
+        editorRef.current?.revealPosition(evt.line, 1);
+      }
+    },
+    [activeFile, debugResultsByFile]
+  );
+
+  // Clean up stale debug & execution metric state on file deletion or switching off Python
+  useEffect(() => {
+    const validIds = new Set(files.map((f) => f.id));
+    setCompilerResultsByFile((prev) => pruneCompilerResultsByFileIds(prev, validIds));
+    setBreakpointsByFile((prev) => pruneDebugMapByFileIds(prev, validIds));
+    setBreakpointErrorByFile((prev) => pruneDebugMapByFileIds(prev, validIds));
+    setDebugResultsByFile((prev) => pruneDebugMapByFileIds(prev, validIds));
+    setSelectedDebugStepByFile((prev) => pruneDebugMapByFileIds(prev, validIds));
+  }, [files]);
+
+  useEffect(() => {
+    if (compilerTab === 'input' && (activeFile?.languageId === 'html' || activeFile?.languageId === 'css')) {
+      setCompilerTab('output');
+    }
+    if (compilerTab === 'debug' && (!activeFile || !isDebugSupportedLanguage(activeFile.languageId))) {
+      setCompilerTab('output');
+    }
+  }, [activeFile, compilerTab]);
 
   // Terminal commands
   const handleTerminalCommand = useCallback(
@@ -686,17 +1178,33 @@ function WorkspaceInner({
 
       if (lower === 'help') {
         responseText =
-          'Available local commands: help, ls, pwd, lang, run, status, clear';
+          'Available workspace commands: help, ls, pwd, lang, project, whoami, env, run, status, clear';
       } else if (lower === 'ls') {
         responseText = files.length
           ? files.map((f) => (f.id === activeFileId ? `* ${f.name}` : `  ${f.name}`)).join('\n')
           : '(no files in workspace)';
       } else if (lower === 'pwd') {
-        responseText = '/workspace';
+        responseText = projectIdParam ? `/workspace/projects/${projectIdParam}` : '/workspace/scratchpad';
       } else if (lower === 'lang') {
         responseText = activeFile
           ? `${getLanguageById(activeFile.languageId).name} — ${activeFile.compilerVersion}`
           : 'No active file';
+      } else if (lower === 'project') {
+        responseText = activeProject
+          ? `${activeProject.name} (ID: ${activeProject.id}, source: ${activeProject.source ?? 'local'})`
+          : projectIdParam
+            ? `Project #${projectIdParam}`
+            : 'Quick Scratchpad (browser local storage)';
+      } else if (lower === 'whoami') {
+        responseText = sessionUser?.email
+          ? `${sessionUser.fullName ?? 'Developer'} <${sessionUser.email}>`
+          : 'Guest local session';
+      } else if (lower === 'env') {
+        responseText = `Backend API: ${isApiConfigured() ? 'configured' : 'unset'} | Compiler API: ${
+          compilerService.isCompilerEngineConfigured()
+            ? compilerService.getCompilerEngineUrl()
+            : 'unset (compiler unavailable)'
+        }`;
       } else if (lower === 'status') {
         const totalProblems = monacoProblems.length + compilerProblems.length;
         responseText = `Files: ${files.length} | Tabs: ${openTabs.length} | Problems: ${totalProblems} | Save: ${saveStatus}`;
@@ -723,6 +1231,10 @@ function WorkspaceInner({
       openTabs.length,
       activeFileId,
       activeFile,
+      activeProject,
+      projectIdParam,
+      sessionUser?.fullName,
+      sessionUser?.email,
       monacoProblems.length,
       compilerProblems.length,
       saveStatus,
@@ -852,20 +1364,44 @@ function WorkspaceInner({
           setIsShortcutsOpen(true);
           break;
         case 'projects':
-          setPlaceholderSection('My Projects');
+          setIsProjectsSwitcherOpen(true);
+          setIsSwitcherLoading(true);
+          setSwitcherError(null);
+          void dashboardService
+            .listProjects()
+            .then((items) => setSwitcherProjects(items))
+            .catch((err) =>
+              setSwitcherError(err instanceof Error ? err.message : 'Unable to load projects.')
+            )
+            .finally(() => setIsSwitcherLoading(false));
           break;
         case 'files':
-          setPlaceholderSection('My Files');
+          setPreferences((prev) => ({
+            ...prev,
+            isEditorExpanded: false,
+            isExplorerCollapsed: false,
+          }));
+          setMobileView('explorer');
           break;
         case 'activity':
-          setPlaceholderSection('Activity');
+          navigate('/activity', {
+            state: {
+              ...(sessionUser ? { registration: sessionUser } : {}),
+              fromProjectId: activeProject?.id ?? projectIdParam ?? undefined,
+            },
+          });
           break;
         case 'achievements':
-          setPlaceholderSection('Achievements');
+          navigate('/achievements', {
+            state: {
+              ...(sessionUser ? { registration: sessionUser } : {}),
+              fromProjectId: activeProject?.id ?? projectIdParam ?? undefined,
+            },
+          });
           break;
       }
     },
-    [navigate, routeState]
+    [navigate, sessionUser, activeProject?.id, projectIdParam]
   );
 
   // Global keyboard shortcuts
@@ -911,7 +1447,7 @@ function WorkspaceInner({
 
       if (isMod && event.altKey && event.key.toLowerCase() === 'n') {
         event.preventDefault();
-        setIsNewFileOpen(true);
+        openNewFileModal();
         return;
       }
 
@@ -938,7 +1474,11 @@ function WorkspaceInner({
         }
         if (lower === 'h') {
           event.preventDefault();
-          editorRef.current?.triggerReplace();
+          if (permissions.canEditFiles) {
+            editorRef.current?.triggerReplace();
+          } else {
+            editorRef.current?.triggerFind();
+          }
           return;
         }
       }
@@ -960,6 +1500,8 @@ function WorkspaceInner({
     saveFile,
     handleRunCode,
     handleFormatCode,
+    openNewFileModal,
+    permissions.canEditFiles,
     zoomInEditor,
     zoomOutEditor,
     resetEditorZoom,
@@ -969,8 +1511,441 @@ function WorkspaceInner({
     mobileView,
   ]);
 
-  const commandPaletteItems = useMemo<CommandItem[]>(
-    () => [
+  const openNewFolderModal = useCallback(
+    (parentId?: number | null) => {
+      if (!permissions.canCreateFolders) {
+        warnBlockedAction('create folders');
+        return;
+      }
+      setNewFolderParentId(parentId !== undefined ? parentId : selectedFolderId);
+    },
+    [selectedFolderId, permissions.canCreateFolders, warnBlockedAction]
+  );
+
+  const openUploadModal = useCallback(
+    (targetId?: string | number | null) => {
+      if (!permissions.canUploadFiles) {
+        warnBlockedAction('upload files');
+        return;
+      }
+      const resolved =
+        targetId !== undefined
+          ? targetId !== null
+            ? String(targetId)
+            : null
+          : selectedFolderId !== null
+            ? String(selectedFolderId)
+            : null;
+      setUploadTargetFolderId(resolved);
+      setIsUploadModalOpen(true);
+    },
+    [selectedFolderId, permissions.canUploadFiles, warnBlockedAction]
+  );
+
+  const loadSharingOverview = useCallback(async () => {
+    const requestId = ++shareLoadRequestIdRef.current;
+    setIsLoadingSharing(true);
+    try {
+      const overview = await sharingService.loadProjectSharingOverview({
+        projectId: activeProject?.id ?? projectIdParam,
+        projectName: activeProject?.name,
+        projectSource: activeProject?.source,
+        projectOwnerId: activeProject?.ownerId,
+        currentUserId: authUser?.id,
+        accessToken,
+      });
+      if (shareLoadRequestIdRef.current === requestId) {
+        setSharingOverview(overview);
+      }
+    } finally {
+      if (shareLoadRequestIdRef.current === requestId) {
+        setIsLoadingSharing(false);
+      }
+    }
+  }, [
+    activeProject?.id,
+    activeProject?.name,
+    activeProject?.source,
+    activeProject?.ownerId,
+    projectIdParam,
+    authUser?.id,
+    accessToken,
+  ]);
+
+  const openShareModal = useCallback(() => {
+    setCollaboratorFeedback(null);
+    setShareLinkFeedback(null);
+    setCreatedShareLink(null);
+    setIsInvitingMember(false);
+    setMutatingMemberUserId(null);
+    setIsCreatingShareLink(false);
+    setRevokingLinkId(null);
+    isInvitingMemberRef.current = false;
+    mutatingMemberRef.current = null;
+    isCreatingShareLinkRef.current = false;
+    revokingLinkIdRef.current = null;
+    setIsShareModalOpen(true);
+    void loadSharingOverview();
+  }, [loadSharingOverview]);
+
+  const closeShareModal = useCallback(() => {
+    shareLoadRequestIdRef.current += 1;
+    isInvitingMemberRef.current = false;
+    mutatingMemberRef.current = null;
+    isCreatingShareLinkRef.current = false;
+    revokingLinkIdRef.current = null;
+    setIsLoadingSharing(false);
+    setIsInvitingMember(false);
+    setMutatingMemberUserId(null);
+    setIsCreatingShareLink(false);
+    setRevokingLinkId(null);
+    setCollaboratorFeedback(null);
+    setShareLinkFeedback(null);
+    setCreatedShareLink(null);
+    setIsShareModalOpen(false);
+  }, []);
+
+  const handleCreateShareLink = useCallback(
+    async (input: CreateShareLinkInput): Promise<CreatedShareLinkResult | null> => {
+      if (isCreatingShareLinkRef.current || revokingLinkIdRef.current !== null) {
+        return null;
+      }
+      if (
+        !permissions.canManageShareLinks ||
+        !canManageShareLinks(sharingOverview, permissions) ||
+        !sharingOverview?.projectId ||
+        !accessToken
+      ) {
+        const msg = 'Only the confirmed project owner can generate share links.';
+        setShareLinkFeedback({
+          type: 'error',
+          message: msg,
+          error: { kind: 'forbidden', statusCode: 403, message: msg, canRetry: false },
+        });
+        return null;
+      }
+
+      const sessionToken = shareLoadRequestIdRef.current;
+      isCreatingShareLinkRef.current = true;
+      setIsCreatingShareLink(true);
+      setShareLinkFeedback(null);
+
+      try {
+        const result = await sharingService.createProjectShareLink(
+          sharingOverview.projectId,
+          input
+        );
+        if (shareLoadRequestIdRef.current !== sessionToken) return null;
+
+        setSharingOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                shareLinks: {
+                  ...prev.shareLinks,
+                  items: upsertShareLinkInList(prev.shareLinks.items, result.link),
+                },
+              }
+            : prev
+        );
+        setCreatedShareLink(result);
+        const successMsg = result.shareUrl
+          ? `Created ${result.link.permission} share link #${result.link.id}.`
+          : `Created ${result.link.permission} share link #${result.link.id} (one-time token issued).`;
+        setShareLinkFeedback({ type: 'success', message: successMsg });
+        notify({ variant: 'success', message: successMsg });
+        return result;
+      } catch (error) {
+        if (shareLoadRequestIdRef.current !== sessionToken) return null;
+        const classified = classifySharingError(error, 'share link creation');
+        const safeMessage = sanitizeShareLinkErrorMessage(classified.message);
+        setShareLinkFeedback({
+          type: 'error',
+          message: safeMessage,
+          error: { ...classified, message: safeMessage },
+        });
+        notify({ variant: 'error', message: safeMessage });
+        return null;
+      } finally {
+        if (shareLoadRequestIdRef.current === sessionToken) {
+          isCreatingShareLinkRef.current = false;
+          setIsCreatingShareLink(false);
+        }
+      }
+    },
+    [sharingOverview, accessToken, notify, permissions]
+  );
+
+  const handleRevokeShareLink = useCallback(
+    async (linkId: number): Promise<boolean> => {
+      if (isCreatingShareLinkRef.current || revokingLinkIdRef.current !== null) {
+        return false;
+      }
+      if (
+        !permissions.canManageShareLinks ||
+        !canManageShareLinks(sharingOverview, permissions) ||
+        !sharingOverview?.projectId ||
+        !accessToken
+      ) {
+        const msg = 'Only the confirmed project owner can revoke share links.';
+        setShareLinkFeedback({
+          type: 'error',
+          message: msg,
+          error: { kind: 'forbidden', statusCode: 403, message: msg, canRetry: false },
+        });
+        return false;
+      }
+
+      const sessionToken = shareLoadRequestIdRef.current;
+      revokingLinkIdRef.current = linkId;
+      setRevokingLinkId(linkId);
+      setShareLinkFeedback(null);
+
+      try {
+        const revoked = await sharingService.revokeProjectShareLink(
+          sharingOverview.projectId,
+          linkId
+        );
+        if (shareLoadRequestIdRef.current !== sessionToken) return false;
+
+        setSharingOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                shareLinks: {
+                  ...prev.shareLinks,
+                  items: upsertShareLinkInList(prev.shareLinks.items, revoked),
+                },
+              }
+            : prev
+        );
+        setCreatedShareLink((prev) => (prev && prev.link.id === linkId ? null : prev));
+        const successMsg = `Share link #${linkId} revoked.`;
+        setShareLinkFeedback({ type: 'success', message: successMsg });
+        notify({ variant: 'info', message: successMsg });
+        return true;
+      } catch (error) {
+        if (shareLoadRequestIdRef.current !== sessionToken) return false;
+        const classified = classifySharingError(error, 'share link revocation');
+        setShareLinkFeedback({
+          type: 'error',
+          message: classified.message,
+          error: classified,
+        });
+        notify({ variant: 'error', message: classified.message });
+        return false;
+      } finally {
+        if (shareLoadRequestIdRef.current === sessionToken) {
+          revokingLinkIdRef.current = null;
+          setRevokingLinkId(null);
+        }
+      }
+    },
+    [sharingOverview, accessToken, notify, permissions]
+  );
+
+  const handleInviteCollaborator = useCallback(
+    async (input: InviteCollaboratorInput): Promise<boolean> => {
+      if (isInvitingMemberRef.current || mutatingMemberRef.current !== null) {
+        return false;
+      }
+      if (
+        !permissions.canManageCollaborators ||
+        !canManageCollaborators(sharingOverview) ||
+        !sharingOverview?.projectId ||
+        !accessToken
+      ) {
+        const msg = 'Only the confirmed project owner can invite collaborators.';
+        setCollaboratorFeedback({
+          type: 'error',
+          message: msg,
+          error: { kind: 'forbidden', statusCode: 403, message: msg, canRetry: false },
+        });
+        return false;
+      }
+
+      const sessionToken = shareLoadRequestIdRef.current;
+      isInvitingMemberRef.current = true;
+      setIsInvitingMember(true);
+      setCollaboratorFeedback(null);
+
+      try {
+        const invited = await sharingService.inviteProjectMember(sharingOverview.projectId, input);
+        if (shareLoadRequestIdRef.current !== sessionToken) return false;
+
+        setSharingOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                members: {
+                  ...prev.members,
+                  items: upsertCollaboratorInList(prev.members.items, invited),
+                },
+              }
+            : prev
+        );
+        const identity =
+          invited.userEmail || invited.userName || `User #${invited.userId}`;
+        const successMsg = `Invited ${identity} as ${invited.role}.`;
+        setCollaboratorFeedback({ type: 'success', message: successMsg });
+        notify({ variant: 'success', message: successMsg });
+        return true;
+      } catch (error) {
+        if (shareLoadRequestIdRef.current !== sessionToken) return false;
+        const classified = classifySharingError(error, 'collaborator invitation');
+        setCollaboratorFeedback({
+          type: 'error',
+          message: classified.message,
+          error: classified,
+        });
+        notify({ variant: 'error', message: classified.message });
+        return false;
+      } finally {
+        if (shareLoadRequestIdRef.current === sessionToken) {
+          isInvitingMemberRef.current = false;
+          setIsInvitingMember(false);
+        }
+      }
+    },
+    [sharingOverview, accessToken, notify, permissions.canManageCollaborators]
+  );
+
+  const handleUpdateCollaboratorRole = useCallback(
+    async (userId: number, role: CollaboratorRole): Promise<boolean> => {
+      if (isInvitingMemberRef.current || mutatingMemberRef.current !== null) {
+        return false;
+      }
+      if (
+        !permissions.canManageCollaborators ||
+        !canManageCollaborators(sharingOverview) ||
+        !sharingOverview?.projectId ||
+        !accessToken
+      ) {
+        const msg = 'Only the confirmed project owner can update collaborator roles.';
+        setCollaboratorFeedback({
+          type: 'error',
+          message: msg,
+          error: { kind: 'forbidden', statusCode: 403, message: msg, canRetry: false },
+        });
+        return false;
+      }
+
+      const sessionToken = shareLoadRequestIdRef.current;
+      mutatingMemberRef.current = userId;
+      setMutatingMemberUserId(userId);
+      setCollaboratorFeedback(null);
+
+      try {
+        const updated = await sharingService.updateProjectMemberRole(
+          sharingOverview.projectId,
+          userId,
+          role
+        );
+        if (shareLoadRequestIdRef.current !== sessionToken) return false;
+
+        setSharingOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                members: {
+                  ...prev.members,
+                  items: upsertCollaboratorInList(prev.members.items, updated),
+                },
+              }
+            : prev
+        );
+        const identity =
+          updated.userEmail || updated.userName || `User #${updated.userId}`;
+        const successMsg = `Updated role for ${identity} to ${updated.role}.`;
+        setCollaboratorFeedback({ type: 'success', message: successMsg });
+        notify({ variant: 'success', message: successMsg });
+        return true;
+      } catch (error) {
+        if (shareLoadRequestIdRef.current !== sessionToken) return false;
+        const classified = classifySharingError(error, 'collaborator role update');
+        setCollaboratorFeedback({
+          type: 'error',
+          message: classified.message,
+          error: classified,
+        });
+        notify({ variant: 'error', message: classified.message });
+        return false;
+      } finally {
+        if (shareLoadRequestIdRef.current === sessionToken) {
+          mutatingMemberRef.current = null;
+          setMutatingMemberUserId(null);
+        }
+      }
+    },
+    [sharingOverview, accessToken, notify, permissions.canManageCollaborators]
+  );
+
+  const handleRemoveCollaborator = useCallback(
+    async (userId: number): Promise<boolean> => {
+      if (isInvitingMemberRef.current || mutatingMemberRef.current !== null) {
+        return false;
+      }
+      if (
+        !permissions.canManageCollaborators ||
+        !canManageCollaborators(sharingOverview) ||
+        !sharingOverview?.projectId ||
+        !accessToken
+      ) {
+        const msg = 'Only the confirmed project owner can remove collaborators.';
+        setCollaboratorFeedback({
+          type: 'error',
+          message: msg,
+          error: { kind: 'forbidden', statusCode: 403, message: msg, canRetry: false },
+        });
+        return false;
+      }
+
+      const sessionToken = shareLoadRequestIdRef.current;
+      mutatingMemberRef.current = userId;
+      setMutatingMemberUserId(userId);
+      setCollaboratorFeedback(null);
+
+      try {
+        await sharingService.removeProjectMember(sharingOverview.projectId, userId);
+        if (shareLoadRequestIdRef.current !== sessionToken) return false;
+
+        setSharingOverview((prev) =>
+          prev
+            ? {
+                ...prev,
+                members: {
+                  ...prev.members,
+                  items: prev.members.items.filter((m) => m.userId !== userId),
+                },
+              }
+            : prev
+        );
+        const successMsg = 'Collaborator access removed.';
+        setCollaboratorFeedback({ type: 'success', message: successMsg });
+        notify({ variant: 'info', message: successMsg });
+        return true;
+      } catch (error) {
+        if (shareLoadRequestIdRef.current !== sessionToken) return false;
+        const classified = classifySharingError(error, 'collaborator removal');
+        setCollaboratorFeedback({
+          type: 'error',
+          message: classified.message,
+          error: classified,
+        });
+        notify({ variant: 'error', message: classified.message });
+        return false;
+      } finally {
+        if (shareLoadRequestIdRef.current === sessionToken) {
+          mutatingMemberRef.current = null;
+          setMutatingMemberUserId(null);
+        }
+      }
+    },
+    [sharingOverview, accessToken, notify, permissions.canManageCollaborators]
+  );
+
+  const commandPaletteItems = useMemo<CommandItem[]>(() => {
+    const items: CommandItem[] = [
       {
         id: 'cmd-run',
         label: 'Run Active File',
@@ -979,6 +1954,28 @@ function WorkspaceInner({
         icon: <Play className="h-3.5 w-3.5" />,
         action: () => void handleRunCode(),
       },
+      ...(activeFile && isDebugSupportedLanguage(activeFile.languageId)
+        ? [
+            {
+              id: 'cmd-debug',
+              label: 'Debug Active Python File',
+              category: 'Compiler',
+              icon: <Bug className="h-3.5 w-3.5" />,
+              action: () => void handleDebugCode(),
+            },
+          ]
+        : []),
+      ...(isRunning
+        ? [
+            {
+              id: 'cmd-stop',
+              label: 'Stop Active Execution (Client Abort)',
+              category: 'Compiler',
+              icon: <Square className="h-3.5 w-3.5" />,
+              action: handleStopCode,
+            },
+          ]
+        : []),
       {
         id: 'cmd-save',
         label: 'Save Active File',
@@ -1000,7 +1997,14 @@ function WorkspaceInner({
         category: 'File',
         shortcut: 'Ctrl+Alt+N',
         icon: <Plus className="h-3.5 w-3.5" />,
-        action: () => setIsNewFileOpen(true),
+        action: openNewFileModal,
+      },
+      {
+        id: 'cmd-new-folder',
+        label: 'New Folder',
+        category: 'File',
+        icon: <FolderPlus className="h-3.5 w-3.5" />,
+        action: () => openNewFolderModal(),
       },
       {
         id: 'cmd-rename',
@@ -1008,7 +2012,16 @@ function WorkspaceInner({
         category: 'File',
         icon: <Code2 className="h-3.5 w-3.5" />,
         action: () => {
-          if (activeFile) setRenameTargetFile(activeFile);
+          if (activeFile) openRenameFileModal(activeFile);
+        },
+      },
+      {
+        id: 'cmd-move-file',
+        label: 'Move Active File to Folder',
+        category: 'File',
+        icon: <FolderInput className="h-3.5 w-3.5" />,
+        action: () => {
+          if (activeFile) openMoveFileModal(activeFile);
         },
       },
       {
@@ -1016,7 +2029,28 @@ function WorkspaceInner({
         label: 'Open Local File...',
         category: 'File',
         icon: <FolderOpen className="h-3.5 w-3.5" />,
-        action: () => fileInputRef.current?.click(),
+        action: triggerLocalFilePicker,
+      },
+      {
+        id: 'cmd-upload-files',
+        label: 'Upload Files...',
+        category: 'File',
+        icon: <Upload className="h-3.5 w-3.5" />,
+        action: () => openUploadModal(),
+      },
+      {
+        id: 'cmd-export-zip',
+        label: 'Download Project as ZIP',
+        category: 'File',
+        icon: <Archive className="h-3.5 w-3.5" />,
+        action: () => void exportProjectZip(),
+      },
+      {
+        id: 'cmd-share-project',
+        label: 'Share Project...',
+        category: 'Project',
+        icon: <Share2 className="h-3.5 w-3.5" />,
+        action: openShareModal,
       },
       {
         id: 'cmd-find',
@@ -1130,33 +2164,45 @@ function WorkspaceInner({
         icon: <RotateCcw className="h-3.5 w-3.5" />,
         action: resetLayout,
       },
-    ],
-    [
-      handleRunCode,
-      saveFile,
-      saveAllFiles,
-      activeFile,
-      handleFormatCode,
-      preferences.editorSettings.minimap,
-      preferences.isSplitView,
-      preferences.isEditorExpanded,
-      toggleMinimap,
-      toggleSplitView,
-      toggleExplorer,
-      toggleCompiler,
-      toggleTerminal,
-      toggleExpandEditor,
-      isDesktopLayout,
-      isAiOpen,
-      mobileView,
-      toggleAiPanel,
-      toggleTheme,
-      zoomInEditor,
-      zoomOutEditor,
-      resetEditorZoom,
-      resetLayout,
-    ]
-  );
+    ];
+    return filterPaletteCommandsByPermissions(items, permissions);
+  }, [
+    handleRunCode,
+    handleDebugCode,
+    handleStopCode,
+    isRunning,
+    saveFile,
+    saveAllFiles,
+    openNewFileModal,
+    openNewFolderModal,
+    openRenameFileModal,
+    openMoveFileModal,
+    triggerLocalFilePicker,
+    openUploadModal,
+    exportProjectZip,
+    openShareModal,
+    activeFile,
+    handleFormatCode,
+    preferences.editorSettings.minimap,
+    preferences.isSplitView,
+    preferences.isEditorExpanded,
+    toggleMinimap,
+    toggleSplitView,
+    toggleExplorer,
+    toggleCompiler,
+    toggleTerminal,
+    toggleExpandEditor,
+    isDesktopLayout,
+    isAiOpen,
+    mobileView,
+    toggleAiPanel,
+    toggleTheme,
+    zoomInEditor,
+    zoomOutEditor,
+    resetEditorZoom,
+    resetLayout,
+    permissions,
+  ]);
 
   const renderEditorPane = (mobileMode: boolean) => (
     <main
@@ -1169,25 +2215,39 @@ function WorkspaceInner({
         files={openTabs}
         activeFileId={activeFileId}
         canReopenClosedTab={canReopenClosedTab}
+        canCreateFiles={permissions.canCreateFiles}
+        canRenameFiles={permissions.canRenameFiles}
+        readOnlyReason={permissions.indicator.bannerTitle ?? undefined}
         onSelectTab={handleSelectFile}
         onCloseTab={requestCloseTab}
-        onRenameTab={(file) => setRenameTargetFile(file)}
+        onRenameTab={openRenameFileModal}
         onReopenClosedTab={reopenClosedTab}
-        onNewFile={() => setIsNewFileOpen(true)}
+        onNewFile={openNewFileModal}
       />
 
       <EditorToolbar
         activeFile={activeFile}
         fontSize={preferences.editorSettings.fontSize}
         isRunning={isRunning}
+        isStopping={isStopping}
+        isDebugging={isDebugging}
         isEditorExpanded={preferences.isEditorExpanded}
         isExplorerCollapsed={preferences.isExplorerCollapsed}
         isCompilerCollapsed={preferences.isCompilerCollapsed}
         isMinimapEnabled={preferences.editorSettings.minimap}
         isSplitView={preferences.isSplitView}
+        canEditFiles={permissions.canEditFiles}
+        canFormatCode={permissions.canFormatCode}
+        canChangeCompilerVersion={permissions.canChangeCompilerVersion}
+        readOnlyReason={permissions.indicator.bannerTitle ?? undefined}
         onChangeCompilerVersion={updateFileCompiler}
         onRun={() => {
           void handleRunCode();
+          if (mobileMode) setMobileView('compiler');
+        }}
+        onStop={handleStopCode}
+        onDebug={() => {
+          void handleDebugCode();
           if (mobileMode) setMobileView('compiler');
         }}
         onUndo={() => editorRef.current?.undo()}
@@ -1203,6 +2263,17 @@ function WorkspaceInner({
         onToggleExpandEditor={toggleExpandEditor}
         onToggleExplorer={toggleExplorer}
         onToggleCompiler={toggleCompiler}
+      />
+
+      <EditorPermissionBanner permissions={permissions} onRetryRole={refreshPermissions} />
+
+      <FileConflictBanner
+        conflict={activeFileConflict}
+        isReloading={
+          activeFileConflict !== null && reloadingConflictFileId === activeFileConflict.fileId
+        }
+        onReloadFromServer={(fileId) => void reloadFileFromServer(fileId)}
+        onDismiss={dismissFileConflict}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1232,8 +2303,25 @@ function WorkspaceInner({
                 value={activeFile.content}
                 languageId={activeFile.languageId}
                 settings={preferences.editorSettings}
-                readOnly={activeFile.contentLoaded === false}
-                onChange={updateFileContent}
+                readOnly={activeFile.contentLoaded === false || !permissions.canEditFiles}
+                enableBreakpoints={isDebugSupportedLanguage(activeFile.languageId)}
+                breakpoints={breakpointsByFile[activeFile.id] ?? []}
+                activeDebugLine={(() => {
+                  if (!isDebugSupportedLanguage(activeFile.languageId)) return null;
+                  const debugRes = debugResultsByFile[activeFile.id];
+                  if (!debugRes || debugRes.events.length === 0) return null;
+                  const idx = Math.min(
+                    Math.max(0, selectedDebugStepByFile[activeFile.id] ?? 0),
+                    debugRes.events.length - 1
+                  );
+                  return debugRes.events[idx]?.line ?? null;
+                })()}
+                onToggleBreakpoint={handleToggleBreakpoint}
+                onChange={
+                  permissions.canEditFiles && activeFile.contentLoaded !== false
+                    ? updateFileContent
+                    : undefined
+                }
                 onCursorChange={(line, column) => setCursorPosition({ line, column })}
                 onSaveShortcut={() => void saveFile()}
                 onRunShortcut={() => void handleRunCode()}
@@ -1265,37 +2353,62 @@ function WorkspaceInner({
                     languageId={activeFile.languageId}
                     settings={preferences.editorSettings}
                     readOnly
+                    editorLabel="Split view code editor (Read-only)"
                     onCursorChange={() => {}}
                   />
                 </div>
               </div>
             ) : null}
           </>
+        ) : isRemoteLoading ? (
+          <div className="flex h-full w-full items-center justify-center p-4 sm:p-6">
+            <Spinner size="md" label="Loading project files from backend" />
+          </div>
+        ) : remoteLoadError ? (
+          <div className="flex h-full w-full items-center justify-center p-4 sm:p-6">
+            <EmptyState
+              icon={<FolderOpen className="h-6 w-6" />}
+              title="Unable to load project files"
+              description={remoteLoadError}
+              action={
+                <Button variant="primary" size="sm" onClick={() => void reloadRemoteFiles()}>
+                  Retry
+                </Button>
+              }
+            />
+          </div>
         ) : (
           <div className="flex h-full w-full items-center justify-center p-4 sm:p-6">
             <EmptyState
               icon={<Code2 className="h-6 w-6" />}
               title="No file open"
-              description="Create a new source file, pick a language, or open an existing workspace file."
+              description={
+                permissions.canCreateFiles
+                  ? 'Create a new source file, pick a language, or open an existing workspace file.'
+                  : permissions.indicator.bannerDescription ??
+                    'Select an existing file from the Explorer to inspect it in read-only mode.'
+              }
               action={
-                <>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    leftIcon={<Plus className="h-4 w-4" />}
-                    onClick={() => setIsNewFileOpen(true)}
-                  >
-                    New File
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    leftIcon={<FolderOpen className="h-4 w-4" />}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    Open Local File
-                  </Button>
-                </>
+                permissions.canCreateFiles ? (
+                  <>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      leftIcon={<Plus className="h-4 w-4" />}
+                      onClick={openNewFileModal}
+                    >
+                      New File
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      leftIcon={<FolderOpen className="h-4 w-4" />}
+                      onClick={triggerLocalFilePicker}
+                    >
+                      Open Local File
+                    </Button>
+                  </>
+                ) : undefined
               }
             />
           </div>
@@ -1309,7 +2422,7 @@ function WorkspaceInner({
       <input
         ref={fileInputRef}
         type="file"
-        accept=".c,.cpp,.cc,.h,.hpp,.py,.html,.htm,.css,.js,.jsx,.java,.txt"
+        accept={UPLOAD_ACCEPT_ATTR}
         onChange={handleLocalFileSelected}
         className="hidden"
         aria-hidden="true"
@@ -1318,9 +2431,25 @@ function WorkspaceInner({
       {/* A. Top Navigation Bar */}
       <WorkspaceHeader
         projectName={activeProject?.name}
-        activeFileName={activeFile?.name ?? 'Untitled'}
+        activeFileName={
+          activeFile
+            ? resolveFileDisplayPath(
+                activeFile,
+                folders.map((f) => ({
+                  id: String(f.id),
+                  name: f.name,
+                  parentFolderId: f.parent_folder_id != null ? String(f.parent_folder_id) : null,
+                  path: f.name,
+                  createdAt: Date.parse(f.created_at) || Date.now(),
+                  updatedAt: Date.parse(f.updated_at) || Date.now(),
+                }))
+              )
+            : 'Untitled'
+        }
         saveStatus={saveStatus}
+        cloudSync={cloudSync}
         preferences={preferences}
+        permissions={permissions}
         isAiOpen={isDesktopLayout ? isAiOpen : mobileView === 'ai'}
         notifications={notifications}
         userDisplayName={sessionUser?.fullName}
@@ -1330,16 +2459,25 @@ function WorkspaceInner({
             state: sessionUser ? { registration: sessionUser } : undefined,
           })
         }
-        onNewFile={() => setIsNewFileOpen(true)}
-        onOpenLocalFile={() => fileInputRef.current?.click()}
+        onRetrySync={() => void retrySync()}
+        onNewFile={openNewFileModal}
+        onNewFolder={() => openNewFolderModal()}
+        onUploadFiles={() => openUploadModal()}
+        onMoveFile={() => {
+          if (activeFile) openMoveFileModal(activeFile);
+        }}
+        canMoveFile={activeFile !== null && permissions.canMoveFiles}
+        onOpenLocalFile={triggerLocalFilePicker}
         onSaveFile={() => void saveFile()}
         onSaveAllFiles={() => void saveAllFiles()}
-        onSaveAsFile={() => {
-          if (activeFile) setIsSaveAsOpen(true);
-        }}
+        onSaveAsFile={openSaveAsModal}
         onReopenClosedTab={reopenClosedTab}
         canReopenClosedTab={canReopenClosedTab}
         onDownloadFile={downloadActiveFile}
+        onExportProjectZip={() => void exportProjectZip()}
+        isExportingZip={isExportingZip}
+        onShareProject={openShareModal}
+        onOpenGitHub={() => setIsGitHubModalOpen(true)}
         onToggleExplorer={toggleExplorer}
         onToggleCompiler={toggleCompiler}
         onToggleTerminal={toggleTerminal}
@@ -1356,7 +2494,7 @@ function WorkspaceInner({
       />
 
       {/* Tablet & Mobile Active Project Bar (< lg) */}
-      {activeProject ? (
+      {activeProject || permissions.mode === 'cloud' ? (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--ide-border)] bg-[var(--ide-surface)] px-3 py-1.5 text-xs lg:hidden">
           <div className="flex min-w-0 items-center gap-1.5 text-[var(--ide-muted)]">
             <button
@@ -1372,12 +2510,23 @@ function WorkspaceInner({
             </button>
             <span className="text-[var(--ide-subtle)]">/</span>
             <span className="truncate font-semibold text-[var(--ide-text)]">
-              {activeProject.name}
+              {activeProject?.name ?? (projectIdParam ? `Project #${projectIdParam}` : 'Workspace')}
             </span>
           </div>
-          <span className="shrink-0 rounded border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ide-muted)]">
-            {getLanguageById(activeProject.languageId).name}
-          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <RoleBadge permissions={permissions} compact />
+            <span
+              title={cloudSync.tooltip}
+              className="rounded border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ide-muted)]"
+            >
+              {cloudSync.statusBarLabel}
+            </span>
+            {activeProject ? (
+              <span className="rounded border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ide-muted)]">
+                {getLanguageById(activeProject.languageId).name}
+              </span>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -1493,36 +2642,67 @@ function WorkspaceInner({
                   <LanguageExplorer
                     selectedLanguageId={selectedLanguageId}
                     files={files}
-                    activeFileId={activeFileId}
-                    width={preferences.explorerWidth}
-                    isBackendProjectMode={isBackendProjectMode}
                     folders={folders}
                     expandedFolderIds={expandedFolderIds}
                     selectedFolderId={selectedFolderId}
+                    isBackendProjectMode={isBackendProjectMode}
+                    activeFileId={activeFileId}
+                    permissions={permissions}
+                    isExportingZip={isExportingZip}
+                    width={preferences.explorerWidth}
                     onSelectLanguage={handleSelectLanguage}
                     onSelectFile={handleSelectFile}
-                    onRenameFile={(file) => setRenameTargetFile(file)}
+                    onRenameFile={openRenameFileModal}
+                    onMoveFile={openMoveFileModal}
                     onDeleteFile={requestDeleteFile}
                     onNewFile={(folderId) => {
+                      if (!permissions.canCreateFiles) {
+                        warnBlockedAction('create files');
+                        return;
+                      }
                       setNewFileFolderId(folderId ?? null);
                       setIsNewFileOpen(true);
                     }}
                     onToggleFolder={toggleFolderExpanded}
                     onSelectFolder={setSelectedFolderId}
-                    onNewFolder={(parentId) => setNewFolderParentId(parentId)}
-                    onRenameFolder={(folder) => setRenameTargetFolder(folder)}
-                    onDeleteFolder={(folder) => setDeleteTargetFolder(folder)}
-                    onMoveFile={(file) => setMoveTargetFile(file)}
+                    onNewFolder={(parentId) => openNewFolderModal(parentId)}
+                    onRenameFolder={(folder) => {
+                      if (!permissions.canRenameFiles) {
+                        warnBlockedAction('rename folders');
+                        return;
+                      }
+                      setRenameTargetFolder(folder);
+                    }}
+                    onDeleteFolder={(folder) => {
+                      if (!permissions.canDeleteFiles) {
+                        warnBlockedAction('delete folders');
+                        return;
+                      }
+                      setDeleteTargetFolder(folder);
+                    }}
+                    onUploadFiles={(targetId) => openUploadModal(targetId)}
+                    onExportProjectZip={() => void exportProjectZip()}
+                    onExportFolderZip={(folderId) => void exportFolderZip(folderId)}
                     onCollapse={toggleExplorer}
                   />
                   <div
                     role="separator"
+                    tabIndex={0}
                     aria-orientation="vertical"
                     aria-label="Resize Languages panel"
+                    aria-valuemin={PANEL_SIZE_BOUNDS.explorer.min}
+                    aria-valuemax={PANEL_SIZE_BOUNDS.explorer.max}
+                    aria-valuenow={preferences.explorerWidth}
+                    aria-valuetext={`${preferences.explorerWidth} pixels`}
+                    title="Drag or use Left/Right arrows to resize (Shift for larger steps, Enter or double-click to reset)"
                     data-dragging={draggingHandle === 'explorer'}
                     onPointerDown={(e) =>
                       startResize('explorer', e.clientX, preferences.explorerWidth)
                     }
+                    onKeyDown={(e) =>
+                      handleResizeSeparatorKeyDown('explorer', preferences.explorerWidth, e)
+                    }
+                    onDoubleClick={() => resetPanelSize('explorer')}
                     className="cs-resize-handle-x mx-0.5 rounded-full"
                   />
                 </>
@@ -1536,12 +2716,22 @@ function WorkspaceInner({
                 <>
                   <div
                     role="separator"
+                    tabIndex={0}
                     aria-orientation="vertical"
                     aria-label="Resize Compiler panel"
+                    aria-valuemin={PANEL_SIZE_BOUNDS.compiler.min}
+                    aria-valuemax={PANEL_SIZE_BOUNDS.compiler.max}
+                    aria-valuenow={preferences.compilerWidth}
+                    aria-valuetext={`${preferences.compilerWidth} pixels`}
+                    title="Drag or use Left/Right arrows to resize (Shift for larger steps, Enter or double-click to reset)"
                     data-dragging={draggingHandle === 'compiler'}
                     onPointerDown={(e) =>
                       startResize('compiler', e.clientX, preferences.compilerWidth)
                     }
+                    onKeyDown={(e) =>
+                      handleResizeSeparatorKeyDown('compiler', preferences.compilerWidth, e)
+                    }
+                    onDoubleClick={() => resetPanelSize('compiler')}
                     className="cs-resize-handle-x mx-0.5 rounded-full"
                   />
                   <CompilerPanel
@@ -1549,13 +2739,36 @@ function WorkspaceInner({
                     activeTab={compilerTab}
                     stdin={stdin}
                     isRunning={isRunning}
+                    isStopping={isStopping}
+                    isDebugging={isDebugging}
                     result={compilerResult}
+                    breakpoints={activeFileId ? breakpointsByFile[activeFileId] ?? [] : []}
+                    debugResult={activeFileId ? debugResultsByFile[activeFileId] ?? null : null}
+                    selectedDebugStep={activeFileId ? selectedDebugStepByFile[activeFileId] ?? 0 : 0}
+                    breakpointError={activeFileId ? breakpointErrorByFile[activeFileId] ?? null : null}
                     width={preferences.compilerWidth}
                     onSelectTab={setCompilerTab}
                     onChangeCompilerVersion={updateFileCompiler}
                     onChangeStdin={setStdin}
                     onRun={() => void handleRunCode()}
-                    onClearOutput={() => setCompilerResult(null)}
+                    onStop={handleStopCode}
+                    onDebug={() => void handleDebugCode()}
+                    onToggleBreakpoint={handleToggleBreakpoint}
+                    onClearBreakpoints={handleClearBreakpoints}
+                    onSelectDebugStep={handleSelectDebugStep}
+                    onClearOutput={() => {
+                      if (activeFileId) {
+                        setCompilerResultsByFile((prev) =>
+                          clearFileExecutionResult(prev, activeFileId)
+                        );
+                      }
+                    }}
+                    onClearDebugOutput={() => {
+                      if (activeFileId) {
+                        setDebugResultsByFile((prev) => clearFileDebugResult(prev, activeFileId));
+                        setSelectedDebugStepByFile((prev) => ({ ...prev, [activeFileId]: 0 }));
+                      }
+                    }}
                     onCollapse={toggleCompiler}
                   />
                 </>
@@ -1580,25 +2793,46 @@ function WorkspaceInner({
                   isMobile
                   selectedLanguageId={selectedLanguageId}
                   files={files}
-                  activeFileId={activeFileId}
                   isBackendProjectMode={isBackendProjectMode}
                   folders={folders}
                   expandedFolderIds={expandedFolderIds}
                   selectedFolderId={selectedFolderId}
+                  activeFileId={activeFileId}
+                  permissions={permissions}
+                  isExportingZip={isExportingZip}
                   onSelectLanguage={handleSelectLanguage}
                   onSelectFile={handleSelectFile}
-                  onRenameFile={(file) => setRenameTargetFile(file)}
+                  onRenameFile={openRenameFileModal}
+                  onMoveFile={openMoveFileModal}
                   onDeleteFile={requestDeleteFile}
                   onNewFile={(folderId) => {
+                    if (!permissions.canCreateFiles) {
+                      warnBlockedAction('create files');
+                      return;
+                    }
                     setNewFileFolderId(folderId ?? null);
                     setIsNewFileOpen(true);
                   }}
                   onToggleFolder={toggleFolderExpanded}
                   onSelectFolder={setSelectedFolderId}
-                  onNewFolder={(parentId) => setNewFolderParentId(parentId)}
-                  onRenameFolder={(folder) => setRenameTargetFolder(folder)}
-                  onDeleteFolder={(folder) => setDeleteTargetFolder(folder)}
-                  onMoveFile={(file) => setMoveTargetFile(file)}
+                  onNewFolder={(parentId) => openNewFolderModal(parentId)}
+                  onRenameFolder={(folder) => {
+                    if (!permissions.canRenameFiles) {
+                      warnBlockedAction('rename folders');
+                      return;
+                    }
+                    setRenameTargetFolder(folder);
+                  }}
+                  onDeleteFolder={(folder) => {
+                    if (!permissions.canDeleteFiles) {
+                      warnBlockedAction('delete folders');
+                      return;
+                    }
+                    setDeleteTargetFolder(folder);
+                  }}
+                  onUploadFiles={(targetId) => openUploadModal(targetId)}
+                  onExportProjectZip={() => void exportProjectZip()}
+                  onExportFolderZip={(folderId) => void exportFolderZip(folderId)}
                 />
               ) : null}
 
@@ -1613,12 +2847,35 @@ function WorkspaceInner({
                   activeTab={compilerTab}
                   stdin={stdin}
                   isRunning={isRunning}
+                  isStopping={isStopping}
+                  isDebugging={isDebugging}
                   result={compilerResult}
+                  breakpoints={activeFileId ? breakpointsByFile[activeFileId] ?? [] : []}
+                  debugResult={activeFileId ? debugResultsByFile[activeFileId] ?? null : null}
+                  selectedDebugStep={activeFileId ? selectedDebugStepByFile[activeFileId] ?? 0 : 0}
+                  breakpointError={activeFileId ? breakpointErrorByFile[activeFileId] ?? null : null}
                   onSelectTab={setCompilerTab}
                   onChangeCompilerVersion={updateFileCompiler}
                   onChangeStdin={setStdin}
                   onRun={() => void handleRunCode()}
-                  onClearOutput={() => setCompilerResult(null)}
+                  onStop={handleStopCode}
+                  onDebug={() => void handleDebugCode()}
+                  onToggleBreakpoint={handleToggleBreakpoint}
+                  onClearBreakpoints={handleClearBreakpoints}
+                  onSelectDebugStep={handleSelectDebugStep}
+                  onClearOutput={() => {
+                    if (activeFileId) {
+                      setCompilerResultsByFile((prev) =>
+                        clearFileExecutionResult(prev, activeFileId)
+                      );
+                    }
+                  }}
+                  onClearDebugOutput={() => {
+                    if (activeFileId) {
+                      setDebugResultsByFile((prev) => clearFileDebugResult(prev, activeFileId));
+                      setSelectedDebugStepByFile((prev) => ({ ...prev, [activeFileId]: 0 }));
+                    }
+                  }}
                 />
               ) : null}
 
@@ -1663,12 +2920,22 @@ function WorkspaceInner({
                 {!preferences.isTerminalCollapsed ? (
                   <div
                     role="separator"
+                    tabIndex={0}
                     aria-orientation="horizontal"
                     aria-label="Resize bottom terminal dock"
+                    aria-valuemin={PANEL_SIZE_BOUNDS.terminal.min}
+                    aria-valuemax={PANEL_SIZE_BOUNDS.terminal.max}
+                    aria-valuenow={preferences.terminalHeight}
+                    aria-valuetext={`${preferences.terminalHeight} pixels`}
+                    title="Drag or use Up/Down arrows to resize (Shift for larger steps, Enter or double-click to reset)"
                     data-dragging={draggingHandle === 'terminal'}
                     onPointerDown={(e) =>
                       startResize('terminal', e.clientY, preferences.terminalHeight)
                     }
+                    onKeyDown={(e) =>
+                      handleResizeSeparatorKeyDown('terminal', preferences.terminalHeight, e)
+                    }
+                    onDoubleClick={() => resetPanelSize('terminal')}
                     className="cs-resize-handle-y mb-0.5 rounded-full"
                   />
                 ) : null}
@@ -1708,8 +2975,13 @@ function WorkspaceInner({
         cursorLine={cursorPosition.line}
         cursorColumn={cursorPosition.column}
         isRunning={isRunning}
-        saveStatus={saveStatus}
+        executionResult={compilerResult}
+        cloudSync={cloudSync}
         editorSettings={preferences.editorSettings}
+        permissions={permissions}
+        collaborationStatus={collaborationStatus}
+        onRetrySync={() => void retrySync()}
+        onOpenCollaborationStatus={() => setIsCollabStatusOpen(true)}
       />
 
       {/* Modals & Command Palette */}
@@ -1788,6 +3060,38 @@ function WorkspaceInner({
         }}
       />
 
+      <UploadFilesModal
+        open={isUploadModalOpen}
+        folders={folders.map((f) => ({
+          id: String(f.id),
+          name: f.name,
+          parentFolderId: f.parent_folder_id != null ? String(f.parent_folder_id) : null,
+          path: f.name,
+          createdAt: Date.parse(f.created_at) || Date.now(),
+          updatedAt: Date.parse(f.updated_at) || Date.now(),
+        }))}
+        files={files}
+        defaultFolderId={uploadTargetFolderId}
+        defaultLanguageId={selectedLanguageId}
+        isRemoteMode={workspaceService.isRemoteProject(
+          activeProject?.id ?? projectIdParam,
+          accessToken
+        )}
+        onClose={() => setIsUploadModalOpen(false)}
+        onUpload={async (items, targetFolderId) => {
+          const numericFolderId =
+            targetFolderId && /^\d+$/.test(targetFolderId) ? Number(targetFolderId) : null;
+          await uploadFiles(
+            items.map((item) => ({
+              ...item,
+              languageId: item.languageId ?? selectedLanguageId,
+            })),
+            numericFolderId
+          );
+          return { uploaded: [], failed: [] };
+        }}
+      />
+
       <RenameFileModal
         open={renameTargetFile !== null}
         currentName={renameTargetFile?.name ?? ''}
@@ -1803,9 +3107,7 @@ function WorkspaceInner({
         open={isSaveAsOpen}
         currentName={activeFile?.name ?? 'Untitled'}
         onClose={() => setIsSaveAsOpen(false)}
-        onSaveAs={(nextName) => {
-          void saveAsFile(nextName);
-        }}
+        onSaveAs={(nextName) => void saveAsFile(nextName)}
       />
 
       <ConfirmDiscardModal
@@ -1827,9 +3129,28 @@ function WorkspaceInner({
         onClose={() => setIsShortcutsOpen(false)}
       />
 
-      <PlaceholderDestinationModal
-        title={placeholderSection}
-        onClose={() => setPlaceholderSection(null)}
+      <ProjectsSwitcherModal
+        open={isProjectsSwitcherOpen}
+        projects={switcherProjects}
+        activeProjectId={activeProject?.id ?? projectIdParam}
+        isLoading={isSwitcherLoading}
+        error={switcherError}
+        onSelectProject={(project) => {
+          dashboardService.touchProjectOpened(project.id, project.name, project.languageId);
+          navigate(`/workspace?project=${encodeURIComponent(project.id)}`, {
+            state: {
+              ...routeState,
+              project,
+            },
+          });
+        }}
+        onOpenDashboard={() => {
+          setIsProjectsSwitcherOpen(false);
+          navigate('/dashboard', {
+            state: sessionUser ? { registration: sessionUser } : undefined,
+          });
+        }}
+        onClose={() => setIsProjectsSwitcherOpen(false)}
       />
 
       <ProfileModal
@@ -1838,6 +3159,63 @@ function WorkspaceInner({
         email={sessionUser?.email}
         github={sessionUser?.github}
         onClose={() => setIsProfileOpen(false)}
+      />
+
+      <ShareProjectModal
+        open={isShareModalOpen}
+        projectName={
+          activeProject?.name ??
+          (projectIdParam && /^\d+$/.test(projectIdParam)
+            ? `Project #${projectIdParam}`
+            : 'Quick Scratchpad')
+        }
+        isCloudProject={sharingService.isPersistedCloudProject({
+          projectId: activeProject?.id ?? projectIdParam,
+          projectSource: activeProject?.source,
+        })}
+        overview={sharingOverview}
+        permissions={permissions}
+        isLoading={isLoadingSharing}
+        isInvitingMember={isInvitingMember}
+        mutatingMemberUserId={mutatingMemberUserId}
+        collaboratorFeedback={collaboratorFeedback}
+        isCreatingShareLink={isCreatingShareLink}
+        revokingLinkId={revokingLinkId}
+        createdShareLink={createdShareLink}
+        shareLinkFeedback={shareLinkFeedback}
+        onRetry={() => void loadSharingOverview()}
+        onClearCollaboratorFeedback={() => setCollaboratorFeedback(null)}
+        onInviteMember={handleInviteCollaborator}
+        onUpdateMemberRole={handleUpdateCollaboratorRole}
+        onRemoveMember={handleRemoveCollaborator}
+        onClearShareLinkFeedback={() => setShareLinkFeedback(null)}
+        onDismissCreatedShareLink={() => setCreatedShareLink(null)}
+        onCreateShareLink={handleCreateShareLink}
+        onRevokeShareLink={handleRevokeShareLink}
+        onClose={closeShareModal}
+      />
+
+      <CollaborationStatusModal
+        open={isCollabStatusOpen}
+        status={collaborationStatus}
+        onClose={() => setIsCollabStatusOpen(false)}
+      />
+
+      <GitHubModal
+        open={isGitHubModalOpen}
+        projectId={activeProject?.id ?? projectIdParam}
+        projectName={activeProject?.name}
+        isCloudProject={sharingService.isPersistedCloudProject({
+          projectId: activeProject?.id ?? projectIdParam,
+          projectSource: activeProject?.source,
+        })}
+        canSync={permissions.canManageSharing}
+        onImportedProject={(importedProjectId) => {
+          setIsGitHubModalOpen(false);
+          navigate(`/workspace?project=${encodeURIComponent(String(importedProjectId))}`);
+        }}
+        onProjectSynced={() => void retrySync()}
+        onClose={() => setIsGitHubModalOpen(false)}
       />
 
       <CommandPalette

@@ -4,17 +4,32 @@ import { useAuth } from '../contexts/AuthContext';
 import { dashboardService } from '../services/dashboardService';
 import {
   mapBackendFileToWorkspaceFile,
+  parseFileConflictError,
   workspaceService,
 } from '../services/workspaceService';
 import type {
   BackendFolder,
+  CloudSyncInfo,
+  FileVersionConflictInfo,
   LanguageId,
   SaveStatus,
   WorkspaceFile,
 } from '../types/workspace';
+import { deriveCloudSyncInfo } from '../utils/cloudSync';
 import { getLanguageById, inferLanguageFromFileName } from '../utils/languages';
 import { disposeMonacoModel } from '../utils/monacoSetup';
+import {
+  type EffectiveProjectPermissions,
+  getPermissionBlockedMessage,
+} from '../utils/projectPermissions';
 import { createInitialWorkspaceFiles, createUniqueFileName } from '../utils/workspace';
+import { triggerBrowserDownload } from '../utils/zipArchive';
+
+function toNumericFolderId(folderId: string | number | null | undefined): number | null {
+  if (typeof folderId === 'number' && Number.isFinite(folderId)) return folderId;
+  if (typeof folderId === 'string' && /^\d+$/.test(folderId)) return Number(folderId);
+  return null;
+}
 
 function collectDescendantFolderIds(
   folders: ReadonlyArray<BackendFolder>,
@@ -73,6 +88,7 @@ interface UseWorkspaceFilesOptions {
   projectId?: string;
   projectName?: string;
   initialLanguageId?: LanguageId;
+  permissions?: EffectiveProjectPermissions;
   onLog?: (level: 'info' | 'warn' | 'error', source: string, message: string) => void;
   onNotify?: (variant: 'info' | 'success' | 'warning' | 'error', message: string) => void;
 }
@@ -218,6 +234,7 @@ export function useWorkspaceFiles({
   projectId,
   projectName,
   initialLanguageId,
+  permissions,
   onLog,
   onNotify,
 }: UseWorkspaceFilesOptions = {}) {
@@ -265,6 +282,15 @@ export function useWorkspaceFiles({
   const [workspaceLoadError, setWorkspaceLoadError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
   const [pendingDiscard, setPendingDiscard] = useState<PendingDiscardAction | null>(null);
+  const [fileConflictsById, setFileConflictsById] = useState<
+    Record<string, FileVersionConflictInfo>
+  >({});
+  const [reloadingConflictFileId, setReloadingConflictFileId] = useState<string | null>(null);
+  const [isExportingZip, setIsExportingZip] = useState(false);
+  const [isUploadingFiles, setIsUploadingFiles] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastCloudSyncedAt, setLastCloudSyncedAt] = useState<number | null>(null);
+  const [lastLocalSavedAt, setLastLocalSavedAt] = useState<number | null>(null);
 
   const inFlightSavesRef = useRef<Set<string>>(new Set());
   const recentSavesRef = useRef<Map<string, { content: string; at: number }>>(new Map());
@@ -278,6 +304,33 @@ export function useWorkspaceFiles({
   const filesRef = useRef<WorkspaceFile[]>(files);
   filesRef.current = files;
   const mountedRef = useRef(true);
+
+  const denyIfUnauthorized = useCallback(
+    (
+      requiredPermission: keyof Pick<
+        EffectiveProjectPermissions,
+        | 'canViewFiles'
+        | 'canEditFiles'
+        | 'canCreateFiles'
+        | 'canCreateFolders'
+        | 'canRenameFiles'
+        | 'canMoveFiles'
+        | 'canDeleteFiles'
+        | 'canUploadFiles'
+        | 'canChangeCompilerVersion'
+        | 'canExportFiles'
+      >,
+      actionDescription: string
+    ): boolean => {
+      if (!permissions) return false;
+      if (permissions[requiredPermission] === true) return false;
+      const msg = getPermissionBlockedMessage(permissions, actionDescription);
+      onLog?.('warn', 'permissions', msg);
+      onNotify?.('warning', msg);
+      return true;
+    },
+    [permissions, onLog, onNotify]
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -582,6 +635,7 @@ export function useWorkspaceFiles({
 
   const createFile = useCallback(
     async (desiredName: string, languageId: LanguageId, folderId: number | null = null) => {
+      if (denyIfUnauthorized('canCreateFiles', 'create files')) return null;
       const lang = getLanguageById(languageId);
       const uniqueName = createUniqueFileName(desiredName, languageId, files);
 
@@ -648,11 +702,22 @@ export function useWorkspaceFiles({
       onNotify?.('success', `Created ${uniqueName}`);
       return newFile;
     },
-    [files, isBackendProjectMode, projectId, accessToken, projectName, user?.id, onLog, onNotify]
+    [
+      files,
+      isBackendProjectMode,
+      projectId,
+      accessToken,
+      projectName,
+      user?.id,
+      denyIfUnauthorized,
+      onLog,
+      onNotify,
+    ]
   );
 
   const renameFile = useCallback(
     async (fileId: string, desiredName: string) => {
+      if (denyIfUnauthorized('canRenameFiles', 'rename files')) return;
       const target = files.find((f) => f.id === fileId);
       if (!target) return;
       const otherFiles = files.filter((f) => f.id !== fileId);
@@ -728,33 +793,45 @@ export function useWorkspaceFiles({
       onLog?.('info', 'file', `Renamed ${target.name} to ${uniqueName}.`);
       onNotify?.('success', `Renamed to ${uniqueName}`);
     },
-    [files, activeFileId, isBackendProjectMode, projectId, accessToken, onLog, onNotify]
+    [
+      files,
+      activeFileId,
+      isBackendProjectMode,
+      projectId,
+      accessToken,
+      denyIfUnauthorized,
+      onLog,
+      onNotify,
+    ]
   );
 
   const updateFileContent = useCallback(
     (content: string) => {
       if (!activeFileId) return;
+      if (permissions && permissions.canEditFiles !== true) return;
       setFiles((prev) =>
         prev.map((f) =>
           f.id === activeFileId ? { ...f, content, updatedAt: Date.now() } : f
         )
       );
     },
-    [activeFileId]
+    [activeFileId, permissions]
   );
 
   const updateFileCompiler = useCallback(
     (compilerVersion: string) => {
       if (!activeFileId) return;
+      if (denyIfUnauthorized('canChangeCompilerVersion', 'change compiler version')) return;
       setFiles((prev) =>
         prev.map((f) => (f.id === activeFileId ? { ...f, compilerVersion } : f))
       );
     },
-    [activeFileId]
+    [activeFileId, denyIfUnauthorized]
   );
 
   const saveFile = useCallback(
     async (fileToSave?: WorkspaceFile): Promise<boolean> => {
+      if (denyIfUnauthorized('canEditFiles', 'save files')) return false;
       const target = fileToSave ?? activeFile;
       if (!target) return false;
 
@@ -808,6 +885,14 @@ export function useWorkspaceFiles({
             at: Date.now(),
           });
           setSaveStatus('saved');
+          setSyncError(null);
+          setLastCloudSyncedAt(Date.now());
+          setFileConflictsById((prev) => {
+            if (!(target.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[target.id];
+            return next;
+          });
           dashboardService.appendActivity({
             type: 'file_saved',
             projectId,
@@ -844,6 +929,8 @@ export function useWorkspaceFiles({
           at: Date.now(),
         });
         setSaveStatus('saved');
+        setSyncError(null);
+        setLastLocalSavedAt(Date.now());
         if (projectId) {
           dashboardService.appendActivity({
             type: 'file_saved',
@@ -862,6 +949,14 @@ export function useWorkspaceFiles({
         if (!mountedRef.current) return false;
         setSaveStatus('error');
         const message = formatWorkspaceApiError(error, `Failed to save ${target.name}.`);
+        setSyncError(message);
+        const conflictInfo = parseFileConflictError(error, target);
+        if (conflictInfo) {
+          setFileConflictsById((prev) => ({
+            ...prev,
+            [target.id]: conflictInfo,
+          }));
+        }
         onLog?.('error', 'save', message);
         onNotify?.('error', message);
         return false;
@@ -879,12 +974,14 @@ export function useWorkspaceFiles({
       projectName,
       accessToken,
       user?.id,
+      denyIfUnauthorized,
       onLog,
       onNotify,
     ]
   );
 
   const saveAllFiles = useCallback(async () => {
+    if (denyIfUnauthorized('canEditFiles', 'save files')) return;
     if (files.length === 0) return;
     if (isBackendProjectMode) {
       const dirtyFiles = files.filter((f) => f.content !== f.savedContent);
@@ -911,10 +1008,21 @@ export function useWorkspaceFiles({
     setSaveStatus('saved');
     onLog?.('info', 'file', `Saved all ${files.length} workspace file(s) locally.`);
     onNotify?.('success', 'All files saved');
-  }, [files, activeFileId, openTabIds, isBackendProjectMode, projectId, saveFile, onLog, onNotify]);
+  }, [
+    files,
+    activeFileId,
+    openTabIds,
+    isBackendProjectMode,
+    projectId,
+    saveFile,
+    denyIfUnauthorized,
+    onLog,
+    onNotify,
+  ]);
 
   const saveAsFile = useCallback(
     async (newName: string) => {
+      if (denyIfUnauthorized('canCreateFiles', 'save file copies')) return;
       if (!activeFile) return;
       const inferred = inferLanguageFromFileName(newName) ?? activeFile.languageId;
       const lang = getLanguageById(inferred);
@@ -928,7 +1036,7 @@ export function useWorkspaceFiles({
               name: uniqueName,
               language: inferred,
               content: activeFile.content,
-              folder_id: activeFile.folderId ?? null,
+              folder_id: toNumericFolderId(activeFile.folderId),
             },
             accessToken
           );
@@ -971,7 +1079,16 @@ export function useWorkspaceFiles({
       onLog?.('info', 'file', `Saved copy as ${uniqueName}.`);
       onNotify?.('success', `Saved as ${uniqueName}`);
     },
-    [activeFile, files, isBackendProjectMode, projectId, accessToken, onLog, onNotify]
+    [
+      activeFile,
+      files,
+      isBackendProjectMode,
+      projectId,
+      accessToken,
+      denyIfUnauthorized,
+      onLog,
+      onNotify,
+    ]
   );
 
   const commitCloseTab = useCallback(
@@ -1000,6 +1117,7 @@ export function useWorkspaceFiles({
 
   const commitDeleteFile = useCallback(
     async (fileId: string) => {
+      if (denyIfUnauthorized('canDeleteFiles', 'delete files')) return;
       const target = files.find((f) => f.id === fileId);
 
       if (isBackendProjectMode && projectId) {
@@ -1053,6 +1171,7 @@ export function useWorkspaceFiles({
       projectId,
       accessToken,
       hydrateRemoteFileContent,
+      denyIfUnauthorized,
       onLog,
       onNotify,
     ]
@@ -1073,6 +1192,7 @@ export function useWorkspaceFiles({
 
   const requestDeleteFile = useCallback(
     (fileId: string) => {
+      if (denyIfUnauthorized('canDeleteFiles', 'delete files')) return;
       const target = files.find((f) => f.id === fileId);
       if (!target) return;
       if (target.content !== target.savedContent) {
@@ -1081,7 +1201,7 @@ export function useWorkspaceFiles({
       }
       void commitDeleteFile(fileId);
     },
-    [files, commitDeleteFile]
+    [files, commitDeleteFile, denyIfUnauthorized]
   );
 
   const resolvePendingDiscard = useCallback(
@@ -1123,6 +1243,7 @@ export function useWorkspaceFiles({
       name: string,
       parentFolderId: number | null = null
     ): Promise<BackendFolder | null> => {
+      if (denyIfUnauthorized('canCreateFolders', 'create folders')) return null;
       if (!isBackendProjectMode || !projectId) return null;
       const trimmed = name.trim();
       if (!trimmed) return null;
@@ -1155,11 +1276,12 @@ export function useWorkspaceFiles({
         inFlightFolderOpsRef.current.delete(opKey);
       }
     },
-    [isBackendProjectMode, projectId, accessToken, onLog, onNotify]
+    [isBackendProjectMode, projectId, accessToken, denyIfUnauthorized, onLog, onNotify]
   );
 
   const renameFolder = useCallback(
     async (folderId: number, desiredName: string): Promise<BackendFolder | null> => {
+      if (denyIfUnauthorized('canRenameFiles', 'rename folders')) return null;
       if (!isBackendProjectMode || !projectId) return null;
       const target = foldersRef.current.find((f) => f.id === folderId);
       const trimmed = desiredName.trim();
@@ -1187,8 +1309,9 @@ export function useWorkspaceFiles({
         setFolders((prev) => prev.map((f) => (f.id === folderId ? updated : f)));
         setFiles((prev) =>
           prev.map((f) => {
-            if (f.folderId == null || !affectedIds.has(f.folderId)) return f;
-            const folderPath = pathMap.get(f.folderId);
+            const numericFolderId = toNumericFolderId(f.folderId);
+            if (numericFolderId == null || !affectedIds.has(numericFolderId)) return f;
+            const folderPath = pathMap.get(numericFolderId);
             return folderPath ? { ...f, filePath: `${folderPath}/${f.name}` } : f;
           })
         );
@@ -1205,19 +1328,21 @@ export function useWorkspaceFiles({
         inFlightFolderOpsRef.current.delete(opKey);
       }
     },
-    [isBackendProjectMode, projectId, accessToken, onLog, onNotify]
+    [isBackendProjectMode, projectId, accessToken, denyIfUnauthorized, onLog, onNotify]
   );
 
   const deleteFolder = useCallback(
     async (folderId: number): Promise<boolean> => {
+      if (denyIfUnauthorized('canDeleteFiles', 'delete folders')) return false;
       if (!isBackendProjectMode || !projectId) return false;
       const target = foldersRef.current.find((f) => f.id === folderId);
       if (!target) return false;
 
       const preflightFolderIds = collectDescendantFolderIds(foldersRef.current, folderId);
-      const preflightFiles = filesRef.current.filter(
-        (f) => f.folderId != null && preflightFolderIds.has(f.folderId)
-      );
+      const preflightFiles = filesRef.current.filter((f) => {
+        const numericFolderId = toNumericFolderId(f.folderId);
+        return numericFolderId != null && preflightFolderIds.has(numericFolderId);
+      });
       if (preflightFiles.some((f) => f.content !== f.savedContent)) {
         const warning =
           'Save or discard unsaved changes in this folder before deleting it.';
@@ -1237,9 +1362,10 @@ export function useWorkspaceFiles({
         if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return false;
 
         const affectedFolderIds = collectDescendantFolderIds(foldersRef.current, folderId);
-        const affectedFiles = filesRef.current.filter(
-          (f) => f.folderId != null && affectedFolderIds.has(f.folderId)
-        );
+        const affectedFiles = filesRef.current.filter((f) => {
+          const numericFolderId = toNumericFolderId(f.folderId);
+          return numericFolderId != null && affectedFolderIds.has(numericFolderId);
+        });
         const affectedFileIds = new Set(affectedFiles.map((f) => f.id));
         for (const deletedFileId of affectedFileIds) {
           disposeMonacoModel(deletedFileId);
@@ -1289,6 +1415,7 @@ export function useWorkspaceFiles({
       accessToken,
       user?.id,
       hydrateRemoteFileContent,
+      denyIfUnauthorized,
       onLog,
       onNotify,
     ]
@@ -1299,6 +1426,7 @@ export function useWorkspaceFiles({
       fileId: string,
       targetFolderId: number | null
     ): Promise<WorkspaceFile | null> => {
+      if (denyIfUnauthorized('canMoveFiles', 'move files')) return null;
       if (!isBackendProjectMode || !projectId) return null;
       const target = files.find((f) => f.id === fileId);
       if (!target) return null;
@@ -1319,19 +1447,25 @@ export function useWorkspaceFiles({
         if (!mountedRef.current || hydrationSeqRef.current !== expectedHydration) return null;
 
         const nextUpdatedAt = Date.parse(updated.updated_at) || Date.now();
-        let movedFile: WorkspaceFile | null = null;
+        const movedFile: WorkspaceFile = {
+          ...target,
+          folderId: updated.folder_id,
+          filePath: updated.file_path,
+          version: updated.version,
+          updatedAt: nextUpdatedAt,
+        };
         setFiles((prev) =>
-          prev.map((f) => {
-            if (f.id !== fileId) return f;
-            movedFile = {
-              ...f,
-              folderId: updated.folder_id,
-              filePath: updated.file_path,
-              version: updated.version,
-              updatedAt: nextUpdatedAt,
-            };
-            return movedFile;
-          })
+          prev.map((f) =>
+            f.id === fileId
+              ? {
+                  ...f,
+                  folderId: updated.folder_id,
+                  filePath: updated.file_path,
+                  version: updated.version,
+                  updatedAt: nextUpdatedAt,
+                }
+              : f
+          )
         );
         onLog?.('info', 'file', `Moved ${target.name} to ${updated.file_path}.`);
         onNotify?.('success', `Moved ${target.name}`);
@@ -1346,7 +1480,7 @@ export function useWorkspaceFiles({
         inFlightFolderOpsRef.current.delete(opKey);
       }
     },
-    [isBackendProjectMode, projectId, files, accessToken, onLog, onNotify]
+    [isBackendProjectMode, projectId, files, accessToken, denyIfUnauthorized, onLog, onNotify]
   );
 
   const reopenClosedTab = useCallback(() => {
@@ -1357,6 +1491,7 @@ export function useWorkspaceFiles({
 
   const openLocalFile = useCallback(
     async (fileName: string, content: string) => {
+      if (denyIfUnauthorized('canCreateFiles', 'import local files')) return null;
       const inferred = inferLanguageFromFileName(fileName) ?? selectedLanguageId;
       const lang = getLanguageById(inferred);
       const uniqueName = createUniqueFileName(fileName, inferred, files);
@@ -1411,7 +1546,16 @@ export function useWorkspaceFiles({
       onLog?.('info', 'file', `Opened local file ${uniqueName}.`);
       return opened;
     },
-    [files, selectedLanguageId, isBackendProjectMode, projectId, accessToken, onLog, onNotify]
+    [
+      files,
+      selectedLanguageId,
+      isBackendProjectMode,
+      projectId,
+      accessToken,
+      denyIfUnauthorized,
+      onLog,
+      onNotify,
+    ]
   );
 
   const downloadActiveFile = useCallback(() => {
@@ -1427,6 +1571,204 @@ export function useWorkspaceFiles({
     URL.revokeObjectURL(url);
     onLog?.('info', 'file', `Downloaded ${activeFile.name}.`);
   }, [activeFile, onLog]);
+
+  const dismissFileConflict = useCallback((fileId: string) => {
+    setFileConflictsById((prev) => {
+      if (!(fileId in prev)) return prev;
+      const next = { ...prev };
+      delete next[fileId];
+      return next;
+    });
+  }, []);
+
+  const reloadFileFromServer = useCallback(
+    async (fileId: string) => {
+      if (!isBackendProjectMode || !projectId || !/^\d+$/.test(fileId)) {
+        return;
+      }
+      setReloadingConflictFileId(fileId);
+      try {
+        const latest = await workspaceService.getFile(projectId, fileId, accessToken);
+        if (!mountedRef.current) return;
+        const mapped = mapBackendFileToWorkspaceFile(latest);
+        disposeMonacoModel(fileId);
+        disposeMonacoModel(`split-${fileId}`);
+        setFiles((prev) =>
+          prev.map((f) =>
+            f.id === fileId
+              ? {
+                  ...mapped,
+                  compilerVersion: f.compilerVersion,
+                  contentLoaded: true,
+                }
+              : f
+          )
+        );
+        dismissFileConflict(fileId);
+        setSyncError(null);
+        setSaveStatus('saved');
+        onLog?.('info', 'sync', `Reloaded latest server copy of ${mapped.name}.`);
+        onNotify?.('info', `Reloaded ${mapped.name} from server`);
+      } catch (error) {
+        if (!mountedRef.current) return;
+        const msg = formatWorkspaceApiError(
+          error,
+          'Unable to reload latest file version from server.'
+        );
+        onLog?.('error', 'sync', msg);
+        onNotify?.('error', msg);
+      } finally {
+        if (mountedRef.current) {
+          setReloadingConflictFileId(null);
+        }
+      }
+    },
+    [isBackendProjectMode, projectId, accessToken, dismissFileConflict, onLog, onNotify]
+  );
+
+  const exportProjectZip = useCallback(async () => {
+    if (denyIfUnauthorized('canExportFiles', 'export project archive')) return;
+    if (isExportingZip) return;
+    setIsExportingZip(true);
+    try {
+      const result =
+        isBackendProjectMode && projectId
+          ? await workspaceService.exportRemoteProjectZip(projectId, projectName)
+          : workspaceService.exportLocalProjectZip(
+              projectId || 'scratchpad',
+              projectName || 'scratchpad',
+              selectedLanguageId
+            );
+      triggerBrowserDownload(result.blob, result.filename);
+      onLog?.('info', 'export', `Downloaded ${result.filename}`);
+      onNotify?.('success', `Downloaded ${result.filename}`);
+    } catch (error) {
+      const msg = formatWorkspaceApiError(error, 'Failed to export project ZIP.');
+      onLog?.('error', 'export', msg);
+      onNotify?.('error', msg);
+    } finally {
+      if (mountedRef.current) {
+        setIsExportingZip(false);
+      }
+    }
+  }, [
+    isExportingZip,
+    isBackendProjectMode,
+    projectId,
+    projectName,
+    selectedLanguageId,
+    denyIfUnauthorized,
+    onLog,
+    onNotify,
+  ]);
+
+  const exportFolderZip = useCallback(
+    async (folderId: string | number) => {
+      if (denyIfUnauthorized('canExportFiles', 'export folder archive')) return;
+      if (isExportingZip) return;
+      const folderIdStr = String(folderId);
+      const folder = foldersRef.current.find((f) => String(f.id) === folderIdStr);
+      if (!isBackendProjectMode || !projectId) {
+        onNotify?.('warning', 'Folder ZIP export is only available for backend projects.');
+        return;
+      }
+      setIsExportingZip(true);
+      try {
+        const result = await workspaceService.exportRemoteFolderZip(
+          projectId,
+          folderIdStr,
+          folder?.name
+        );
+        triggerBrowserDownload(result.blob, result.filename);
+        onLog?.('info', 'export', `Downloaded ${result.filename}`);
+        onNotify?.('success', `Downloaded ${result.filename}`);
+      } catch (error) {
+        const msg = formatWorkspaceApiError(error, 'Failed to export folder ZIP.');
+        onLog?.('error', 'export', msg);
+        onNotify?.('error', msg);
+      } finally {
+        if (mountedRef.current) {
+          setIsExportingZip(false);
+        }
+      }
+    },
+    [isExportingZip, isBackendProjectMode, projectId, denyIfUnauthorized, onLog, onNotify]
+  );
+
+  const uploadFiles = useCallback(
+    async (
+      items: ReadonlyArray<{ name: string; languageId: LanguageId; content: string }>,
+      folderId: number | null = null
+    ) => {
+      if (denyIfUnauthorized('canUploadFiles', 'upload files')) return;
+      if (items.length === 0 || isUploadingFiles) return;
+      setIsUploadingFiles(true);
+      try {
+        for (const item of items) {
+          await createFile(item.name, item.languageId, folderId);
+          // createFile initializes starter content; if uploaded content differs, update in state
+          if (item.content && mountedRef.current) {
+            setFiles((prev) =>
+              prev.map((f) =>
+                f.name === item.name && toNumericFolderId(f.folderId) === folderId
+                  ? { ...f, content: item.content }
+                  : f
+              )
+            );
+          }
+        }
+      } finally {
+        if (mountedRef.current) {
+          setIsUploadingFiles(false);
+        }
+      }
+    },
+    [isUploadingFiles, createFile, denyIfUnauthorized]
+  );
+
+  const cloudSync: CloudSyncInfo = useMemo(
+    () =>
+      deriveCloudSyncInfo({
+        projectId,
+        isRemoteProject: isBackendProjectMode,
+        isApiConfigured: isApiConfigured(),
+        isAuthenticated: Boolean(accessToken),
+        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        files,
+        activeFile,
+        saveStatus,
+        isRemoteLoading: isWorkspaceLoading,
+        isRemoteMutating: saveStatus === 'saving',
+        remoteLoadError: workspaceLoadError,
+        syncError,
+        lastCloudSyncedAt,
+        lastLocalSavedAt,
+      }),
+    [
+      projectId,
+      isBackendProjectMode,
+      accessToken,
+      files,
+      activeFile,
+      saveStatus,
+      isWorkspaceLoading,
+      workspaceLoadError,
+      syncError,
+      lastCloudSyncedAt,
+      lastLocalSavedAt,
+    ]
+  );
+
+  const retrySync = useCallback(async () => {
+    if (!isBackendProjectMode) return;
+    if (workspaceLoadError) {
+      if (denyIfUnauthorized('canViewFiles', 'reload workspace files')) return;
+      retryWorkspaceLoad();
+      return;
+    }
+    if (denyIfUnauthorized('canEditFiles', 'sync changes to cloud')) return;
+    await saveAllFiles();
+  }, [isBackendProjectMode, workspaceLoadError, retryWorkspaceLoad, saveAllFiles, denyIfUnauthorized]);
 
   const canReopenClosedTab = useMemo(
     () => recentlyClosedIds.some((id) => files.some((f) => f.id === id) && !openTabIds.includes(id)),
@@ -1444,7 +1786,12 @@ export function useWorkspaceFiles({
     isWorkspaceLoading,
     workspaceLoadError,
     retryWorkspaceLoad,
+    isRemoteLoading: isWorkspaceLoading,
+    remoteLoadError: workspaceLoadError,
+    reloadRemoteFiles: retryWorkspaceLoad,
     isBackendProjectMode,
+    cloudSync,
+    retrySync,
     hasUnsavedFiles,
     canReopenClosedTab,
     pendingDiscard,
@@ -1466,6 +1813,15 @@ export function useWorkspaceFiles({
     resolvePendingDiscard,
     reopenClosedTab,
     openLocalFile,
+    isUploadingFiles,
+    uploadFiles,
     downloadActiveFile,
+    isExportingZip,
+    exportProjectZip,
+    exportFolderZip,
+    fileConflictsById,
+    reloadingConflictFileId,
+    reloadFileFromServer,
+    dismissFileConflict,
   };
 }

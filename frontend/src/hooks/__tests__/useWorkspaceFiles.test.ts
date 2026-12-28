@@ -74,6 +74,10 @@ vi.mock('../../utils/monacoSetup', () => ({
 }));
 
 import { ApiClientError } from '../../api/client';
+import {
+  deriveProjectPermissions,
+  type EffectiveProjectPermissions,
+} from '../../utils/projectPermissions';
 import { useWorkspaceFiles } from '../useWorkspaceFiles';
 
 const NOW = '2026-12-28T10:00:00Z';
@@ -898,6 +902,254 @@ describe('useWorkspaceFiles', () => {
       expect(mockWorkspaceService.createFile).not.toHaveBeenCalled();
       expect(mockWorkspaceService.createFolder).not.toHaveBeenCalled();
       expect(mockWorkspaceService.saveLocalProject).toHaveBeenCalled();
+    });
+  });
+
+  describe('G. Fail-closed permission enforcement', () => {
+    function makePerms(
+      role: 'viewer' | 'editor' | 'owner',
+      overrides: Partial<EffectiveProjectPermissions> = {}
+    ): EffectiveProjectPermissions {
+      return {
+        ...deriveProjectPermissions({
+          projectId: '10',
+          projectSource: 'backend',
+          resolutionStatus: 'resolved',
+          role,
+        }),
+        ...overrides,
+      };
+    }
+
+    it('blocks Viewer mutations (save, create, folder, rename, move, delete, upload, saveAs, retrySync) without invoking services and preserves unsaved content', async () => {
+      const fSrc = makeFolder(1, 'src', null);
+      const summary = makeSummary(101, 'main.py', null, 'main.py', 1);
+      mockWorkspaceService.listFolders.mockResolvedValue([fSrc]);
+      mockWorkspaceService.listFiles.mockResolvedValue([summary]);
+      mockWorkspaceService.getFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print("server")', null, 'main.py', 1)
+      );
+
+      const viewerPerms = makePerms('viewer');
+      const onNotify = vi.fn();
+      const { result } = renderHook(() =>
+        useWorkspaceFiles({ projectId: '10', permissions: viewerPerms, onNotify })
+      );
+
+      await waitFor(() => {
+        expect(result.current.isWorkspaceLoading).toBe(false);
+        expect(result.current.activeFile?.contentLoaded).toBe(true);
+      });
+
+      // updateFileContent is also blocked for Viewer
+      act(() => {
+        result.current.updateFileContent('print("blocked")');
+      });
+      expect(result.current.activeFile?.content).toBe('print("server")');
+
+      let saveOk = true;
+      await act(async () => {
+        saveOk = await result.current.saveFile({
+          ...result.current.activeFile!,
+          content: 'print("unsaved local buffer")',
+        });
+        await result.current.saveAllFiles();
+        await result.current.retrySync();
+        const createdFile = await result.current.createFile('new.py', 'python');
+        expect(createdFile).toBeNull();
+        const createdFolder = await result.current.createFolder('blocked-dir', null);
+        expect(createdFolder).toBeNull();
+        await result.current.renameFile('101', 'hacked.py');
+        const moved = await result.current.moveFile('101', 1);
+        expect(moved).toBeNull();
+        result.current.requestDeleteFile('101');
+        await result.current.uploadFiles([
+          { name: 'upload.py', languageId: 'python', content: 'print(1)' },
+        ]);
+        await result.current.saveAsFile('copy.py');
+      });
+
+      expect(saveOk).toBe(false);
+      expect(result.current.activeFile?.content).toBe('print("server")');
+      expect(result.current.files).toHaveLength(1);
+      expect(mockWorkspaceService.updateFile).not.toHaveBeenCalled();
+      expect(mockWorkspaceService.createFile).not.toHaveBeenCalled();
+      expect(mockWorkspaceService.createFolder).not.toHaveBeenCalled();
+      expect(mockWorkspaceService.moveFile).not.toHaveBeenCalled();
+      expect(mockWorkspaceService.deleteFile).not.toHaveBeenCalled();
+      expect(onNotify).toHaveBeenCalledWith(
+        'warning',
+        expect.stringContaining('Read-only mode (Viewer)')
+      );
+    });
+
+    it('fails closed when a supplied permissions object has missing/undefined capability flags', async () => {
+      mockWorkspaceService.listFolders.mockResolvedValue([]);
+      mockWorkspaceService.listFiles.mockResolvedValue([makeSummary(101, 'main.py')]);
+      mockWorkspaceService.getFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 1)
+      );
+
+      const incompletePerms = makePerms('editor');
+      delete (incompletePerms as unknown as Record<string, unknown>).canEditFiles;
+      delete (incompletePerms as unknown as Record<string, unknown>).canCreateFiles;
+
+      const { result } = renderHook(() =>
+        useWorkspaceFiles({ projectId: '10', permissions: incompletePerms })
+      );
+
+      await waitFor(() => expect(result.current.activeFile?.contentLoaded).toBe(true));
+
+      let saveResult = true;
+      await act(async () => {
+        saveResult = await result.current.saveFile({
+          ...result.current.activeFile!,
+          content: 'edited',
+        });
+        const created = await result.current.createFile('a.py', 'python');
+        expect(created).toBeNull();
+      });
+
+      expect(saveResult).toBe(false);
+      expect(mockWorkspaceService.updateFile).not.toHaveBeenCalled();
+      expect(mockWorkspaceService.createFile).not.toHaveBeenCalled();
+    });
+
+    it('allows Editor and Owner operations when permissions permit them', async () => {
+      mockWorkspaceService.listFolders.mockResolvedValue([]);
+      mockWorkspaceService.listFiles.mockResolvedValue([makeSummary(101, 'main.py')]);
+      mockWorkspaceService.getFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 1)
+      );
+      mockWorkspaceService.updateFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(2)', null, 'main.py', 2)
+      );
+      mockWorkspaceService.createFolder.mockResolvedValue(makeFolder(2, 'utils', null));
+
+      const editorPerms = makePerms('editor');
+      const { result } = renderHook(() =>
+        useWorkspaceFiles({ projectId: '10', permissions: editorPerms })
+      );
+
+      await waitFor(() => expect(result.current.activeFile?.contentLoaded).toBe(true));
+
+      act(() => {
+        result.current.updateFileContent('print(2)');
+      });
+      expect(result.current.activeFile?.content).toBe('print(2)');
+
+      let saved = false;
+      await act(async () => {
+        saved = await result.current.saveFile();
+        const folder = await result.current.createFolder('utils', null);
+        expect(folder?.id).toBe(2);
+      });
+
+      expect(saved).toBe(true);
+      expect(mockWorkspaceService.updateFile).toHaveBeenCalledTimes(1);
+      expect(mockWorkspaceService.createFolder).toHaveBeenCalledTimes(1);
+    });
+
+    it('unblocks folder and file mutations after permissions transition from loading to owner, and re-enforces viewer restrictions', async () => {
+      const fSrc = makeFolder(1, 'src', null);
+      const fUtils = makeFolder(2, 'utils', null);
+      const fUtilsRenamed = makeFolder(2, 'helpers', null);
+      const summary = makeSummary(101, 'main.py', null, 'main.py', 1);
+
+      mockWorkspaceService.listFolders.mockResolvedValue([fSrc]);
+      mockWorkspaceService.listFiles.mockResolvedValue([summary]);
+      mockWorkspaceService.getFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 1)
+      );
+      mockWorkspaceService.createFolder.mockResolvedValue(fUtils);
+      mockWorkspaceService.renameFolder.mockResolvedValue(fUtilsRenamed);
+      mockWorkspaceService.moveFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(1)', 1, 'src/main.py', 2)
+      );
+      mockWorkspaceService.deleteFolder.mockResolvedValue(undefined);
+
+      const loadingPerms = deriveProjectPermissions({
+        projectId: '10',
+        projectSource: 'backend',
+        resolutionStatus: 'loading',
+        role: null,
+      });
+
+      const { result, rerender } = renderHook(
+        ({ perms }: { perms: EffectiveProjectPermissions }) =>
+          useWorkspaceFiles({ projectId: '10', permissions: perms }),
+        { initialProps: { perms: loadingPerms } }
+      );
+
+      await waitFor(() => expect(result.current.activeFile?.contentLoaded).toBe(true));
+
+      // While loading, folder creation is blocked
+      await act(async () => {
+        const blocked = await result.current.createFolder('utils', null);
+        expect(blocked).toBeNull();
+      });
+      expect(mockWorkspaceService.createFolder).not.toHaveBeenCalled();
+
+      // Transition to Owner: callbacks must refresh and succeed
+      rerender({ perms: makePerms('owner') });
+
+      await act(async () => {
+        const created = await result.current.createFolder('utils', null);
+        expect(created?.id).toBe(2);
+      });
+
+      await act(async () => {
+        const renamed = await result.current.renameFolder(2, 'helpers');
+        expect(renamed?.name).toBe('helpers');
+      });
+
+      await act(async () => {
+        const moved = await result.current.moveFile('101', 1);
+        expect(moved?.folderId).toBe(1);
+      });
+
+      await act(async () => {
+        const deleted = await result.current.deleteFolder(2);
+        expect(deleted).toBe(true);
+      });
+
+      expect(mockWorkspaceService.createFolder).toHaveBeenCalledTimes(1);
+      expect(mockWorkspaceService.renameFolder).toHaveBeenCalledTimes(1);
+      expect(mockWorkspaceService.moveFile).toHaveBeenCalledTimes(1);
+      expect(mockWorkspaceService.deleteFolder).toHaveBeenCalledTimes(1);
+
+      // Transition to Viewer: restrictions must be enforced immediately
+      rerender({ perms: makePerms('viewer') });
+
+      await act(async () => {
+        expect(await result.current.createFolder('blocked', null)).toBeNull();
+        expect(await result.current.renameFolder(1, 'src2')).toBeNull();
+        expect(await result.current.moveFile('101', null)).toBeNull();
+        expect(await result.current.deleteFolder(1)).toBe(false);
+      });
+
+      expect(mockWorkspaceService.createFolder).toHaveBeenCalledTimes(1);
+      expect(mockWorkspaceService.renameFolder).toHaveBeenCalledTimes(1);
+      expect(mockWorkspaceService.moveFile).toHaveBeenCalledTimes(1);
+      expect(mockWorkspaceService.deleteFolder).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves backward compatibility when permissions is undefined', async () => {
+      mockWorkspaceService.listFolders.mockResolvedValue([]);
+      mockWorkspaceService.listFiles.mockResolvedValue([makeSummary(101, 'main.py')]);
+      mockWorkspaceService.getFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 1)
+      );
+      mockWorkspaceService.createFolder.mockResolvedValue(makeFolder(2, 'utils', null));
+
+      const { result } = renderHook(() => useWorkspaceFiles({ projectId: '10' }));
+      await waitFor(() => expect(result.current.activeFile?.contentLoaded).toBe(true));
+
+      await act(async () => {
+        const created = await result.current.createFolder('utils', null);
+        expect(created?.id).toBe(2);
+      });
+      expect(mockWorkspaceService.createFolder).toHaveBeenCalledTimes(1);
     });
   });
 });

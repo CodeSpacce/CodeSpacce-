@@ -8,6 +8,8 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
+import { apiRequest, isApiConfigured } from '../../api/client';
+import { API_ENDPOINTS } from '../../api/endpoints';
 import type { AiChatMessage, WorkspaceFile } from '../../types/workspace';
 import { Spinner } from '../ui';
 
@@ -91,18 +93,60 @@ export default function AIAssistant({
     setInput('');
     setIsLoading(true);
 
-    await new Promise((resolve) => window.setTimeout(resolve, 380));
-
-    const placeholderMsg: AiChatMessage = {
-      id: `ai-res-${Date.now()}`,
-      role: 'assistant',
-      content:
-        'UI-only placeholder: No AI backend service is connected in Phase 2. Once an AI endpoint is configured, this prompt will be routed with your active file context.',
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    const selectedSnippet = getSelectedCode().trim();
+    const fallbackNotice = () => {
+      const lines = (selectedSnippet || activeFile?.content || '').split('\n').filter(Boolean).length;
+      return `Local static inspection for ${activeFile?.name ?? 'workspace'} (${activeFile?.languageId ?? 'plaintext'}, ${lines} non-empty lines): Connect the FastAPI backend to use server-side diagnostics or LLM completions.`;
     };
 
-    setMessages((prev) => [...prev, placeholderMsg]);
-    setIsLoading(false);
+    try {
+      let replyText: string;
+      if (isApiConfigured()) {
+        const res = await apiRequest<{
+          reply: string;
+          mode: string;
+          model: string;
+        }>(API_ENDPOINTS.assistant.chat, {
+          method: 'POST',
+          body: JSON.stringify({
+            prompt: trimmed,
+            action: actionLabel ?? null,
+            file_name: activeFile?.name ?? null,
+            language: activeFile?.languageId ?? null,
+            selected_code: selectedSnippet || null,
+            file_content: activeFile?.content ? activeFile.content.slice(0, 30000) : null,
+          }),
+        });
+        replyText = res.reply;
+      } else {
+        replyText = fallbackNotice();
+      }
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `ai-res-${Date.now()}`,
+          role: 'assistant',
+          content: replyText,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `ai-err-${Date.now()}`,
+          role: 'error',
+          content:
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach backend assistant service.',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleQuickAction = (action: (typeof QUICK_ACTIONS)[number]) => {
@@ -155,7 +199,7 @@ export default function AIAssistant({
           </span>
           <span className="text-xs font-semibold text-[var(--ide-text)]">AI Assistant</span>
           <span className="rounded border border-[var(--ide-ai-border)] bg-[var(--ide-ai-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ide-ai)]">
-            UI Only
+            {isApiConfigured() ? 'Connected' : 'Local'}
           </span>
         </div>
 
@@ -185,10 +229,11 @@ export default function AIAssistant({
         </div>
       </div>
 
-      {/* Placeholder Notice */}
+      {/* Mode Notice */}
       <div className="border-b border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-3 py-2 text-[11px] text-[var(--ide-muted)]">
-        AI Assistant is a <strong className="text-[var(--ide-text)]">UI-only placeholder</strong>. No
-        AI model or external API is connected.
+        {isApiConfigured()
+          ? 'Connected to backend /assistant/chat with active file diagnostics & optional LLM support.'
+          : 'Running offline local inspection. Configure VITE_API_BASE_URL for backend analysis.'}
       </div>
 
       {/* Quick Actions */}
@@ -242,8 +287,8 @@ export default function AIAssistant({
                   {msg.role === 'user'
                     ? msg.actionLabel ?? 'You'
                     : msg.role === 'error'
-                      ? 'Validation'
-                      : 'Placeholder'}
+                      ? 'Error'
+                      : 'Assistant'}
                 </span>
                 <span>{msg.timestamp}</span>
               </div>
@@ -262,8 +307,8 @@ export default function AIAssistant({
 
         {isLoading ? (
           <div className="mr-6 flex items-center gap-2 rounded-lg border border-[var(--ide-border)] bg-[var(--ide-surface-2)] p-2.5 text-xs text-[var(--ide-muted)]">
-            <Spinner size="sm" label="Processing request" />
-            <span>Preparing placeholder response...</span>
+            <Spinner size="sm" label="Analyzing request" />
+            <span>Analyzing workspace context...</span>
           </div>
         ) : null}
       </div>

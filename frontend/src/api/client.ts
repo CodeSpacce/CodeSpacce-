@@ -13,12 +13,25 @@ export type ApiRequestOptions = RequestInit & {
   timeoutMs?: number;
   retryOnUnauthorized?: boolean;
   retryTransientGet?: boolean;
+  fallbackFilename?: string;
 };
 
 let authSessionBridge: AuthSessionBridge | null = null;
+let accessTokenProvider: (() => string | null) | null = null;
+let unauthorizedRefreshHandler: (() => Promise<string | null>) | null = null;
 
 export function registerAuthSessionBridge(bridge: AuthSessionBridge | null): void {
   authSessionBridge = bridge;
+}
+
+export function setAccessTokenProvider(provider: (() => string | null) | null): void {
+  accessTokenProvider = provider;
+}
+
+export function setUnauthorizedRefreshHandler(
+  handler: (() => Promise<string | null>) | null
+): void {
+  unauthorizedRefreshHandler = handler;
 }
 
 export class ApiClientError extends Error implements ApiError {
@@ -126,6 +139,49 @@ function extractErrorMessage(
   return `Request failed with status ${status}.`;
 }
 
+export interface BlobDownloadResponse {
+  blob: Blob;
+  filename: string;
+  contentType: string;
+}
+
+export function parseContentDispositionFilename(
+  header: string | null | undefined,
+  fallbackFilename: string
+): string {
+  if (!header) return fallbackFilename;
+
+  const utf8Match = /filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/i.exec(header);
+  const quotedOrPlain = /filename\s*=\s*"([^"\r\n]+)"|filename\s*=\s*([^;\r\n]+)/i.exec(header);
+  const rawMatch = utf8Match
+    ? utf8Match[1]
+    : quotedOrPlain?.[1] ?? quotedOrPlain?.[2];
+
+  if (!rawMatch) return fallbackFilename;
+
+  let decoded = rawMatch.trim().replace(/^["']|["']$/g, '');
+  try {
+    if (utf8Match) {
+      decoded = decodeURIComponent(decoded);
+    }
+  } catch {
+    // Keep trimmed value if percent-decoding fails
+  }
+
+  const sanitized = decoded
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop()
+    ?.replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/["<>:|?*]/g, '_')
+    .trim();
+
+  if (!sanitized || sanitized === '.' || sanitized === '..') {
+    return fallbackFilename;
+  }
+  return sanitized.slice(0, 180);
+}
+
 function waitWithAbort(delayMs: number, signal?: AbortSignal | null): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(
@@ -155,7 +211,36 @@ function waitWithAbort(delayMs: number, signal?: AbortSignal | null): Promise<vo
   });
 }
 
-async function performJsonRequest<T>(
+function shouldAttemptTokenRefresh(path: string): boolean {
+  const normalized = path.split('?')[0];
+  return (
+    normalized !== '/auth/login' &&
+    normalized !== '/auth/refresh' &&
+    normalized !== '/auth/register' &&
+    normalized !== '/auth/verify-otp' &&
+    normalized !== '/auth/resend-otp' &&
+    normalized !== '/auth/forgot-password' &&
+    normalized !== '/auth/reset-password' &&
+    !normalized.startsWith('/auth/')
+  );
+}
+
+function withBearerHeader(
+  options: ApiRequestOptions,
+  token: string | null | undefined
+): { options: ApiRequestOptions; injected: boolean } {
+  const headers = new Headers(options.headers);
+  if (!token || headers.has('Authorization')) {
+    return { options, injected: false };
+  }
+  headers.set('Authorization', `Bearer ${token}`);
+  return {
+    options: { ...options, headers },
+    injected: true,
+  };
+}
+
+async function performHttpRequest<T>(
   baseUrl: string,
   path: string,
   config: {
@@ -163,6 +248,9 @@ async function performJsonRequest<T>(
     defaultTimeoutMs: number;
     serverLabel: string;
     requireJson?: boolean;
+    responseType?: 'json' | 'blob';
+    abortCode?: 'ABORTED' | 'CANCELLED';
+    abortMessage?: string;
   },
   options: ApiRequestOptions = {},
   retryState: { authRetried?: boolean; transientRetried?: boolean } = {}
@@ -179,34 +267,44 @@ async function performJsonRequest<T>(
     timeoutMs = config.defaultTimeoutMs,
     retryOnUnauthorized = false,
     retryTransientGet = false,
+    fallbackFilename = 'download.zip',
     signal: externalSignal,
     headers,
     ...init
   } = options;
 
+  const abortCode = config.abortCode ?? 'ABORTED';
+  const abortMessage = config.abortMessage ?? 'The request was cancelled.';
+
   if (externalSignal?.aborted) {
     throw new ApiClientError({
       status: 0,
-      code: 'ABORTED',
-      message: 'The request was cancelled.',
+      code: abortCode,
+      message: abortMessage,
     });
   }
 
+  const responseType = config.responseType ?? 'json';
   const authRetried = Boolean(retryState.authRetried);
   const transientRetried = Boolean(retryState.transientRetried);
   const method = (init.method ?? 'GET').trim().toUpperCase();
-  const isAuthEndpoint = path === '/auth/refresh' || path.startsWith('/auth/');
   const canRetryOn401 = Boolean(
-    retryOnUnauthorized && !authRetried && !isAuthEndpoint && authSessionBridge
+    retryOnUnauthorized && !authRetried && shouldAttemptTokenRefresh(path) && authSessionBridge
   );
   const canRetryTransientGet = Boolean(
-    retryTransientGet && !transientRetried && method === 'GET' && !isAuthEndpoint
+    retryTransientGet &&
+      responseType === 'json' &&
+      !transientRetried &&
+      method === 'GET' &&
+      shouldAttemptTokenRefresh(path)
   );
   const requestEpoch = authSessionBridge?.getSessionEpoch();
 
   const controller = new AbortController();
   let timedOut = false;
+  let abortedExternally = false;
   const onExternalAbort = () => {
+    abortedExternally = true;
     controller.abort();
   };
   externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
@@ -218,39 +316,37 @@ async function performJsonRequest<T>(
   let retryableTransientError: ApiClientError | null = null;
 
   try {
+    const mergedHeaders = new Headers(headers);
+    if (responseType === 'json' && !mergedHeaders.has('Content-Type')) {
+      mergedHeaders.set('Content-Type', 'application/json');
+    }
+
     const response = await fetch(`${baseUrl}${path}`, {
       ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        ...headers,
-      },
+      headers: mergedHeaders,
       signal: controller.signal,
     });
 
-    const isJson = response.headers.get('content-type')?.includes('application/json') ?? false;
-    let payload: unknown = null;
-    if (isJson) {
-      try {
-        payload = await response.json();
-      } catch (parseError) {
-        if (response.ok && config.requireJson) {
-          throw new ApiClientError({
-            status: response.status,
-            code: 'INVALID_RESPONSE',
-            message: `The ${config.serverLabel} returned malformed JSON.`,
-            details: parseError,
-          });
-        }
-      }
-    } else if (response.ok && config.requireJson) {
-      throw new ApiClientError({
-        status: response.status,
-        code: 'INVALID_RESPONSE',
-        message: `The ${config.serverLabel} returned an invalid non-JSON response.`,
-      });
-    }
+    const contentType = response.headers.get('content-type') ?? '';
+    const isJson = contentType.includes('application/json');
 
     if (!response.ok) {
+      let payload: unknown = null;
+      if (isJson) {
+        try {
+          payload = await response.json();
+        } catch {
+          if (abortedExternally || externalSignal?.aborted) {
+            throw new ApiClientError({
+              status: 0,
+              code: abortCode,
+              message: abortMessage,
+            });
+          }
+          payload = null;
+        }
+      }
+
       const apiError = new ApiClientError({
         status: response.status,
         code: mapStatusToCode(response.status),
@@ -264,8 +360,8 @@ async function performJsonRequest<T>(
         if (externalSignal?.aborted) {
           throw new ApiClientError({
             status: 0,
-            code: 'ABORTED',
-            message: 'The request was cancelled.',
+            code: abortCode,
+            message: abortMessage,
           });
         }
         const epochBefore = authSessionBridge.getSessionEpoch();
@@ -273,8 +369,8 @@ async function performJsonRequest<T>(
         if (externalSignal?.aborted) {
           throw new ApiClientError({
             status: 0,
-            code: 'ABORTED',
-            message: 'The request was cancelled.',
+            code: abortCode,
+            message: abortMessage,
           });
         }
         if (!nextToken || authSessionBridge.getSessionEpoch() !== epochBefore) {
@@ -283,11 +379,11 @@ async function performJsonRequest<T>(
 
         const retryHeaders = new Headers(headers);
         retryHeaders.set('Authorization', `Bearer ${nextToken}`);
-        if (!retryHeaders.has('Content-Type')) {
+        if (responseType === 'json' && !retryHeaders.has('Content-Type')) {
           retryHeaders.set('Content-Type', 'application/json');
         }
 
-        return await performJsonRequest<T>(
+        return await performHttpRequest<T>(
           baseUrl,
           path,
           config,
@@ -302,25 +398,94 @@ async function performJsonRequest<T>(
       throw apiError;
     }
 
+    if (responseType === 'blob') {
+      if (isJson || contentType.includes('text/html')) {
+        throw new ApiClientError({
+          status: response.status,
+          code: 'INVALID_RESPONSE',
+          message: `The ${config.serverLabel} returned an invalid archive response.`,
+        });
+      }
+      const blob = await response.blob();
+      if (blob.size < 22) {
+        throw new ApiClientError({
+          status: response.status,
+          code: 'INVALID_RESPONSE',
+          message: `The ${config.serverLabel} returned a truncated or empty ZIP archive.`,
+        });
+      }
+      const filename = parseContentDispositionFilename(
+        response.headers.get('content-disposition'),
+        fallbackFilename
+      );
+      return { blob, filename, contentType } as T;
+    }
+
+    let payload: unknown = null;
+    if (isJson) {
+      try {
+        payload = await response.json();
+      } catch (parseError) {
+        if (abortedExternally || externalSignal?.aborted) {
+          throw new ApiClientError({
+            status: 0,
+            code: abortCode,
+            message: abortMessage,
+          });
+        }
+        if (timedOut) {
+          throw new ApiClientError({
+            status: 0,
+            code: 'TIMEOUT',
+            message: 'The request timed out. Please try again.',
+          });
+        }
+        if (config.requireJson) {
+          throw new ApiClientError({
+            status: response.status,
+            code: 'INVALID_RESPONSE',
+            message: `The ${config.serverLabel} returned malformed JSON.`,
+            details: parseError,
+          });
+        }
+      }
+    } else if (config.requireJson) {
+      throw new ApiClientError({
+        status: response.status,
+        code: 'INVALID_RESPONSE',
+        message: `The ${config.serverLabel} returned an invalid non-JSON response.`,
+      });
+    }
+
     return payload as T;
   } catch (error) {
     let normalizedError: ApiClientError;
+    const errorName =
+      typeof error === 'object' && error !== null && 'name' in error
+        ? String((error as { name?: unknown }).name)
+        : '';
+
     if (error instanceof ApiClientError) {
       normalizedError = error;
-    } else if (error instanceof DOMException && error.name === 'AbortError') {
-      if (externalSignal?.aborted && !timedOut) {
-        normalizedError = new ApiClientError({
-          status: 0,
-          code: 'ABORTED',
-          message: 'The request was cancelled.',
-        });
-      } else {
-        normalizedError = new ApiClientError({
-          status: 0,
-          code: 'TIMEOUT',
-          message: 'The request timed out. Please try again.',
-        });
-      }
+    } else if (
+      abortedExternally ||
+      (externalSignal?.aborted && !timedOut)
+    ) {
+      normalizedError = new ApiClientError({
+        status: 0,
+        code: abortCode,
+        message: abortMessage,
+      });
+    } else if (
+      timedOut ||
+      (error instanceof DOMException && error.name === 'AbortError') ||
+      errorName === 'AbortError'
+    ) {
+      normalizedError = new ApiClientError({
+        status: 0,
+        code: 'TIMEOUT',
+        message: 'The request timed out. Please try again.',
+      });
     } else {
       normalizedError = new ApiClientError({
         status: 0,
@@ -351,25 +516,82 @@ async function performJsonRequest<T>(
   if (authSessionBridge && authSessionBridge.getSessionEpoch() !== requestEpoch) {
     throw retryableTransientError!;
   }
-  return performJsonRequest<T>(baseUrl, path, config, options, {
+  return performHttpRequest<T>(baseUrl, path, config, options, {
     authRetried,
     transientRetried: true,
   });
 }
 
-export function apiRequest<T>(
+async function executeAuthorizedRequest<T>(
+  path: string,
+  options: ApiRequestOptions,
+  runner: (opts: ApiRequestOptions) => Promise<T>
+): Promise<T> {
+  const initialToken = accessTokenProvider?.() ?? null;
+  const { options: requestOptions, injected } = shouldAttemptTokenRefresh(path)
+    ? withBearerHeader(options, initialToken)
+    : { options, injected: false };
+
+  const effectiveOptions: ApiRequestOptions = {
+    ...requestOptions,
+    retryOnUnauthorized:
+      requestOptions.retryOnUnauthorized ?? (injected && Boolean(authSessionBridge)),
+  };
+
+  try {
+    return await runner(effectiveOptions);
+  } catch (error) {
+    if (
+      !authSessionBridge &&
+      error instanceof ApiClientError &&
+      error.status === 401 &&
+      unauthorizedRefreshHandler &&
+      shouldAttemptTokenRefresh(path) &&
+      (injected || !new Headers(options.headers).has('Authorization'))
+    ) {
+      const refreshedToken = await unauthorizedRefreshHandler();
+      if (refreshedToken) {
+        const headers = new Headers(options.headers);
+        headers.set('Authorization', `Bearer ${refreshedToken}`);
+        return runner({
+          ...options,
+          headers,
+        });
+      }
+    }
+    throw error;
+  }
+}
+
+export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {}
 ): Promise<T> {
-  return performJsonRequest<T>(
-    getApiBaseUrl(),
-    path,
-    {
-      notConfiguredMessage: 'Backend API base URL (VITE_API_BASE_URL) is not configured.',
-      defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-      serverLabel: 'authentication server',
-    },
-    options
+  const config = {
+    notConfiguredMessage: 'Backend API base URL (VITE_API_BASE_URL) is not configured.',
+    defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+    serverLabel: 'authentication server',
+    responseType: 'json' as const,
+  };
+
+  return executeAuthorizedRequest<T>(path, options, (opts) =>
+    performHttpRequest<T>(getApiBaseUrl(), path, config, opts)
+  );
+}
+
+export async function apiRequestBlob(
+  path: string,
+  options: ApiRequestOptions = {}
+): Promise<BlobDownloadResponse> {
+  const config = {
+    notConfiguredMessage: 'Backend API base URL (VITE_API_BASE_URL) is not configured.',
+    defaultTimeoutMs: 30_000,
+    serverLabel: 'backend export service',
+    responseType: 'blob' as const,
+  };
+
+  return executeAuthorizedRequest<BlobDownloadResponse>(path, options, (opts) =>
+    performHttpRequest<BlobDownloadResponse>(getApiBaseUrl(), path, config, opts)
   );
 }
 
@@ -377,7 +599,7 @@ export function compilerRequest<T>(
   path: string,
   options: RequestInit & { timeoutMs?: number } = {}
 ): Promise<T> {
-  return performJsonRequest<T>(
+  return performHttpRequest<T>(
     getCompilerBaseUrl(),
     path,
     {
@@ -386,6 +608,9 @@ export function compilerRequest<T>(
       defaultTimeoutMs: COMPILER_TIMEOUT_MS,
       serverLabel: 'compiler engine',
       requireJson: true,
+      responseType: 'json',
+      abortCode: 'CANCELLED',
+      abortMessage: 'Execution request was cancelled in the browser.',
     },
     options
   );

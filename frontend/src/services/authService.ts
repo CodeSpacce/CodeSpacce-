@@ -29,6 +29,7 @@ export function mapBackendUser(user: BackendUserResponse): AuthUser {
     authProvider: user.auth_provider,
     emailVerified: user.email_verified,
     profileImage: user.profile_image ?? null,
+    github: user.github ?? undefined,
     createdAt: user.created_at,
     updatedAt: user.updated_at,
     source: 'backend',
@@ -105,6 +106,7 @@ export const authService = {
    * Verified backend endpoint: POST /auth/register (creates unverified email account & sends OTP).
    */
   register(payload: RegistrationFormData): Promise<BackendRegisterResponse> {
+    const cleanedGithub = payload.github?.trim();
     return apiRequest<BackendRegisterResponse>(API_ENDPOINTS.auth.register, {
       method: 'POST',
       credentials: 'include',
@@ -112,6 +114,7 @@ export const authService = {
         name: payload.fullName.trim(),
         email: payload.email.trim(),
         password: payload.password,
+        ...(cleanedGithub ? { github: cleanedGithub } : {}),
       }),
     });
   },
@@ -166,9 +169,31 @@ export const authService = {
   },
 
   /**
-   * Profile update backend API (PATCH /auth/me) is not defined in backend/app/routes/auth.py.
+   * Verified backend endpoint: PATCH /auth/me (persists profile fields to PostgreSQL).
    */
+  updateProfile(payload: {
+    fullName?: string;
+    profileImage?: string | null;
+    github?: string | null;
+  }): Promise<BackendUserResponse> {
+    const body: Record<string, string | null> = {};
+    if (payload.fullName !== undefined) {
+      body.name = payload.fullName.trim();
+    }
+    if (payload.profileImage !== undefined) {
+      body.profile_image = payload.profileImage ? payload.profileImage.trim() : null;
+    }
+    if (payload.github !== undefined) {
+      body.github = payload.github ? payload.github.trim() : null;
+    }
+    return apiRequest<BackendUserResponse>(API_ENDPOINTS.auth.updateProfile, {
+      method: 'PATCH',
+      credentials: 'include',
+      body: JSON.stringify(body),
+    });
+  },
+
   isProfileUpdateSupported(): boolean {
-    return false;
+    return isApiConfigured();
   },
 };

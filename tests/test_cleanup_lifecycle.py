@@ -472,8 +472,13 @@ def test_managed_workspace_symlink_leaves_external_sentinel_untouched(tmp_path):
         ws_path = ws.path
         locked = os.path.join(ws_path, "locked")
         os.mkdir(locked, 0o700)
-        os.symlink(str(sentinel_file), os.path.join(locked, "file_link"))
-        os.symlink(str(sentinel_dir), os.path.join(locked, "dir_link"))
+        try:
+            os.symlink(str(sentinel_file), os.path.join(locked, "file_link"))
+            os.symlink(str(sentinel_dir), os.path.join(locked, "dir_link"))
+        except OSError:
+            if os.name == "nt":
+                pytest.skip("Symlink creation requires elevated privilege on Windows")
+            raise
         os.chmod(locked, 0o500)
 
     assert not os.path.exists(ws_path)

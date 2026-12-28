@@ -8,8 +8,14 @@ import {
   useRef,
   useState,
 } from 'react';
-import { ApiClientError, isApiConfigured, registerAuthSessionBridge } from '../api/client';
+import {
+  ApiClientError,
+  isApiConfigured,
+  registerAuthSessionBridge,
+  setAccessTokenProvider,
+} from '../api/client';
 import { authService, mapBackendUser } from '../services/authService';
+import { getLocalGithubHandle } from '../utils/profilePreferences';
 import type {
   AuthUser,
   BackendTokenResponse,
@@ -36,7 +42,12 @@ interface AuthContextValue {
   setBackendSession: (tokenData: BackendTokenResponse) => void;
   refreshSession: (silent?: boolean) => Promise<boolean>;
   setDemoSessionUser: (registration?: Partial<Omit<RegistrationFormData, 'password'>>) => void;
-  updateLocalUserProfile: (patch: { fullName: string; profileImage?: string | null }) => void;
+  updateLocalUserProfile: (patch: {
+    fullName: string;
+    profileImage?: string | null;
+    github?: string | null;
+  }) => void;
+  applyBackendUserProfile: (updated: BackendTokenResponse['user']) => void;
   logout: () => Promise<LogoutResult>;
   clearAuthError: () => void;
 }
@@ -63,6 +74,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshBlockedAfter401Ref = useRef(false);
   const hasAttemptedInitialRefreshRef = useRef(false);
   const sessionEpochRef = useRef(0);
+  const accessTokenRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    accessTokenRef.current = accessToken;
+  }, [accessToken]);
 
   const setRememberedEmail = useCallback((email: string | null) => {
     const cleaned = email?.trim() ?? '';
@@ -84,8 +100,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refreshInFlightRef.current = null;
     refreshBlockedAfter401Ref.current = false;
     hasAttemptedInitialRefreshRef.current = true;
+    accessTokenRef.current = tokenData.access_token;
     setAccessToken(tokenData.access_token);
-    setUser(mapBackendUser(tokenData.user));
+    const mapped = mapBackendUser(tokenData.user);
+    setUser({
+      ...mapped,
+      github: mapped.github ?? getLocalGithubHandle(mapped.email),
+    });
     setAuthError(null);
     setIsAuthInitializing(false);
   }, []);
@@ -118,20 +139,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return null;
         }
         refreshBlockedAfter401Ref.current = false;
+        accessTokenRef.current = tokenData.access_token;
         setAccessToken(tokenData.access_token);
-        setUser(mapBackendUser(tokenData.user));
+        const mapped = mapBackendUser(tokenData.user);
+        setUser({
+          ...mapped,
+          github: mapped.github ?? getLocalGithubHandle(mapped.email),
+        });
         setAuthError(null);
         return tokenData.access_token;
       } catch (error) {
         if (sessionEpochRef.current !== epochAtStart) {
           return null;
         }
+        accessTokenRef.current = null;
         setAccessToken(null);
         setUser((prev) => (prev?.source === 'backend' ? null : prev));
         if (error instanceof ApiClientError && error.status === 401) {
           refreshBlockedAfter401Ref.current = true;
         }
-        if (!silent || (error instanceof ApiClientError && error.status !== 401)) {
+        if (!silent) {
           setAuthError(mapAuthErrorMessage(error, 'session'));
         }
         return null;
@@ -153,11 +180,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    setAccessTokenProvider(() => accessTokenRef.current);
     registerAuthSessionBridge({
       refreshAccessToken: () => refreshSessionToken(true),
       getSessionEpoch: () => sessionEpochRef.current,
     });
     return () => {
+      setAccessTokenProvider(null);
       registerAuthSessionBridge(null);
     };
   }, [refreshSessionToken]);
@@ -167,8 +196,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIsAuthInitializing(false);
       return;
     }
-    if (hasAttemptedInitialRefreshRef.current) {
-      setIsAuthInitializing(false);
+    // Wait cleanly when StrictMode remounts while the initial refresh is still in-flight
+    // instead of clearing isAuthInitializing before the 200 OK session response arrives.
+    if (refreshInFlightRef.current || hasAttemptedInitialRefreshRef.current) {
+      if (!refreshInFlightRef.current) {
+        setIsAuthInitializing(false);
+      }
       return;
     }
     hasAttemptedInitialRefreshRef.current = true;
@@ -194,19 +227,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const updateLocalUserProfile = useCallback(
-    (patch: { fullName: string; profileImage?: string | null }) => {
+    (patch: { fullName: string; profileImage?: string | null; github?: string | null }) => {
       setUser((prev) =>
         prev
           ? {
               ...prev,
               fullName: patch.fullName.trim(),
               profileImage: patch.profileImage ?? prev.profileImage ?? null,
+              github: patch.github !== undefined ? patch.github ?? undefined : prev.github,
             }
           : prev
       );
     },
     []
   );
+
+  const applyBackendUserProfile = useCallback((updated: BackendTokenResponse['user']) => {
+    const mapped = mapBackendUser(updated);
+    setUser((prev) => ({
+      ...mapped,
+      github: mapped.github ?? prev?.github ?? getLocalGithubHandle(mapped.email),
+    }));
+  }, []);
 
   const logout = useCallback(async (): Promise<LogoutResult> => {
     const hadBackendSession = Boolean(accessToken || user?.source === 'backend');
@@ -215,6 +257,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     sessionEpochRef.current += 1;
     refreshInFlightRef.current = null;
     refreshBlockedAfter401Ref.current = true;
+    accessTokenRef.current = null;
     setAccessToken(null);
     setUser(null);
     setAuthError(null);
@@ -257,6 +300,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshSession,
       setDemoSessionUser,
       updateLocalUserProfile,
+      applyBackendUserProfile,
       logout,
       clearAuthError,
     }),
@@ -271,6 +315,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshSession,
       setDemoSessionUser,
       updateLocalUserProfile,
+      applyBackendUserProfile,
       logout,
       clearAuthError,
     ]

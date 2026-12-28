@@ -15,6 +15,7 @@ from app.schemas.auth import (
     ForgotPasswordResponse,
     LoginRequest,
     LogoutResponse,
+    ProfileUpdateRequest,
     RegisterRequest,
     RegisterResponse,
     ResendOtpRequest,
@@ -44,6 +45,7 @@ from app.services.auth_service import (
     register_email_user,
     request_password_reset,
     resend_email_otp,
+    update_user_profile,
     reset_password_with_token,
     rotate_refresh_session,
     verify_email_otp,
@@ -524,6 +526,7 @@ def register_account(
             name=payload.name,
             email=payload.email,
             password=payload.password,
+            github=payload.github,
             settings=settings,
         )
     except AccountMethodConflictError as exc:
@@ -775,6 +778,24 @@ def read_current_user(
 ) -> UserResponse:
     """Return the authenticated user's profile."""
     return UserResponse.model_validate(current_user)
+
+
+@router.patch("/me", response_model=UserResponse)
+def update_current_user(
+    payload: ProfileUpdateRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> UserResponse:
+    """Update and persist the authenticated user's profile metadata."""
+    updated = update_user_profile(
+        db,
+        user=current_user,
+        name=payload.name,
+        profile_image=payload.profile_image,
+        github=payload.github,
+        fields_set=payload.model_fields_set,
+    )
+    return UserResponse.model_validate(updated)
 
 
 @router.post(

@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Download,
   FileCode2,
   FilePlus,
   Folder,
@@ -14,10 +15,12 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { type ReactNode, useMemo } from 'react';
 import type { BackendFolder, LanguageId, WorkspaceFile } from '../../types/workspace';
 import { LANGUAGES } from '../../utils/languages';
+import type { EffectiveProjectPermissions } from '../../utils/projectPermissions';
 import LanguageIcon from './LanguageIcon';
 
 interface LanguageExplorerProps {
@@ -30,6 +33,8 @@ interface LanguageExplorerProps {
   folders?: ReadonlyArray<BackendFolder>;
   expandedFolderIds?: ReadonlySet<number>;
   selectedFolderId?: number | null;
+  permissions?: EffectiveProjectPermissions;
+  isExportingZip?: boolean;
   onSelectLanguage: (languageId: LanguageId) => void;
   onSelectFile: (fileId: string) => void;
   onRenameFile: (file: WorkspaceFile) => void;
@@ -41,6 +46,9 @@ interface LanguageExplorerProps {
   onRenameFolder?: (folder: BackendFolder) => void;
   onDeleteFolder?: (folder: BackendFolder) => void;
   onMoveFile?: (file: WorkspaceFile) => void;
+  onUploadFiles?: (targetFolderId?: number | null) => void;
+  onExportProjectZip?: () => void;
+  onExportFolderZip?: (folderId: number) => void;
   onCollapse?: () => void;
 }
 
@@ -54,6 +62,8 @@ export default function LanguageExplorer({
   folders = [],
   expandedFolderIds,
   selectedFolderId = null,
+  permissions,
+  isExportingZip = false,
   onSelectLanguage,
   onSelectFile,
   onRenameFile,
@@ -65,8 +75,20 @@ export default function LanguageExplorer({
   onRenameFolder,
   onDeleteFolder,
   onMoveFile,
+  onUploadFiles,
+  onExportProjectZip,
+  onExportFolderZip,
   onCollapse,
 }: LanguageExplorerProps) {
+  const canCreateFiles = permissions?.canCreateFiles ?? true;
+  const canRenameFiles = permissions?.canRenameFiles ?? true;
+  const canDeleteFiles = permissions?.canDeleteFiles ?? true;
+  const canMoveFiles = permissions?.canMoveFiles ?? true;
+  const canCreateFolders = permissions?.canCreateFolders ?? true;
+  const canRenameFolders = permissions?.canRenameFiles ?? true;
+  const canDeleteFolders = permissions?.canDeleteFiles ?? true;
+  const canUploadFiles = permissions?.canUploadFiles ?? true;
+  const canExportZip = permissions?.canExportFiles ?? true;
   const treeIndex = useMemo(() => {
     const foldersByParent = new Map<number | null, BackendFolder[]>();
     const filesByFolder = new Map<number | null, WorkspaceFile[]>();
@@ -82,7 +104,13 @@ export default function LanguageExplorer({
     }
 
     for (const file of files) {
-      const folderKey = file.folderId ?? null;
+      const rawFolderId = file.folderId ?? null;
+      const folderKey =
+        typeof rawFolderId === 'number'
+          ? rawFolderId
+          : typeof rawFolderId === 'string' && /^\d+$/.test(rawFolderId)
+            ? Number(rawFolderId)
+            : null;
       const list = filesByFolder.get(folderKey) ?? [];
       list.push(file);
       filesByFolder.set(folderKey, list);
@@ -129,7 +157,7 @@ export default function LanguageExplorer({
         </button>
 
         <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-80 group-hover:opacity-100">
-          {isBackendProjectMode && onMoveFile ? (
+          {isBackendProjectMode && canMoveFiles && onMoveFile ? (
             <button
               type="button"
               onClick={(e) => {
@@ -144,31 +172,35 @@ export default function LanguageExplorer({
             </button>
           ) : null}
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onRenameFile(file);
-            }}
-            title={`Rename ${file.name}`}
-            aria-label={`Rename ${file.name}`}
-            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ide-subtle)] hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)]"
-          >
-            <Pencil className="h-3 w-3" aria-hidden="true" />
-          </button>
+          {canRenameFiles ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRenameFile(file);
+              }}
+              title={`Rename ${file.name}`}
+              aria-label={`Rename ${file.name}`}
+              className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ide-subtle)] hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)]"
+            >
+              <Pencil className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ) : null}
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onDeleteFile(file.id);
-            }}
-            title={`Delete ${file.name}`}
-            aria-label={`Delete ${file.name}`}
-            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ide-subtle)] hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-danger)]"
-          >
-            <Trash2 className="h-3 w-3" aria-hidden="true" />
-          </button>
+          {canDeleteFiles ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteFile(file.id);
+              }}
+              title={`Delete ${file.name}`}
+              aria-label={`Delete ${file.name}`}
+              className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ide-subtle)] hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-danger)]"
+            >
+              <Trash2 className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
       </li>
     );
@@ -236,20 +268,22 @@ export default function LanguageExplorer({
                 </button>
 
                 <div className="ml-1 flex shrink-0 items-center gap-0.5 opacity-80 group-hover:opacity-100">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onNewFile(folder.id);
-                    }}
-                    title={`New file in ${folder.name}`}
-                    aria-label={`New file in ${folder.name}`}
-                    className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ide-subtle)] hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)]"
-                  >
-                    <FilePlus className="h-3 w-3" aria-hidden="true" />
-                  </button>
+                  {canCreateFiles ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNewFile(folder.id);
+                      }}
+                      title={`New file in ${folder.name}`}
+                      aria-label={`New file in ${folder.name}`}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ide-subtle)] hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)]"
+                    >
+                      <FilePlus className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  ) : null}
 
-                  {onNewFolder ? (
+                  {canCreateFolders && onNewFolder ? (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -264,7 +298,23 @@ export default function LanguageExplorer({
                     </button>
                   ) : null}
 
-                  {onRenameFolder ? (
+                  {canExportZip && onExportFolderZip ? (
+                    <button
+                      type="button"
+                      disabled={isExportingZip}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onExportFolderZip(folder.id);
+                      }}
+                      title={`Download ${folder.name} as ZIP`}
+                      aria-label={`Download ${folder.name} as ZIP`}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ide-subtle)] hover:bg-[var(--ide-surface-hover)] hover:text-[var(--ide-text)] disabled:opacity-50"
+                    >
+                      <Download className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  ) : null}
+
+                  {canRenameFolders && onRenameFolder ? (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -279,7 +329,7 @@ export default function LanguageExplorer({
                     </button>
                   ) : null}
 
-                  {onDeleteFolder ? (
+                  {canDeleteFolders && onDeleteFolder ? (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -348,16 +398,22 @@ export default function LanguageExplorer({
 
       {/* Action Buttons */}
       <div className="flex gap-1.5 p-2.5 pb-2">
-        <button
-          type="button"
-          onClick={() => onNewFile(isBackendProjectMode ? selectedFolderId : undefined)}
-          className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-[var(--ide-accent-border)] bg-[var(--ide-accent-soft)] px-2.5 text-xs font-semibold text-[var(--ide-accent-bright)] transition-colors hover:bg-[var(--ide-accent)] hover:text-white focus-visible:outline-2 focus-visible:outline-[var(--ide-accent-bright)]"
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>New File</span>
-        </button>
+        {canCreateFiles ? (
+          <button
+            type="button"
+            onClick={() => onNewFile(isBackendProjectMode ? selectedFolderId : undefined)}
+            className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md border border-[var(--ide-accent-border)] bg-[var(--ide-accent-soft)] px-2.5 text-xs font-semibold text-[var(--ide-accent-bright)] transition-colors hover:bg-[var(--ide-accent)] hover:text-white focus-visible:outline-2 focus-visible:outline-[var(--ide-accent-bright)]"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>New File</span>
+          </button>
+        ) : (
+          <span className="inline-flex h-8 flex-1 items-center justify-center rounded-md border border-[var(--ide-border)] bg-[var(--ide-surface-2)] px-2.5 text-xs font-medium text-[var(--ide-muted)]">
+            Read-only
+          </span>
+        )}
 
-        {isBackendProjectMode && onNewFolder ? (
+        {isBackendProjectMode && canCreateFolders && onNewFolder ? (
           <button
             type="button"
             onClick={() => onNewFolder(selectedFolderId)}
@@ -366,6 +422,31 @@ export default function LanguageExplorer({
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--ide-border)] bg-[var(--ide-surface-2)] text-[var(--ide-text)] transition-colors hover:bg-[var(--ide-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--ide-accent-bright)]"
           >
             <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+
+        {canUploadFiles && onUploadFiles ? (
+          <button
+            type="button"
+            onClick={() => onUploadFiles(isBackendProjectMode ? selectedFolderId : undefined)}
+            title="Upload Files"
+            aria-label="Upload Files"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--ide-border)] bg-[var(--ide-surface-2)] text-[var(--ide-text)] transition-colors hover:bg-[var(--ide-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--ide-accent-bright)]"
+          >
+            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+
+        {canExportZip && onExportProjectZip ? (
+          <button
+            type="button"
+            disabled={isExportingZip}
+            onClick={onExportProjectZip}
+            title="Download Project ZIP"
+            aria-label="Download Project ZIP"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[var(--ide-border)] bg-[var(--ide-surface-2)] text-[var(--ide-text)] transition-colors hover:bg-[var(--ide-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--ide-accent-bright)] disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         ) : null}
       </div>

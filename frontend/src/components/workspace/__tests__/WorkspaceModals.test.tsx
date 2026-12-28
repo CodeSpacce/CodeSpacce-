@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { BackendFolder, WorkspaceFile } from '../../../types/workspace';
+import Modal from '../../ui/Modal';
 import {
   DeleteFolderModal,
   MoveFileModal,
@@ -533,6 +534,100 @@ describe('WorkspaceModals', () => {
       });
 
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('Modal focus lifecycle', () => {
+    it('moves initial focus into the dialog when no child element is focused', async () => {
+      render(
+        <Modal open onClose={vi.fn()} title="Test Modal">
+          <input aria-label="Inner Input" />
+        </Modal>
+      );
+
+      const dialog = screen.getByRole('dialog', { name: 'Test Modal' });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(dialog);
+      });
+    });
+
+    it('preserves focus on an inner input if focused before the scheduled animation frame', async () => {
+      const rafCallbacks: FrameRequestCallback[] = [];
+      const rafSpy = vi
+        .spyOn(window, 'requestAnimationFrame')
+        .mockImplementation((cb) => {
+          rafCallbacks.push(cb);
+          return rafCallbacks.length;
+        });
+      const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+      try {
+        render(
+          <Modal open onClose={vi.fn()} title="Focus Guard Modal">
+            <input aria-label="Inner Input" />
+          </Modal>
+        );
+
+        const input = screen.getByLabelText('Inner Input');
+        input.focus();
+        expect(document.activeElement).toBe(input);
+
+        act(() => {
+          rafCallbacks.forEach((cb) => cb(0));
+        });
+
+        expect(document.activeElement).toBe(input);
+      } finally {
+        rafSpy.mockRestore();
+        cancelSpy.mockRestore();
+      }
+    });
+
+    it('does not restart autofocus on inline onClose changes, invokes latest onClose, and restores previous focus on close', async () => {
+      const trigger = document.createElement('button');
+      trigger.textContent = 'Open Modal';
+      document.body.appendChild(trigger);
+      trigger.focus();
+      expect(document.activeElement).toBe(trigger);
+
+      const firstOnClose = vi.fn();
+      const latestOnClose = vi.fn();
+
+      try {
+        const { rerender } = render(
+          <Modal open onClose={() => firstOnClose()} title="Lifecycle Modal">
+            <input aria-label="Inner Input" />
+          </Modal>
+        );
+
+        const input = screen.getByLabelText('Inner Input');
+        input.focus();
+        expect(document.activeElement).toBe(input);
+
+        // Rerender with a new inline onClose callback identity
+        rerender(
+          <Modal open onClose={() => latestOnClose()} title="Lifecycle Modal">
+            <input aria-label="Inner Input" />
+          </Modal>
+        );
+
+        // Wait a tick for any rAF if it had been erroneously scheduled
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(document.activeElement).toBe(input);
+
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(firstOnClose).not.toHaveBeenCalled();
+        expect(latestOnClose).toHaveBeenCalledTimes(1);
+
+        rerender(
+          <Modal open={false} onClose={() => latestOnClose()} title="Lifecycle Modal">
+            <input aria-label="Inner Input" />
+          </Modal>
+        );
+        expect(document.activeElement).toBe(trigger);
+      } finally {
+        trigger.remove();
+      }
     });
   });
 });

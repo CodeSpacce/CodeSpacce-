@@ -404,7 +404,66 @@ def _open_dir_nofollow(name: str, *, dir_fd: int) -> int:
     return os.open(name, flags, dir_fd=dir_fd)
 
 
-def materialize_project_workspace(
+def _ensure_contained_non_symlink_path(root_real: str, candidate: str) -> None:
+    """Verify candidate path has no symlink ancestors and stays strictly inside root_real."""
+    if os.path.islink(candidate):
+        raise OSError(f"Symlink encountered at '{candidate}'")
+    resolved = os.path.realpath(candidate)
+    if os.path.commonpath([root_real, resolved]) != root_real:
+        raise OSError(f"Path '{candidate}' escapes workspace root")
+
+
+def _materialize_windows_contained(
+    root_dir: str,
+    project: ValidatedProject,
+    *,
+    create_build_dir: bool = False,
+) -> None:
+    """Safely materialize project workspace on platforms without O_DIRECTORY/dir_fd (Windows)."""
+    if os.path.islink(root_dir):
+        raise OSError("Workspace root cannot be a symlink")
+    root_real = os.path.realpath(root_dir)
+    if not os.path.isdir(root_real):
+        raise OSError("Workspace root is not a directory")
+
+    if create_build_dir:
+        build_path = os.path.join(root_real, BUILD_DIR_NAME)
+        os.makedirs(build_path, exist_ok=True)
+        _ensure_contained_non_symlink_path(root_real, build_path)
+
+    for vfile in project.files:
+        parts = vfile.path.split("/")
+        cur_path = root_real
+        for seg in parts[:-1]:
+            cur_path = os.path.join(cur_path, seg)
+            if os.path.lexists(cur_path):
+                if os.path.islink(cur_path) or not os.path.isdir(cur_path):
+                    raise OSError(f"Non-directory or symlink encountered for path segment '{seg}'")
+            else:
+                os.mkdir(cur_path)
+            _ensure_contained_non_symlink_path(root_real, cur_path)
+
+        leaf_path = os.path.join(cur_path, parts[-1])
+        if os.path.lexists(leaf_path):
+            raise FileExistsError(f"Duplicate or pre-existing target at '{vfile.path}'")
+        _ensure_contained_non_symlink_path(root_real, cur_path)
+
+        leaf_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        leaf_fd = os.open(leaf_path, leaf_flags, 0o600)
+        try:
+            data = vfile.content.encode("utf-8", errors="strict")
+            view = memoryview(data)
+            written = 0
+            while written < len(data):
+                n = os.write(leaf_fd, view[written:])
+                if n <= 0:
+                    raise OSError("Zero bytes written during workspace materialization")
+                written += n
+        finally:
+            os.close(leaf_fd)
+
+
+def _materialize_posix_dir_fd(
     root_dir: str,
     project: ValidatedProject,
     *,
@@ -462,6 +521,27 @@ def materialize_project_workspace(
                     os.close(fd)
     finally:
         os.close(root_fd)
+
+
+def materialize_project_workspace(
+    root_dir: str,
+    project: ValidatedProject,
+    *,
+    create_build_dir: bool = False,
+) -> None:
+    """Safely create project directories and files inside root_dir across POSIX and Windows."""
+    if os.name != "nt" and hasattr(os, "O_DIRECTORY"):
+        _materialize_posix_dir_fd(
+            root_dir,
+            project,
+            create_build_dir=create_build_dir,
+        )
+        return
+    _materialize_windows_contained(
+        root_dir,
+        project,
+        create_build_dir=create_build_dir,
+    )
 
 
 def build_project_commands(

@@ -31,13 +31,15 @@ def list_projects(
     current_user: Annotated[User, Depends(get_current_user)],
     limit: int | None = Query(default=None, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    q: str | None = Query(default=None, max_length=255),
 ) -> list[ProjectResponse]:
-    """List all projects belonging to or shared with the authenticated user."""
+    """List all projects accessible to the authenticated user, optionally filtered by query."""
     projects, total = project_service.list_user_projects_paginated(
         db,
         owner_id=current_user.id,
         limit=limit,
         offset=offset,
+        q=q,
     )
     if total is not None:
         response.headers["X-Total-Count"] = str(total)

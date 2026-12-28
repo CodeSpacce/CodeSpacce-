@@ -12,6 +12,8 @@ from app.database import (
     get_settings,
 )
 from app.routes import (
+    activity_router,
+    assistant_router,
     auth_router,
     compiler_router,
     exports_router,
@@ -179,7 +181,11 @@ class SelectiveGZipMiddleware:
 
 
 settings = get_settings()
-app = FastAPI(title="CodingPlatform Backend", lifespan=lifespan)
+
+app = FastAPI(
+    title="CodingPlatform Backend",
+    lifespan=lifespan,
+)
 
 app.add_middleware(SelectiveGZipMiddleware, minimum_size=1000)
 app.add_middleware(MaxBodySizeMiddleware, default_settings=settings, fastapi_app=app)
@@ -188,18 +194,25 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    expose_headers=["Content-Disposition", "X-Total-Count"],
 )
 
+# Core application routes
 app.include_router(auth_router)
 app.include_router(projects_router)
 app.include_router(folders_router)
 app.include_router(files_router)
+
+# Integrated backend services
 app.include_router(compiler_router)
 app.include_router(exports_router)
 app.include_router(github_router)
 app.include_router(sharing_router)
+app.include_router(activity_router)
+app.include_router(assistant_router)
 
+# Unified domain exception handling
 register_domain_exception_handlers(app)
 
 
@@ -217,6 +230,7 @@ def health():
 def database_health():
     if check_database_connection():
         return {"status": "healthy", "database": "connected"}
+
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"status": "unhealthy", "database": "disconnected"},

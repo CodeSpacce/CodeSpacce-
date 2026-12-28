@@ -5,6 +5,8 @@ import { Spinner } from './components/ui';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 import AuthLayout from './layouts/AuthLayout';
 import Dashboard from './pages/Dashboard';
+import Activity from './pages/Activity';
+import Achievements from './pages/Achievements';
 import ForgotPassword from './pages/ForgotPassword';
 import Landing from './pages/Landing';
 import Login from './pages/Login';
@@ -128,7 +130,14 @@ export default function App() {
         }
       >
         <Routes>
-          <Route path="/workspace" element={<Workspace />} />
+          <Route
+            path="/workspace"
+            element={
+              <ProtectedRoute allowWhenBackendUnconfigured onlyRequireWhenQueryParam="project">
+                <Workspace />
+              </ProtectedRoute>
+            }
+          />
         </Routes>
       </Suspense>
     );
@@ -137,7 +146,44 @@ export default function App() {
   if (normalizedPath === '/dashboard') {
     return (
       <Routes>
-        <Route path="/dashboard" element={<Dashboard />} />
+        <Route
+          path="/dashboard"
+          element={
+            <ProtectedRoute allowWhenBackendUnconfigured>
+              <Dashboard />
+            </ProtectedRoute>
+          }
+        />
+      </Routes>
+    );
+  }
+
+  if (normalizedPath === '/activity') {
+    return (
+      <Routes>
+        <Route
+          path="/activity"
+          element={
+            <ProtectedRoute allowWhenBackendUnconfigured>
+              <Activity />
+            </ProtectedRoute>
+          }
+        />
+      </Routes>
+    );
+  }
+
+  if (normalizedPath === '/achievements') {
+    return (
+      <Routes>
+        <Route
+          path="/achievements"
+          element={
+            <ProtectedRoute allowWhenBackendUnconfigured>
+              <Achievements />
+            </ProtectedRoute>
+          }
+        />
       </Routes>
     );
   }
