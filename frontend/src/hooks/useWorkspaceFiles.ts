@@ -26,6 +26,13 @@ import {
 import { createInitialWorkspaceFiles, createUniqueFileName } from '../utils/workspace';
 import { triggerBrowserDownload } from '../utils/zipArchive';
 
+let localFileIdSequence = 0;
+
+function createLocalFileId(languageId: LanguageId, timestamp: number): string {
+  localFileIdSequence += 1;
+  return `file-${languageId}-${timestamp}-${localFileIdSequence}`;
+}
+
 function toNumericFolderId(folderId: string | number | null | undefined): number | null {
   if (typeof folderId === 'number' && Number.isFinite(folderId)) return folderId;
   if (typeof folderId === 'string' && /^\d+$/.test(folderId)) return Number(folderId);
@@ -133,7 +140,7 @@ function createProjectStarterFile(languageId: LanguageId): WorkspaceFile[] {
   const now = Date.now();
   return [
     {
-      id: `file-${languageId}-${now}`,
+      id: createLocalFileId(languageId, now),
       name: lang.defaultFileName,
       languageId,
       content: lang.starterCode,
@@ -616,7 +623,7 @@ export function useWorkspaceFiles({
       const uniqueName = createUniqueFileName(lang.defaultFileName, languageId, files);
       const now = Date.now();
       const newFile: WorkspaceFile = {
-        id: `file-${languageId}-${now}`,
+        id: createLocalFileId(languageId, now),
         name: uniqueName,
         languageId,
         content: lang.starterCode,
@@ -685,7 +692,7 @@ export function useWorkspaceFiles({
 
       const now = Date.now();
       const newFile: WorkspaceFile = {
-        id: `file-${languageId}-${now}`,
+        id: createLocalFileId(languageId, now),
         name: uniqueName,
         languageId,
         content: lang.starterCode,
@@ -1061,7 +1068,7 @@ export function useWorkspaceFiles({
 
       const now = Date.now();
       const copy: WorkspaceFile = {
-        id: `file-${inferred}-${now}`,
+        id: createLocalFileId(inferred, now),
         name: uniqueName,
         languageId: inferred,
         content: activeFile.content,
@@ -1529,7 +1536,7 @@ export function useWorkspaceFiles({
 
       const now = Date.now();
       const opened: WorkspaceFile = {
-        id: `file-${inferred}-${now}`,
+        id: createLocalFileId(inferred, now),
         name: uniqueName,
         languageId: inferred,
         content,
