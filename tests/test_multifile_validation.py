@@ -486,8 +486,9 @@ def test_workspace_materialization_containment_permissions_and_symlink_rejection
     assert (ws / BUILD_DIR_NAME).is_dir()
     assert (ws / "main.py").read_text(encoding="utf-8") == "print('नमस्ते')"
     assert (ws / "nested" / "sub" / "mod.py").read_text(encoding="utf-8") == "X = 42"
-    assert (os.stat(ws).st_mode & 0o777) == 0o700
-    assert (os.stat(ws / "main.py").st_mode & 0o777) == 0o600
+    if os.name != "nt":
+        assert (os.stat(ws).st_mode & 0o777) == 0o700
+        assert (os.stat(ws / "main.py").st_mode & 0o777) == 0o600
 
     # Symlink trap inside workspace directory must never be followed
     outside_target = tmp_path / "outside_secret.txt"
@@ -540,7 +541,12 @@ def test_windows_contained_materialization_fallback(tmp_path):
     outside.write_text("KEEP", encoding="utf-8")
     ws_trap = tmp_path / "win_trap"
     ws_trap.mkdir()
-    os.symlink(str(outside), str(ws_trap / "nested"))
+    try:
+        os.symlink(str(outside), str(ws_trap / "nested"))
+    except OSError:
+        if os.name == "nt":
+            pytest.skip("Symlink creation requires elevated privilege on Windows")
+        raise
     with pytest.raises(OSError):
         _materialize_windows_contained(str(ws_trap), proj)
     assert outside.read_text(encoding="utf-8") == "KEEP"
