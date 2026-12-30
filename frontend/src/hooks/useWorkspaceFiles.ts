@@ -310,6 +310,45 @@ export function useWorkspaceFiles({
   const activeFileIdRef = useRef<string | null>(activeFileId);
   activeFileIdRef.current = activeFileId;
   const mountedRef = useRef(true);
+  const localPersistTimerRef = useRef<number | null>(null);
+  const hasMountedLocalPersistRef = useRef(false);
+  const pendingLocalPersistSnapshotRef = useRef<{
+    projectId: string | undefined;
+    userId: string | number | undefined;
+    files: WorkspaceFile[];
+    activeFileId: string | null;
+    openTabIds: string[];
+  } | null>(null);
+
+  const clearPendingLocalPersist = useCallback(() => {
+    if (localPersistTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(localPersistTimerRef.current);
+      localPersistTimerRef.current = null;
+    }
+    pendingLocalPersistSnapshotRef.current = null;
+  }, []);
+
+  const flushPendingLocalPersist = useCallback(() => {
+    if (localPersistTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(localPersistTimerRef.current);
+      localPersistTimerRef.current = null;
+    }
+    const pending = pendingLocalPersistSnapshotRef.current;
+    if (!pending) return;
+    pendingLocalPersistSnapshotRef.current = null;
+
+    if (pending.projectId) {
+      saveScopedProject(
+        pending.projectId,
+        pending.files,
+        pending.activeFileId,
+        pending.openTabIds
+      );
+      dashboardService.syncProjectStats(pending.projectId, pending.files.length, pending.userId);
+    } else {
+      workspaceService.saveLocalProject(pending.files, pending.activeFileId, pending.openTabIds);
+    }
+  }, []);
 
   const denyIfUnauthorized = useCallback(
     (
@@ -540,9 +579,10 @@ export function useWorkspaceFiles({
     onNotify,
   ]);
 
-  // Persist local snapshot cleanly (tab-only in backend mode; full local in scratchpad/demo mode)
+  // Persist local snapshot cleanly (tab-only in backend mode; debounced full local in scratchpad/demo mode)
   useEffect(() => {
     if (isBackendProjectMode) {
+      clearPendingLocalPersist();
       if (projectId && user?.id != null && !isWorkspaceLoading) {
         saveUserProjectTabState(user.id, projectId, activeFileId, openTabIds);
         dashboardService.syncProjectStats(projectId, files.length, user.id);
@@ -550,12 +590,31 @@ export function useWorkspaceFiles({
       return;
     }
 
-    if (projectId) {
-      saveScopedProject(projectId, files, activeFileId, openTabIds);
-      dashboardService.syncProjectStats(projectId, files.length, user?.id);
-    } else {
-      workspaceService.saveLocalProject(files, activeFileId, openTabIds);
+    pendingLocalPersistSnapshotRef.current = {
+      projectId,
+      userId: user?.id,
+      files,
+      activeFileId,
+      openTabIds,
+    };
+
+    if (!hasMountedLocalPersistRef.current) {
+      hasMountedLocalPersistRef.current = true;
+      flushPendingLocalPersist();
+      return;
     }
+
+    if (typeof window === 'undefined') {
+      flushPendingLocalPersist();
+      return;
+    }
+
+    if (localPersistTimerRef.current !== null) {
+      window.clearTimeout(localPersistTimerRef.current);
+    }
+    localPersistTimerRef.current = window.setTimeout(() => {
+      flushPendingLocalPersist();
+    }, 350);
   }, [
     isBackendProjectMode,
     isWorkspaceLoading,
@@ -564,7 +623,21 @@ export function useWorkspaceFiles({
     files,
     activeFileId,
     openTabIds,
+    clearPendingLocalPersist,
+    flushPendingLocalPersist,
   ]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handlePageHide = () => {
+      flushPendingLocalPersist();
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      flushPendingLocalPersist();
+    };
+  }, [flushPendingLocalPersist]);
 
   // Track saveStatus for active file
   useEffect(() => {
@@ -913,6 +986,7 @@ export function useWorkspaceFiles({
           return true;
         }
 
+        clearPendingLocalPersist();
         const persist = projectId
           ? saveScopedProject(projectId, files, activeFileId, openTabIds)
           : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
@@ -979,6 +1053,7 @@ export function useWorkspaceFiles({
       projectName,
       accessToken,
       user?.id,
+      clearPendingLocalPersist,
       denyIfUnauthorized,
       onLog,
       onNotify,
@@ -997,6 +1072,7 @@ export function useWorkspaceFiles({
     }
 
     setSaveStatus('saving');
+    clearPendingLocalPersist();
     const persist = projectId
       ? saveScopedProject(projectId, files, activeFileId, openTabIds)
       : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
@@ -1020,6 +1096,7 @@ export function useWorkspaceFiles({
     isBackendProjectMode,
     projectId,
     saveFile,
+    clearPendingLocalPersist,
     denyIfUnauthorized,
     onLog,
     onNotify,

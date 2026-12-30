@@ -1187,4 +1187,41 @@ describe('useWorkspaceFiles', () => {
       expect(result.current.activeFile?.id).not.toBe(fileB!.id);
     });
   });
+
+  describe('K. BUG-0029 Debounced localStorage persistence', () => {
+    it('batches rapid updateFileContent edits into one debounced saveLocalProject write and flushes on unmount', () => {
+      vi.useFakeTimers();
+      try {
+        const { result, unmount } = renderHook(() => useWorkspaceFiles());
+        mockWorkspaceService.saveLocalProject.mockClear();
+
+        act(() => {
+          result.current.updateFileContent('int x = 1;');
+          result.current.updateFileContent('int x = 12;');
+          result.current.updateFileContent('int x = 123;');
+          result.current.updateFileContent('int x = 1234;');
+          result.current.updateFileContent('int x = 12345;');
+        });
+
+        expect(mockWorkspaceService.saveLocalProject).not.toHaveBeenCalled();
+
+        act(() => {
+          vi.advanceTimersByTime(350);
+        });
+
+        expect(mockWorkspaceService.saveLocalProject).toHaveBeenCalledTimes(1);
+
+        mockWorkspaceService.saveLocalProject.mockClear();
+        act(() => {
+          result.current.updateFileContent('int y = 99;');
+        });
+        expect(mockWorkspaceService.saveLocalProject).not.toHaveBeenCalled();
+
+        unmount();
+        expect(mockWorkspaceService.saveLocalProject).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });
