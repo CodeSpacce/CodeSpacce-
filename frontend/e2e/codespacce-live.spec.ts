@@ -2,12 +2,13 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from '@playwright/test';
+import { resolveBackendPython } from './backendPython.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const BACKEND_DIR = path.join(REPO_ROOT, 'backend');
-const BACKEND_PYTHON = path.join(BACKEND_DIR, '.venv', 'bin', 'python');
+const BACKEND_PYTHON = resolveBackendPython(BACKEND_DIR);
 
 const E2E_EMAIL = `e2e.playwright.${Date.now()}@codespacce.test`;
 const E2E_PASSWORD = 'PlaywrightPass123!';
