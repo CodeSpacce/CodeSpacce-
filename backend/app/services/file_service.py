@@ -315,6 +315,7 @@ def move_file(
     )
     file_obj.folder_id = data.folder_id
     file_obj.file_path = new_path
+    file_obj.version = (file_obj.version or 1) + 1
 
     try:
         db.commit()
