@@ -19,6 +19,7 @@ def _normalize_origin(raw_origin: str) -> str:
     if (
         scheme not in {"http", "https"}
         or not parsed.netloc
+        or "*" in parsed.netloc
         or parsed.path not in {"", "/"}
         or parsed.params
         or parsed.query
@@ -30,8 +31,51 @@ def _normalize_origin(raw_origin: str) -> str:
     return f"{scheme}://{parsed.netloc.lower()}"
 
 
+_WEAK_SECRET_VALUES = frozenset(
+    {
+        "changeme",
+        "change-me",
+        "secret",
+        "dev-secret",
+        "local_dev_secret",
+        "local-dev-secret",
+        "test-secret",
+        "password",
+        "local_dev_password",
+    }
+)
+
+
+_WEAK_SECRET_SUBSTRINGS = (
+    "changeme",
+    "change-me",
+    "dev-secret",
+    "local_dev_secret",
+    "local-dev-secret",
+    "test-secret",
+    "local_dev_password",
+)
+
+
+def _is_weak_secret(value: str | None, *, min_length: int) -> bool:
+    cleaned = (value or "").strip()
+    if len(cleaned) < min_length:
+        return True
+    lowered = cleaned.lower()
+    if (
+        lowered in _WEAK_SECRET_VALUES
+        or any(sub in lowered for sub in _WEAK_SECRET_SUBSTRINGS)
+        or len(set(cleaned)) < 6
+    ):
+        return True
+    return False
+
+
 class Settings(BaseSettings):
     """Unified application configuration loaded from environment variables and .env."""
+
+    # Runtime environment
+    environment: Literal["development", "test", "staging", "production"] = "development"
 
     # Database
     postgres_db: str = "coding_platform"
@@ -130,6 +174,7 @@ class Settings(BaseSettings):
         env_file=BACKEND_DIR / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     @model_validator(mode="after")
@@ -149,7 +194,35 @@ class Settings(BaseSettings):
                 "COMPILER_SERVICE_URL must be an HTTP or HTTPS URL (never a local socket path)."
             )
         # Validate frontend_url and any configured CORS origins eagerly.
-        _ = self.cors_origins
+        resolved_origins = self.cors_origins
+
+        if self.environment in {"production", "staging"}:
+            if _is_weak_secret(self.jwt_secret_key, min_length=32):
+                raise ValueError(
+                    "JWT_SECRET_KEY must be a strong secret (>= 32 chars) in production/staging."
+                )
+            if _is_weak_secret(self.compiler_internal_token, min_length=16):
+                raise ValueError(
+                    "COMPILER_INTERNAL_TOKEN must be configured with a strong secret (>= 16 chars) in production/staging."
+                )
+            if not self.cookie_secure:
+                raise ValueError(
+                    "COOKIE_SECURE must be true in production/staging."
+                )
+            if self.sql_echo:
+                raise ValueError(
+                    "SQL_ECHO must be false in production/staging."
+                )
+            db_url = self.resolved_database_url
+            if db_url.lower().startswith("sqlite"):
+                raise ValueError(
+                    "SQLite DATABASE_URL is not permitted in production/staging."
+                )
+            for origin in resolved_origins:
+                if not origin.startswith("https://"):
+                    raise ValueError(
+                        "Production/staging CORS origins and FRONTEND_URL must use https://."
+                    )
         return self
 
     @property

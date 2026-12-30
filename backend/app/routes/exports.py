@@ -15,13 +15,28 @@ from app.integrations.backend_contracts import (
     get_workspace_store,
 )
 from app.services import export_service
+from app.services.rate_limiter import AUTH_RATE_LIMITER
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["exports"])
+
+EXPORTS_MAX_REQUESTS = 30
+EXPORTS_WINDOW_SECONDS = 60
 
 _SECURITY_DOWNLOAD_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
 }
+
+
+def _enforce_export_rate_limit(
+    current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
+) -> None:
+    AUTH_RATE_LIMITER.check_rate_limit(
+        f"exports:user:{current_user.id}",
+        max_requests=EXPORTS_MAX_REQUESTS,
+        window_seconds=EXPORTS_WINDOW_SECONDS,
+        detail="Export rate limit exceeded. Please wait before retrying.",
+    )
 
 
 @router.get("/files/{file_id}/download")
@@ -31,6 +46,7 @@ def download_file(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     settings: Annotated[Settings, Depends(get_settings)],
+    _rate_limit: Annotated[None, Depends(_enforce_export_rate_limit)],
 ) -> Response:
     """Download a single source file from an authorized project."""
     payload = export_service.download_single_file(
@@ -56,6 +72,7 @@ def export_project(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     settings: Annotated[Settings, Depends(get_settings)],
+    _rate_limit: Annotated[None, Depends(_enforce_export_rate_limit)],
 ) -> StreamingResponse:
     """Stream a ZIP archive of the entire authorized project."""
     result = export_service.export_project_zip(
@@ -81,6 +98,7 @@ def export_folder(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
     settings: Annotated[Settings, Depends(get_settings)],
+    _rate_limit: Annotated[None, Depends(_enforce_export_rate_limit)],
 ) -> StreamingResponse:
     """Stream a ZIP archive of a selected folder and its nested contents."""
     result = export_service.export_folder_zip(

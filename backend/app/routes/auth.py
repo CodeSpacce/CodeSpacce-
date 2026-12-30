@@ -562,12 +562,21 @@ def register_account(
 
 @router.post("/verify-otp", response_model=TokenResponse)
 def verify_otp_code(
+    request: Request,
     payload: VerifyOtpRequest,
     response: Response,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> TokenResponse:
     """Verify the email registration OTP, activate the user, and establish a session."""
+    _enforce_auth_rate_limit(
+        request,
+        scope="verify_otp",
+        identifier=payload.email,
+        ip_limit=settings.auth_login_max_attempts_per_ip,
+        account_limit=settings.auth_login_max_attempts_per_account,
+        settings=settings,
+    )
     try:
         user, _session, refresh_token, access_token, expires_in = verify_email_otp(
             db,
@@ -612,11 +621,20 @@ def verify_otp_code(
 
 @router.post("/resend-otp", response_model=ResendOtpResponse)
 def resend_otp_code(
+    request: Request,
     payload: ResendOtpRequest,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ResendOtpResponse:
     """Resend an email verification OTP subject to cooldown and rate limits."""
+    _enforce_auth_rate_limit(
+        request,
+        scope="resend_otp",
+        identifier=payload.email,
+        ip_limit=settings.auth_password_reset_max_attempts_per_ip,
+        account_limit=settings.auth_password_reset_max_attempts_per_account,
+        settings=settings,
+    )
     try:
         user = resend_email_otp(
             db,

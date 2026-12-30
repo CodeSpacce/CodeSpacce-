@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import logging
+import os
 
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -123,9 +125,37 @@ class MaxBodySizeMiddleware:
             await resp(scope, receive, send)
 
 
+def _parse_positive_worker_count(raw_value: str | None) -> int | None:
+    if not raw_value:
+        return None
+    try:
+        count = int(raw_value.strip())
+    except ValueError:
+        return None
+    return count if count > 1 else None
+
+
+def warn_if_multi_worker_rate_limiting() -> int | None:
+    """Emit a startup warning when explicit worker env vars indicate >1 worker."""
+    logger = logging.getLogger("app.startup")
+    for env_name in ("WEB_CONCURRENCY", "UVICORN_WORKERS"):
+        worker_count = _parse_positive_worker_count(os.getenv(env_name))
+        if worker_count is not None:
+            logger.warning(
+                "multi_worker_process_local_rate_limits env=%s workers=%d "
+                "message='SlidingWindowRateLimiter and CompilerUserQuotaLimiter are process-local; "
+                "rate limits are enforced per worker rather than globally across workers.'",
+                env_name,
+                worker_count,
+            )
+            return worker_count
+    return None
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Manage application startup and shutdown lifecycle."""
+    warn_if_multi_worker_rate_limiting()
     yield
     try:
         close_shared_compiler_client()
@@ -180,6 +210,67 @@ class SelectiveGZipMiddleware:
         await gzip_app(scope, receive, strip_synthetic_send)
 
 
+class SecurityHeadersMiddleware:
+    """Pure ASGI middleware adding baseline security headers to HTTP responses."""
+
+    _BASE_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+        (b"x-content-type-options", b"nosniff"),
+        (b"x-frame-options", b"DENY"),
+        (b"referrer-policy", b"strict-origin-when-cross-origin"),
+        (
+            b"permissions-policy",
+            b"camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        ),
+    )
+
+    def __init__(self, app, *, default_settings: Settings, fastapi_app: FastAPI) -> None:
+        self.app = app
+        self._default_settings = default_settings
+        self._fastapi_app = fastapi_app
+
+    def _is_https_request(self, scope) -> bool:
+        if str(scope.get("scheme", "")).lower() == "https":
+            return True
+
+        override = self._fastapi_app.dependency_overrides.get(get_settings)
+        active_settings = override() if callable(override) else self._default_settings
+        if not active_settings.trust_proxy_headers:
+            return False
+
+        for key, value in scope.get("headers", ()):
+            if key.lower() == b"x-forwarded-proto":
+                proto = value.decode("latin-1").split(",")[-1].strip().lower()
+                if proto == "https":
+                    return True
+        return False
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        is_https = self._is_https_request(scope)
+
+        async def send_with_security_headers(message):
+            if message.get("type") == "http.response.start":
+                raw_headers = list(message.get("headers", ()))
+                existing_names = {k.lower() for k, _ in raw_headers}
+                for header_name, header_value in self._BASE_HEADERS:
+                    if header_name not in existing_names:
+                        raw_headers.append((header_name, header_value))
+                if is_https and b"strict-transport-security" not in existing_names:
+                    raw_headers.append(
+                        (
+                            b"strict-transport-security",
+                            b"max-age=31536000; includeSubDomains",
+                        )
+                    )
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_security_headers)
+
+
 settings = get_settings()
 
 app = FastAPI(
@@ -197,6 +288,7 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     expose_headers=["Content-Disposition", "X-Total-Count"],
 )
+app.add_middleware(SecurityHeadersMiddleware, default_settings=settings, fastapi_app=app)
 
 # Core application routes
 app.include_router(auth_router)

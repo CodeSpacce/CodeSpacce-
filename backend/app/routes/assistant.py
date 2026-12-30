@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 import httpx
 from pydantic import BaseModel, Field
 
 from app.models.user import User
 from app.routes.auth import get_current_user
+from app.services.rate_limiter import AUTH_RATE_LIMITER
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
+logger = logging.getLogger("app.assistant")
+
+ASSISTANT_CHAT_MAX_REQUESTS = 20
+ASSISTANT_CHAT_WINDOW_SECONDS = 60
 
 
 class AssistantChatRequest(BaseModel):
@@ -169,7 +176,40 @@ def _analyze_source_context(payload: AssistantChatRequest) -> AssistantChatRespo
     )
 
 
-def _try_configured_llm(payload: AssistantChatRequest) -> AssistantChatResponse | None:
+def _log_llm_fallback(
+    *,
+    failure_category: str,
+    provider_host: str,
+    model: str,
+    request_id: str | None,
+    status_code: int | None = None,
+    error_type: str | None = None,
+) -> None:
+    logger.warning(
+        "assistant_llm_fallback category=%s provider=%s model=%s request_id=%s status_code=%s error_type=%s fallback_used=true",
+        failure_category,
+        provider_host,
+        model,
+        request_id or "-",
+        status_code if status_code is not None else "-",
+        error_type or "-",
+        extra={
+            "failure_category": failure_category,
+            "provider_host": provider_host,
+            "model": model,
+            "request_id": request_id,
+            "status_code": status_code,
+            "error_type": error_type,
+            "fallback_used": True,
+        },
+    )
+
+
+def _try_configured_llm(
+    payload: AssistantChatRequest,
+    *,
+    request_id: str | None = None,
+) -> AssistantChatResponse | None:
     api_key = (
         os.getenv("CODESPACCE_AI_API_KEY") or os.getenv("OPENAI_API_KEY") or ""
     ).strip()
@@ -178,6 +218,7 @@ def _try_configured_llm(payload: AssistantChatRequest) -> AssistantChatResponse 
     base_url = (
         os.getenv("CODESPACCE_AI_BASE_URL") or "https://api.openai.com/v1"
     ).rstrip("/")
+    provider_host = urlsplit(base_url).netloc or "unknown"
     model = (os.getenv("CODESPACCE_AI_MODEL") or "gpt-4o-mini").strip()
 
     context_block = payload.selected_code or payload.file_content or ""
@@ -222,18 +263,64 @@ def _try_configured_llm(payload: AssistantChatRequest) -> AssistantChatResponse 
                         model=model,
                         diagnostics=[],
                     )
-    except Exception:
-        pass
+                _log_llm_fallback(
+                    failure_category="empty_response",
+                    provider_host=provider_host,
+                    model=model,
+                    request_id=request_id,
+                    status_code=resp.status_code,
+                )
+            else:
+                _log_llm_fallback(
+                    failure_category="http_error",
+                    provider_host=provider_host,
+                    model=model,
+                    request_id=request_id,
+                    status_code=resp.status_code,
+                )
+    except httpx.TimeoutException as exc:
+        _log_llm_fallback(
+            failure_category="timeout",
+            provider_host=provider_host,
+            model=model,
+            request_id=request_id,
+            error_type=type(exc).__name__,
+        )
+    except httpx.RequestError as exc:
+        _log_llm_fallback(
+            failure_category="network_error",
+            provider_host=provider_host,
+            model=model,
+            request_id=request_id,
+            error_type=type(exc).__name__,
+        )
+    except Exception as exc:
+        _log_llm_fallback(
+            failure_category="unexpected_error",
+            provider_host=provider_host,
+            model=model,
+            request_id=request_id,
+            error_type=type(exc).__name__,
+        )
     return None
 
 
 @router.post("/chat", response_model=AssistantChatResponse)
 def assistant_chat(
+    request: Request,
     payload: AssistantChatRequest,
-    _current_user: Annotated[User, Depends(get_current_user)],
+    current_user: Annotated[User, Depends(get_current_user)],
 ) -> AssistantChatResponse:
     """Respond using configured LLM backend or deterministic static code analyzer."""
-    llm_response = _try_configured_llm(payload)
+    AUTH_RATE_LIMITER.check_rate_limit(
+        f"assistant:chat:user:{current_user.id}",
+        max_requests=ASSISTANT_CHAT_MAX_REQUESTS,
+        window_seconds=ASSISTANT_CHAT_WINDOW_SECONDS,
+        detail="Assistant rate limit exceeded. Please wait before sending another request.",
+    )
+    raw_request_id = request.headers.get("x-request-id", "").strip()
+    safe_request_id = re.sub(r"[^A-Za-z0-9_.-]", "", raw_request_id)[:64] or None
+    llm_response = _try_configured_llm(payload, request_id=safe_request_id)
     if llm_response is not None:
         return llm_response
     return _analyze_source_context(payload)

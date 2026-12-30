@@ -1,4 +1,5 @@
 from email.message import EmailMessage
+import html
 import smtplib
 
 from app.database.config import Settings
@@ -50,6 +51,12 @@ def build_password_reset_message(
     message["To"] = to_email
 
     greeting = f"Hi {user_name}," if user_name.strip() else "Hello,"
+    html_greeting = (
+        f"Hi {html.escape(user_name, quote=True)},"
+        if user_name.strip()
+        else "Hello,"
+    )
+    safe_reset_url = html.escape(reset_url, quote=True)
     plain_body = (
         f"{greeting}\n\n"
         "We received a request to reset your CodeSpacce password.\n"
@@ -59,9 +66,9 @@ def build_password_reset_message(
     )
     html_body = (
         "<html><body>"
-        f"<p>{greeting}</p>"
+        f"<p>{html_greeting}</p>"
         "<p>We received a request to reset your CodeSpacce password.</p>"
-        f"<p><a href=\"{reset_url}\">Reset Password</a> "
+        f"<p><a href=\"{safe_reset_url}\">Reset Password</a> "
         f"(expires in {expires_in_minutes} minutes)</p>"
         "<p>If you did not request this, you can safely ignore this message.</p>"
         "</body></html>"
@@ -87,6 +94,12 @@ def build_registration_otp_message(
     message["To"] = to_email
 
     greeting = f"Hi {user_name}," if user_name.strip() else "Hello,"
+    html_greeting = (
+        f"Hi {html.escape(user_name, quote=True)},"
+        if user_name.strip()
+        else "Hello,"
+    )
+    safe_otp_code = html.escape(otp_code, quote=True)
     plain_body = (
         f"{greeting}\n\n"
         "Use this 4-digit verification code to verify your CodeSpacce account:\n\n"
@@ -96,9 +109,9 @@ def build_registration_otp_message(
     )
     html_body = (
         "<html><body>"
-        f"<p>{greeting}</p>"
+        f"<p>{html_greeting}</p>"
         "<p>Use this 4-digit verification code to verify your CodeSpacce account:</p>"
-        f"<p style=\"font-size:24px;font-weight:bold;letter-spacing:6px;\">{otp_code}</p>"
+        f"<p style=\"font-size:24px;font-weight:bold;letter-spacing:6px;\">{safe_otp_code}</p>"
         f"<p>This code expires in {expires_in_minutes} minutes.</p>"
         "<p>If you did not request this, you can safely ignore this email.</p>"
         "</body></html>"

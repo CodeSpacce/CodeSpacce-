@@ -23,6 +23,7 @@ from app.schemas.sharing import (
     ShareLinkResponse,
 )
 from app.services import sharing_service
+from app.services.rate_limiter import AUTH_RATE_LIMITER
 
 router = APIRouter(tags=["sharing"])
 
@@ -208,6 +209,12 @@ def redeem_project_share_link(
     current_user: Annotated[UserDTO, Depends(get_authenticated_user)],
     store: Annotated[WorkspaceStoreProtocol, Depends(get_workspace_store)],
 ) -> ShareLinkRedeemResponse:
+    AUTH_RATE_LIMITER.check_rate_limit(
+        f"sharing:redeem:user:{current_user.id}",
+        max_requests=15,
+        window_seconds=60,
+        detail="Too many share-link redemption attempts. Please try again later.",
+    )
     project_id, role, joined = sharing_service.redeem_share_link(
         store,
         raw_token=payload.token,

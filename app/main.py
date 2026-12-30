@@ -98,12 +98,72 @@ class _BodyLimitExceededError(Exception):
     """Internal control-flow signal when streaming ASGI body exceeds limit."""
 
 
+_WEAK_COMPILER_TOKENS = frozenset(
+    {
+        "changeme",
+        "change-me",
+        "secret",
+        "dev-secret",
+        "local_dev_secret",
+        "local-dev-secret",
+        "test-secret",
+        "password",
+        "local_dev_password",
+        "replace-with-shared-internal-token",
+    }
+)
+_WEAK_COMPILER_SUBSTRINGS = (
+    "changeme",
+    "change-me",
+    "dev-secret",
+    "local_dev_secret",
+    "local-dev-secret",
+    "test-secret",
+    "replace-with-shared-internal-token",
+)
+
+
+def _get_compiler_environment() -> str:
+    return (
+        os.getenv("ENVIRONMENT") or os.getenv("APP_ENV") or "development"
+    ).strip().lower()
+
+
+def _is_weak_compiler_token(token: str) -> bool:
+    if len(token) < 16:
+        return True
+    lowered = token.lower()
+    if (
+        lowered in _WEAK_COMPILER_TOKENS
+        or any(sub in lowered for sub in _WEAK_COMPILER_SUBSTRINGS)
+        or len(set(token)) < 6
+    ):
+        return True
+    return False
+
+
+def validate_compiler_startup_security() -> None:
+    """Fail fast in production/staging if COMPILER_INTERNAL_TOKEN is missing or weak."""
+    if _get_compiler_environment() not in {"production", "staging"}:
+        return
+    expected = os.getenv("COMPILER_INTERNAL_TOKEN", "").strip()
+    if _is_weak_compiler_token(expected):
+        raise RuntimeError(
+            "COMPILER_INTERNAL_TOKEN must be configured with a strong secret (>= 16 chars) in production and staging."
+        )
+
+
 def verify_internal_token(
     x_compiler_internal_token: str | None = Header(default=None, alias="X-Compiler-Internal-Token"),
 ) -> None:
-    """Enforce internal shared-secret header when COMPILER_INTERNAL_TOKEN is configured."""
+    """Enforce internal shared-secret header (fail closed in production/staging)."""
     expected = os.getenv("COMPILER_INTERNAL_TOKEN", "").strip()
     if not expected:
+        if _get_compiler_environment() in {"production", "staging"}:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Compiler internal authentication is not configured.",
+            )
         return
     if not x_compiler_internal_token or not secrets.compare_digest(
         x_compiler_internal_token, expected
@@ -116,7 +176,8 @@ def verify_internal_token(
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Run safe orphan recovery on startup and drain in-flight jobs on shutdown."""
+    """Run startup security validation, orphan recovery, and drain in-flight jobs."""
+    validate_compiler_startup_security()
     reconcile_orphans()
     yield
     JOB_QUEUE.drain(timeout_seconds=5.0)
