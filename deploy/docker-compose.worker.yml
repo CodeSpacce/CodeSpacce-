@@ -51,6 +51,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
       DOCKER_HOST: tcp://docker-policy-proxy:2375
       COMPILER_INTERNAL_TOKEN: ${COMPILER_INTERNAL_TOKEN:?COMPILER_INTERNAL_TOKEN must be set}
       COMPILER_CORS_ORIGINS: ""
