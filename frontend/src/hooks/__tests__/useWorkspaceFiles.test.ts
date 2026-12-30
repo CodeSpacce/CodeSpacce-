@@ -1,3 +1,4 @@
+import { createElement, StrictMode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendFile, BackendFileSummary, BackendFolder } from '../../types/workspace';
@@ -1154,6 +1155,36 @@ describe('useWorkspaceFiles', () => {
         expect(created?.id).toBe(2);
       });
       expect(mockWorkspaceService.createFolder).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('J. BUG-0027 Pure openTabIds state updaters', () => {
+    it('closes consecutive active tabs cleanly under StrictMode without leaving dangling activeFileId', async () => {
+      const { result } = renderHook(() => useWorkspaceFiles(), {
+        wrapper: ({ children }) => createElement(StrictMode, null, children),
+      });
+
+      let fileA: { id: string } | null = null;
+      let fileB: { id: string } | null = null;
+      await act(async () => {
+        fileA = await result.current.createFile('tabA.py', 'python');
+        fileB = await result.current.createFile('tabB.c', 'c');
+      });
+
+      expect(fileA!.id).not.toBe(fileB!.id);
+      expect(result.current.openTabs.length).toBeGreaterThanOrEqual(3);
+      expect(result.current.activeFile?.id).toBe(fileB!.id);
+
+      act(() => {
+        result.current.requestCloseTab(fileB!.id);
+        result.current.requestCloseTab(fileA!.id);
+      });
+
+      expect(result.current.openTabs.some((t) => t.id === fileB!.id)).toBe(false);
+      expect(result.current.openTabs.some((t) => t.id === fileA!.id)).toBe(false);
+      expect(result.current.activeFile).not.toBeNull();
+      expect(result.current.activeFile?.id).not.toBe(fileA!.id);
+      expect(result.current.activeFile?.id).not.toBe(fileB!.id);
     });
   });
 });
