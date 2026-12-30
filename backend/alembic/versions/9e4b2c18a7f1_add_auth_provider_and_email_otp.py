@@ -34,6 +34,12 @@ def upgrade() -> None:
         "SET auth_provider = 'email', email_verified = TRUE "
         "WHERE google_id IS NULL AND password_hash IS NOT NULL"
     )
+    op.execute(
+        "UPDATE users "
+        "SET auth_provider = COALESCE(auth_provider, 'email'), "
+        "email_verified = COALESCE(email_verified, FALSE) "
+        "WHERE auth_provider IS NULL OR email_verified IS NULL"
+    )
 
     op.alter_column("users", "auth_provider", existing_type=sa.String(length=20), nullable=False)
     op.alter_column(
