@@ -204,7 +204,11 @@ def export_project_zip(
         min_role=ProjectRole.VIEWER,
     )
     folders = store.list_folders(project_id)
-    files = store.list_files(project_id)
+    files = store.load_export_files(
+        project_id,
+        max_files=settings.max_export_file_count,
+        max_bytes=settings.max_export_archive_bytes,
+    )
     folder_path_map = build_folder_path_map(folders)
     archive_root = sanitize_download_filename(project.name, fallback=f"project-{project_id}")
 
@@ -242,9 +246,12 @@ def export_folder_zip(
     subtree_ids = _collect_subtree_folder_ids(folders, folder_id)
 
     subtree_folders = [f for f in folders if f.id in subtree_ids]
-    subtree_files = [
-        f for f in store.list_files(project_id) if f.folder_id in subtree_ids
-    ]
+    subtree_files = store.load_export_files(
+        project_id,
+        max_files=settings.max_export_file_count,
+        max_bytes=settings.max_export_archive_bytes,
+        folder_ids=subtree_ids,
+    )
     strip_prefix = folder_path_map[folder_id]
     archive_root = sanitize_download_filename(target_folder.name, fallback=f"folder-{folder_id}")
 

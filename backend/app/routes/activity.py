@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -145,24 +145,31 @@ def get_user_achievements(
     projects = _accessible_projects(db, current_user.id)
     project_ids = [p.id for p in projects]
 
-    files: list[File] = []
+    file_count = 0
+    lang_count = 0
+    version_events = 0
     if project_ids:
-        files = list(
-            db.scalars(select(File).where(File.project_id.in_(project_ids))).all()
-        )
-
-    jobs = list(
-        db.scalars(
-            select(CompilerJob).where(CompilerJob.user_id == current_user.id)
+        file_rows = db.execute(
+            select(File.language, File.version).where(File.project_id.in_(project_ids))
         ).all()
+        file_count = len(file_rows)
+        distinct_languages = {
+            lang.strip().lower() for lang, _version in file_rows if lang
+        }
+        lang_count = len(distinct_languages)
+        version_events = sum(max(1, version) for _lang, version in file_rows)
+
+    job_count = int(
+        db.scalar(
+            select(func.count(CompilerJob.job_id)).where(
+                CompilerJob.user_id == current_user.id
+            )
+        )
+        or 0
     )
 
     project_count = len(projects)
-    file_count = len(files)
-    distinct_languages = {f.language.strip().lower() for f in files if f.language}
-    lang_count = len(distinct_languages)
-    job_count = len(jobs)
-    total_events = project_count + sum(max(1, f.version) for f in files) + job_count
+    total_events = project_count + version_events + job_count
 
     specs = [
         (

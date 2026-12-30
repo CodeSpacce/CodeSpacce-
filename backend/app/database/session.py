@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from typing import Any
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -8,10 +9,17 @@ from app.database.config import get_settings
 
 settings = get_settings()
 
+_engine_kwargs: dict[str, Any] = {
+    "echo": settings.sql_echo,
+    "pool_pre_ping": True,
+}
+if not settings.resolved_database_url.startswith("sqlite"):
+    _engine_kwargs["pool_recycle"] = 1800
+    _engine_kwargs["pool_timeout"] = 30
+
 engine = create_engine(
     settings.resolved_database_url,
-    echo=settings.sql_echo,
-    pool_pre_ping=True,
+    **_engine_kwargs,
 )
 
 SessionLocal = sessionmaker(

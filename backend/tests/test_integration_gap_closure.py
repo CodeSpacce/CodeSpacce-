@@ -148,3 +148,64 @@ def test_activity_achievements_and_assistant_routes(
     assert chat_body["mode"] in {"llm", "static-analysis"}
     assert "UI-only placeholder" not in chat_body["reply"]
     assert any("Unclosed '('" in d["message"] for d in chat_body["diagnostics"])
+
+
+def test_achievements_empty_and_projected_without_loading_file_content(
+    workspace_client: TestClient,
+    owner_headers: dict[str, str],
+) -> None:
+    from sqlalchemy import event
+
+    from app.database import engine
+
+    # Empty project list returns 6 locked achievements with current == 0
+    empty_ach = workspace_client.get("/achievements", headers=owner_headers)
+    assert empty_ach.status_code == 200
+    empty_items = empty_ach.json()
+    assert len(empty_items) == 6
+    assert all(item["unlocked"] is False and item["current"] == 0 for item in empty_items)
+
+    # Multiple projects + large file content
+    p1 = workspace_client.post(
+        "/projects",
+        json={"name": "Ach Proj 1"},
+        headers=owner_headers,
+    ).json()
+    p2 = workspace_client.post(
+        "/projects",
+        json={"name": "Ach Proj 2"},
+        headers=owner_headers,
+    ).json()
+    workspace_client.post(
+        f"/projects/{p1['id']}/files",
+        json={"name": "big.py", "language": "python", "content": "x" * 50_000},
+        headers=owner_headers,
+    )
+    workspace_client.post(
+        f"/projects/{p2['id']}/files",
+        json={"name": "app.js", "language": "javascript", "content": "console.log(1);"},
+        headers=owner_headers,
+    )
+
+    executed_sql: list[str] = []
+
+    def _capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+        executed_sql.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _capture_sql)
+    try:
+        ach = workspace_client.get("/achievements", headers=owner_headers)
+    finally:
+        event.remove(engine, "before_cursor_execute", _capture_sql)
+
+    assert ach.status_code == 200
+    by_id = {item["id"]: item for item in ach.json()}
+    assert by_id["first-project"]["current"] == 1
+    assert by_id["first-project"]["unlocked"] is True
+    assert by_id["project-builder"]["current"] == 2
+    assert by_id["code-author"]["current"] == 2
+    assert by_id["polyglot-explorer"]["current"] == 2
+
+    file_queries = [sql for sql in executed_sql if "FROM files" in sql]
+    assert file_queries, "Expected query against files table"
+    assert all("files.content" not in sql for sql in file_queries)

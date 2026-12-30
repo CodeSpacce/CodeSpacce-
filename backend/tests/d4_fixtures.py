@@ -30,6 +30,7 @@ from app.integrations.backend_contracts import (
     get_workspace_store,
 )
 from app.services.d4_exceptions import (
+    PayloadTooLargeError,
     ResourceConflictError,
     register_developer4_exception_handlers,
 )
@@ -173,6 +174,32 @@ class InMemoryWorkspaceStore:
             [f for f in self.files.values() if f.project_id == project_id],
             key=lambda f: f.file_path,
         )
+
+    def load_export_files(
+        self,
+        project_id: int,
+        *,
+        max_files: int,
+        max_bytes: int,
+        folder_ids: set[int] | None = None,
+    ) -> list[FileDTO]:
+        with self._lock:
+            if folder_ids is not None and not folder_ids:
+                return []
+            files = [f for f in self.files.values() if f.project_id == project_id]
+            if folder_ids is not None:
+                files = [f for f in files if f.folder_id in folder_ids]
+            files.sort(key=lambda f: f.file_path)
+            if len(files) > max_files:
+                raise PayloadTooLargeError(
+                    f"Export exceeds maximum file count of {max_files}."
+                )
+            total_bytes = sum(len((f.content or "").encode("utf-8")) for f in files)
+            if total_bytes > max_bytes:
+                raise PayloadTooLargeError(
+                    f"Export exceeds maximum archive size of {max_bytes} bytes."
+                )
+            return [copy.deepcopy(f) for f in files]
 
     def get_file(self, project_id: int, file_id: int) -> FileDTO | None:
         file_obj = self.files.get(file_id)

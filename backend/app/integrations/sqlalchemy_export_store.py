@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -28,6 +28,7 @@ from app.models.file import File
 from app.models.folder import Folder
 from app.models.project import Project
 from app.models.user import User
+from app.services.d4_exceptions import PayloadTooLargeError
 from app.routes.auth import get_current_user
 
 
@@ -109,6 +110,22 @@ class SqlAlchemyExportStore:
     def list_files(self, project_id: int) -> list[FileDTO]:
         stmt = select(File).where(File.project_id == project_id).order_by(File.file_path.asc())
         return [_to_file_dto(file_obj) for file_obj in self._db.scalars(stmt).all()]
+
+    def load_export_files(
+        self,
+        project_id: int,
+        *,
+        max_files: int,
+        max_bytes: int,
+        folder_ids: set[int] | None = None,
+    ) -> list[FileDTO]:
+        return load_bounded_export_files(
+            self._db,
+            project_id,
+            max_files=max_files,
+            max_bytes=max_bytes,
+            folder_ids=folder_ids,
+        )
 
     def get_file(self, project_id: int, file_id: int) -> FileDTO | None:
         file_obj = self._db.get(File, file_id)
@@ -269,6 +286,73 @@ class SqlAlchemyExportStore:
         sync_metadata: dict[str, Any] | None = None,
     ) -> RepositoryLinkDTO:
         return self._unsupported()
+
+
+def load_bounded_export_files(
+    db: Session,
+    project_id: int,
+    *,
+    max_files: int,
+    max_bytes: int,
+    folder_ids: set[int] | None = None,
+) -> list[FileDTO]:
+    """Atomically validate export limits and load only in-scope file rows."""
+    if folder_ids is not None and not folder_ids:
+        return []
+
+    total_count = func.count(File.id).over().label("total_count")
+    total_bytes = func.coalesce(func.sum(func.octet_length(File.content)).over(), 0).label("total_bytes")
+    bounded_content = case(
+        (and_(total_count <= max_files, total_bytes <= max_bytes), File.content),
+        else_=None,
+    ).label("bounded_content")
+
+    stmt = select(
+        File.id,
+        File.name,
+        File.file_path,
+        File.language,
+        File.project_id,
+        File.folder_id,
+        File.created_at,
+        File.updated_at,
+        total_count,
+        total_bytes,
+        bounded_content,
+    ).where(File.project_id == project_id)
+    if folder_ids is not None:
+        stmt = stmt.where(File.folder_id.in_(folder_ids))
+    stmt = stmt.order_by(File.file_path.asc())
+
+    rows = db.execute(stmt).all()
+    if not rows:
+        return []
+
+    actual_count = int(rows[0].total_count or 0)
+    actual_bytes = int(rows[0].total_bytes or 0)
+    if actual_count > max_files:
+        raise PayloadTooLargeError(
+            f"Export exceeds maximum file count of {max_files}."
+        )
+    if actual_bytes > max_bytes:
+        raise PayloadTooLargeError(
+            f"Export exceeds maximum archive size of {max_bytes} bytes."
+        )
+
+    return [
+        FileDTO(
+            id=row.id,
+            name=row.name,
+            file_path=row.file_path,
+            language=row.language,
+            content=row.bounded_content or "",
+            project_id=row.project_id,
+            folder_id=row.folder_id,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+        for row in rows
+    ]
 
 
 def get_live_export_store(

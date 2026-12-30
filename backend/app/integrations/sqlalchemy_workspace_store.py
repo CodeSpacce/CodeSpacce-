@@ -284,6 +284,24 @@ class SQLAlchemyWorkspaceStore:
         )
         return [_to_file_dto(file_obj) for file_obj in self._db.scalars(stmt).all()]
 
+    def load_export_files(
+        self,
+        project_id: int,
+        *,
+        max_files: int,
+        max_bytes: int,
+        folder_ids: set[int] | None = None,
+    ) -> list[FileDTO]:
+        from app.integrations.sqlalchemy_export_store import load_bounded_export_files
+
+        return load_bounded_export_files(
+            self._db,
+            project_id,
+            max_files=max_files,
+            max_bytes=max_bytes,
+            folder_ids=folder_ids,
+        )
+
     def get_file(self, project_id: int, file_id: int) -> FileDTO | None:
         file_obj = self._db.scalar(
             select(File).where(
