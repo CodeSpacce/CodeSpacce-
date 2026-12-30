@@ -588,7 +588,8 @@ def test_multifile_cleanup_and_semaphore_release_on_failures(monkeypatch):
 
     monkeypatch.setattr(executor.subprocess, "Popen", TimeoutPopen)
     monkeypatch.setattr(executor.subprocess, "run", fake_run)
-    monkeypatch.setattr(executor.os, "killpg", lambda *_a: None)
+    if hasattr(executor.os, "killpg"):
+        monkeypatch.setattr(executor.os, "killpg", lambda *_a: None)
 
     c_files, c_entry, c_total = validate_project_submission(
         "main.c", [("main.c", "int main(){while(1){}}"), ("h.h", "#define X 1")]
