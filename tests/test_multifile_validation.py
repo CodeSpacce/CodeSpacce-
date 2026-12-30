@@ -419,6 +419,52 @@ def test_language_specific_project_validation_rules():
     assert r_js.status_code == 422
 
 
+def test_java_entry_parser_ignores_comment_tokens_inside_literals():
+    from app.services.project_workspace import _parse_java_entry_class, ValidatedProjectFile
+
+    # String literals containing "/*" and "*/" must not swallow real declarations in between
+    src_between = (
+        'package com.demo;\n'
+        'public class Runner {\n'
+        '  String open = "/*";\n'
+        '  String fake = "package fake.pkg; public class Fake {}";\n'
+        '  String close = "*/";\n'
+        '}\n'
+    )
+    assert _parse_java_entry_class(
+        ValidatedProjectFile(path="src/com/demo/Runner.java", content=src_between, utf8_bytes=len(src_between))
+    ) == "com.demo.Runner"
+
+    # Declarations sitting between "/*" and "*/" literals must still be validated properly
+    src_mismatched_between = (
+        'class Prefix { String a = "/*"; }\n'
+        'package com.demo;\n'
+        'public class WrongName { String b = "*/"; }\n'
+    )
+    with pytest.raises(ValueError, match="does not match filename"):
+        _parse_java_entry_class(
+            ValidatedProjectFile(
+                path="src/com/demo/Main.java",
+                content=src_mismatched_between,
+                utf8_bytes=len(src_mismatched_between),
+            )
+        )
+
+    # Real line/block comments and text blocks are still ignored safely
+    src_comments = (
+        '// package wrong.pkg;\n'
+        '/* public class Bogus {} */\n'
+        'package com.demo;\n'
+        'public class App {\n'
+        '  String esc = "escaped \\"/* quote";\n'
+        '  String block = """\npublic class InsideTextBlock {}\n""";\n'
+        '}\n'
+    )
+    assert _parse_java_entry_class(
+        ValidatedProjectFile(path="com/demo/App.java", content=src_comments, utf8_bytes=len(src_comments))
+    ) == "com.demo.App"
+
+
 def test_multifile_command_construction_for_all_languages():
     # Python nested package + PYTHONPATH=/workspace
     py_files, py_entry, py_total = validate_project_submission(
