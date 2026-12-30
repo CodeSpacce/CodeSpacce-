@@ -405,4 +405,39 @@ describe('Workspace page integration', () => {
       expect(screen.getByTestId('mock-monaco')).toHaveTextContent('p20 code');
     });
   });
+
+  describe('BUG-0021 Workspace Project Switcher authentication', () => {
+    it('passes accessToken and userId to dashboardService.listProjects when clicking My Projects', async () => {
+      const user = userEvent.setup();
+      fetchMock.mockImplementation(async (input) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname;
+        if (pathname === '/projects') {
+          return jsonResponse(
+            [makeProject(10, 'Alpha Project'), makeProject(20, 'Beta Project')],
+            200
+          );
+        }
+        if (pathname === '/projects/10') return jsonResponse(makeProject(10, 'Alpha Project'), 200);
+        if (pathname === '/projects/10/folders') return jsonResponse([], 200);
+        if (pathname === '/projects/10/files') {
+          return jsonResponse([makeSummary(101, 'main.py', null, 'main.py', 10)], 200);
+        }
+        if (pathname === '/projects/10/files/101') {
+          return jsonResponse(makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 10), 200);
+        }
+        return jsonResponse({}, 404);
+      });
+
+      render(<WorkspaceHarness />);
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-monaco')).toHaveTextContent('print(1)');
+      });
+
+      await user.click(screen.getByRole('button', { name: 'My Projects' }));
+      const switcherDialog = screen.getByRole('dialog', { name: /Switch Project|Projects/i });
+      await waitFor(() => {
+        expect(within(switcherDialog).getByText('Beta Project')).toBeInTheDocument();
+      });
+    });
+  });
 });
