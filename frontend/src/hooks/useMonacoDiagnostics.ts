@@ -117,7 +117,9 @@ export function useMonacoDiagnostics(
       return a.column - b.column;
     });
 
-    setMonacoProblems(nextProblems);
+    setMonacoProblems((prev) =>
+      prev.length === 0 && nextProblems.length === 0 ? prev : nextProblems
+    );
   }, []);
 
   // Subscribe once to Monaco marker updates after Monaco runtime initializes
@@ -152,11 +154,12 @@ export function useMonacoDiagnostics(
       const monacoApi = getMonacoApi();
       if (!monacoApi) return;
 
+      const validIds = new Set(filesRef.current.map((f) => f.id));
       const models = monacoApi.editor.getModels();
       for (const model of models) {
         if (model.isDisposed()) continue;
         const fileId = extractFileIdFromUri(model.uri);
-        if (!fileId) continue;
+        if (!fileId || !validIds.has(fileId)) continue;
 
         if (model.getLanguageId() !== 'html') {
           if (monacoApi.editor.getModelMarkers({ resource: model.uri, owner: HTML_MARKER_OWNER }).length > 0) {
