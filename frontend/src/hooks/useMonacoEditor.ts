@@ -3,6 +3,7 @@ import type * as monacoType from 'monaco-editor/editor/editor.api';
 import { useCallback, useEffect, useRef } from 'react';
 import {
   configureMonacoEnvironment,
+  ensureMonacoLanguageFeatures,
   registerCodeSpacceMonaco,
 } from '../utils/monacoSetup';
 import { buildMonacoDebugDecorations } from '../utils/debugger';
@@ -12,6 +13,7 @@ configureMonacoEnvironment();
 interface UseMonacoEditorOptions {
   readOnly?: boolean;
   fileId?: string;
+  monacoLanguage?: string;
   enableBreakpoints?: boolean;
   breakpoints?: readonly number[];
   activeDebugLine?: number | null;
@@ -30,6 +32,7 @@ interface UseMonacoEditorOptions {
 export function useMonacoEditor({
   readOnly = false,
   fileId,
+  monacoLanguage,
   enableBreakpoints = false,
   breakpoints = [],
   activeDebugLine = null,
@@ -115,6 +118,11 @@ export function useMonacoEditor({
     decorationsCollectionRef.current?.clear();
     decorationsCollectionRef.current = null;
   }, []);
+
+  useEffect(() => {
+    if (!monacoLanguage) return;
+    void ensureMonacoLanguageFeatures(monacoLanguage);
+  }, [monacoLanguage]);
 
   useEffect(() => {
     return () => {

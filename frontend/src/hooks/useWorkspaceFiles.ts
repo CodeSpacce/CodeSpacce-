@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiClientError, isAbortApiError, isApiConfigured } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
+import { useNetworkStatus } from './useNetworkStatus';
 import { dashboardService } from '../services/dashboardService';
 import {
   mapBackendFileToWorkspaceFile,
@@ -17,7 +18,7 @@ import type {
 } from '../types/workspace';
 import { deriveCloudSyncInfo } from '../utils/cloudSync';
 import { getLanguageById, inferLanguageFromFileName } from '../utils/languages';
-import { disposeMonacoModel } from '../utils/monacoSetup';
+import { disposeMonacoModel } from '../utils/monacoModelDisposal';
 import {
   type EffectiveProjectPermissions,
   getPermissionBlockedMessage,
@@ -239,6 +240,7 @@ export function useWorkspaceFiles({
   onNotify,
 }: UseWorkspaceFilesOptions = {}) {
   const { user, accessToken, isAuthInitializing } = useAuth();
+  const { isOnline } = useNetworkStatus();
   const isBackendProjectMode = Boolean(
     isApiConfigured() && projectId && /^\d+$/.test(projectId)
   );
@@ -907,7 +909,6 @@ export function useWorkspaceFiles({
           return true;
         }
 
-        await new Promise((resolve) => window.setTimeout(resolve, 120));
         const persist = projectId
           ? saveScopedProject(projectId, files, activeFileId, openTabIds)
           : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
@@ -1733,7 +1734,7 @@ export function useWorkspaceFiles({
         isRemoteProject: isBackendProjectMode,
         isApiConfigured: isApiConfigured(),
         isAuthenticated: Boolean(accessToken),
-        isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+        isOnline,
         files,
         activeFile,
         saveStatus,
@@ -1748,6 +1749,7 @@ export function useWorkspaceFiles({
       projectId,
       isBackendProjectMode,
       accessToken,
+      isOnline,
       files,
       activeFile,
       saveStatus,

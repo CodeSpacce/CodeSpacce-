@@ -89,6 +89,7 @@ const MonacoCodeEditor = forwardRef<MonacoCodeEditorHandle, MonacoCodeEditorProp
     } = useMonacoEditor({
       readOnly,
       fileId,
+      monacoLanguage,
       enableBreakpoints,
       breakpoints,
       activeDebugLine,

@@ -75,6 +75,7 @@ export default function Dashboard() {
 
   const [searchParams, setSearchParams] = useSearchParams();
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<ProjectViewMode>(() =>
     dashboardService.resolveInitialViewMode(searchParams.toString())
   );
@@ -85,8 +86,24 @@ export default function Dashboard() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DashboardProject | null>(null);
   const [exportingProjectId, setExportingProjectId] = useState<string | null>(null);
+  const [totalProjectsCount, setTotalProjectsCount] = useState<number | null>(null);
+  const [hasMoreProjects, setHasMoreProjects] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
 
   const [reloadNonce, setReloadNonce] = useState(0);
+  const searchQuerySeqRef = useRef(0);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(trimmed);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
   useEffect(() => {
     if (isAuthInitializing) {
@@ -96,6 +113,8 @@ export default function Dashboard() {
       setProjects([]);
       setActivities([]);
       setNotifications([]);
+      setTotalProjectsCount(null);
+      setHasMoreProjects(false);
       setLoadError('Sign in to load your backend projects.');
       setIsLoading(false);
       return;
@@ -103,35 +122,106 @@ export default function Dashboard() {
 
     let active = true;
     const controller = new AbortController();
-    setIsLoading(true);
+    const requestSeq = ++searchQuerySeqRef.current;
+    if (!debouncedSearchQuery) {
+      setIsLoading(true);
+    }
     setLoadError(null);
 
     dashboardService
-      .loadDashboardSnapshot(accessToken, user?.id, controller.signal)
+      .loadDashboardSnapshot(
+        accessToken,
+        user?.id,
+        controller.signal,
+        debouncedSearchQuery || undefined
+      )
       .then((snapshot) => {
-        if (!active || controller.signal.aborted) return;
+        if (!active || controller.signal.aborted || searchQuerySeqRef.current !== requestSeq) {
+          return;
+        }
         setProjects(snapshot.projects);
         setActivities(snapshot.activities);
         setNotifications(snapshot.notifications);
+        setTotalProjectsCount(snapshot.totalProjectsCount ?? null);
+        setHasMoreProjects(Boolean(snapshot.hasMoreProjects));
       })
       .catch((error) => {
-        if (!active || controller.signal.aborted || isAbortApiError(error)) return;
+        if (
+          !active ||
+          controller.signal.aborted ||
+          isAbortApiError(error) ||
+          searchQuerySeqRef.current !== requestSeq
+        ) {
+          return;
+        }
         setProjects([]);
         setActivities([]);
         setNotifications([]);
+        setTotalProjectsCount(null);
+        setHasMoreProjects(false);
         setLoadError(
           error instanceof Error ? error.message : 'Failed to load dashboard projects.'
         );
       })
       .finally(() => {
-        if (active) setIsLoading(false);
+        if (active && searchQuerySeqRef.current === requestSeq) {
+          setIsLoading(false);
+        }
       });
 
     return () => {
       active = false;
       controller.abort();
     };
-  }, [accessToken, isAuthInitializing, user?.id, reloadNonce]);
+  }, [accessToken, debouncedSearchQuery, isAuthInitializing, user?.id, reloadNonce]);
+
+  const handleLoadMoreProjects = useCallback(async () => {
+    if (isLoadingMore || !hasMoreProjects || !accessToken || user?.id == null) return;
+    const requestSeq = searchQuerySeqRef.current;
+    setIsLoadingMore(true);
+    try {
+      const nextSnapshot = await dashboardService.loadDashboardSnapshot(
+        accessToken,
+        user.id,
+        undefined,
+        debouncedSearchQuery || undefined,
+        { offset: projects.length }
+      );
+      if (searchQuerySeqRef.current !== requestSeq) return;
+      setProjects((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const merged = [...prev];
+        for (const item of nextSnapshot.projects) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+      setTotalProjectsCount(nextSnapshot.totalProjectsCount ?? null);
+      setHasMoreProjects(Boolean(nextSnapshot.hasMoreProjects));
+    } catch (error) {
+      if (searchQuerySeqRef.current !== requestSeq) return;
+      notify({
+        variant: 'error',
+        title: 'Unable to load more projects',
+        message: error instanceof Error ? error.message : 'Failed to fetch next page.',
+      });
+    } finally {
+      if (searchQuerySeqRef.current === requestSeq) {
+        setIsLoadingMore(false);
+      }
+    }
+  }, [
+    accessToken,
+    debouncedSearchQuery,
+    hasMoreProjects,
+    isLoadingMore,
+    notify,
+    projects.length,
+    user?.id,
+  ]);
 
   const fetchSharedProjects = useCallback(async () => {
     if (isAuthInitializing) return;
@@ -704,6 +794,23 @@ export default function Dashboard() {
                     ))}
                   </div>
                 )}
+
+                {hasMoreProjects ? (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--cs-border)] pt-3">
+                    <span className="text-xs text-[var(--cs-muted)]">
+                      Showing {projects.length}
+                      {totalProjectsCount !== null ? ` of ${totalProjectsCount}` : ''} projects
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={isLoadingMore}
+                      onClick={() => void handleLoadMoreProjects()}
+                    >
+                      {isLoadingMore ? 'Loading...' : 'Load more projects'}
+                    </Button>
+                  </div>
+                ) : null}
               </section>
 
               {/* Shared With Me */}

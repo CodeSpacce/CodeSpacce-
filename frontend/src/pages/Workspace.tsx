@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import {
   type ChangeEvent,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -32,6 +34,7 @@ import {
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { isAbortApiError, isApiConfigured } from '../api/client';
 import { Button, EmptyState, Spinner, useToast } from '../components/ui';
+import RouteErrorBoundary from '../components/common/RouteErrorBoundary';
 import ActivityRail from '../components/workspace/ActivityRail';
 import AIAssistant, { AIAssistantTrigger } from '../components/workspace/AIAssistant';
 import CommandPalette, { type CommandItem } from '../components/workspace/CommandPalette';
@@ -39,9 +42,9 @@ import CompilerPanel from '../components/workspace/CompilerPanel';
 import EditorTabs from '../components/workspace/EditorTabs';
 import EditorToolbar from '../components/workspace/EditorToolbar';
 import LanguageExplorer from '../components/workspace/LanguageExplorer';
-import MonacoCodeEditor, {
-  type MonacoCodeEditorHandle,
-} from '../components/workspace/MonacoCodeEditor';
+import type { MonacoCodeEditorHandle } from '../components/workspace/MonacoCodeEditor';
+
+const MonacoCodeEditor = lazy(() => import('../components/workspace/MonacoCodeEditor'));
 import {
   CollaborationStatusModal,
   FileConflictBanner,
@@ -2297,41 +2300,51 @@ function WorkspaceInner({
         ) : activeFile ? (
           <>
             <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
-              <MonacoCodeEditor
-                ref={editorRef}
-                fileId={activeFile.id}
-                value={activeFile.content}
-                languageId={activeFile.languageId}
-                settings={preferences.editorSettings}
-                readOnly={activeFile.contentLoaded === false || !permissions.canEditFiles}
-                enableBreakpoints={isDebugSupportedLanguage(activeFile.languageId)}
-                breakpoints={breakpointsByFile[activeFile.id] ?? []}
-                activeDebugLine={(() => {
-                  if (!isDebugSupportedLanguage(activeFile.languageId)) return null;
-                  const debugRes = debugResultsByFile[activeFile.id];
-                  if (!debugRes || debugRes.events.length === 0) return null;
-                  const idx = Math.min(
-                    Math.max(0, selectedDebugStepByFile[activeFile.id] ?? 0),
-                    debugRes.events.length - 1
-                  );
-                  return debugRes.events[idx]?.line ?? null;
-                })()}
-                onToggleBreakpoint={handleToggleBreakpoint}
-                onChange={
-                  permissions.canEditFiles && activeFile.contentLoaded !== false
-                    ? updateFileContent
-                    : undefined
-                }
-                onCursorChange={(line, column) => setCursorPosition({ line, column })}
-                onSaveShortcut={() => void saveFile()}
-                onRunShortcut={() => void handleRunCode()}
-                onFormatShortcut={() => void handleFormatCode()}
-                onZoomInShortcut={zoomInEditor}
-                onZoomOutShortcut={zoomOutEditor}
-                onResetZoomShortcut={resetEditorZoom}
-                onCommandPaletteShortcut={() => setIsCommandPaletteOpen(true)}
-                onEditorReady={flushPendingNavigation}
-              />
+              <RouteErrorBoundary compact resetKey={activeFile.id}>
+                <Suspense
+                  fallback={
+                    <div className="flex h-full w-full items-center justify-center bg-[var(--ide-editor-bg)]">
+                      <Spinner size="md" label="Loading Monaco Editor" />
+                    </div>
+                  }
+                >
+                  <MonacoCodeEditor
+                    ref={editorRef}
+                    fileId={activeFile.id}
+                    value={activeFile.content}
+                    languageId={activeFile.languageId}
+                    settings={preferences.editorSettings}
+                    readOnly={activeFile.contentLoaded === false || !permissions.canEditFiles}
+                    enableBreakpoints={isDebugSupportedLanguage(activeFile.languageId)}
+                    breakpoints={breakpointsByFile[activeFile.id] ?? []}
+                    activeDebugLine={(() => {
+                      if (!isDebugSupportedLanguage(activeFile.languageId)) return null;
+                      const debugRes = debugResultsByFile[activeFile.id];
+                      if (!debugRes || debugRes.events.length === 0) return null;
+                      const idx = Math.min(
+                        Math.max(0, selectedDebugStepByFile[activeFile.id] ?? 0),
+                        debugRes.events.length - 1
+                      );
+                      return debugRes.events[idx]?.line ?? null;
+                    })()}
+                    onToggleBreakpoint={handleToggleBreakpoint}
+                    onChange={
+                      permissions.canEditFiles && activeFile.contentLoaded !== false
+                        ? updateFileContent
+                        : undefined
+                    }
+                    onCursorChange={(line, column) => setCursorPosition({ line, column })}
+                    onSaveShortcut={() => void saveFile()}
+                    onRunShortcut={() => void handleRunCode()}
+                    onFormatShortcut={() => void handleFormatCode()}
+                    onZoomInShortcut={zoomInEditor}
+                    onZoomOutShortcut={zoomOutEditor}
+                    onResetZoomShortcut={resetEditorZoom}
+                    onCommandPaletteShortcut={() => setIsCommandPaletteOpen(true)}
+                    onEditorReady={flushPendingNavigation}
+                  />
+                </Suspense>
+              </RouteErrorBoundary>
             </div>
 
             {!mobileMode && preferences.isSplitView ? (
@@ -2347,15 +2360,23 @@ function WorkspaceInner({
                   </button>
                 </div>
                 <div className="min-h-0 flex-1 overflow-hidden">
-                  <MonacoCodeEditor
-                    fileId={activeFile.id}
-                    value={activeFile.content}
-                    languageId={activeFile.languageId}
-                    settings={preferences.editorSettings}
-                    readOnly
-                    editorLabel="Split view code editor (Read-only)"
-                    onCursorChange={() => {}}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="flex h-full w-full items-center justify-center bg-[var(--ide-editor-bg)]">
+                        <Spinner size="md" label="Loading split editor" />
+                      </div>
+                    }
+                  >
+                    <MonacoCodeEditor
+                      fileId={activeFile.id}
+                      value={activeFile.content}
+                      languageId={activeFile.languageId}
+                      settings={preferences.editorSettings}
+                      readOnly
+                      editorLabel="Split view code editor (Read-only)"
+                      onCursorChange={() => {}}
+                    />
+                  </Suspense>
                 </div>
               </div>
             ) : null}

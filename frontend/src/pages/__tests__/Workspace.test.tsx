@@ -367,15 +367,16 @@ describe('Workspace page integration', () => {
 
       fetchMock.mockImplementation(async (input) => {
         const url = String(input);
-        if (url.endsWith('/projects/10')) return jsonResponse(makeProject(10, 'Project 10'), 200);
-        if (url.endsWith('/projects/10/folders')) return jsonResponse([], 200);
-        if (url.endsWith('/projects/10/files')) return deferredP10Files.promise;
-        if (url.endsWith('/projects/20')) return jsonResponse(makeProject(20, 'Project 20'), 200);
-        if (url.endsWith('/projects/20/folders')) return jsonResponse([makeFolder(2, 'p20_dir', null, 20)], 200);
-        if (url.endsWith('/projects/20/files')) {
+        const pathname = new URL(url, 'http://localhost').pathname;
+        if (pathname === '/projects/10') return jsonResponse(makeProject(10, 'Project 10'), 200);
+        if (pathname === '/projects/10/folders') return jsonResponse([], 200);
+        if (pathname === '/projects/10/files') return deferredP10Files.promise;
+        if (pathname === '/projects/20') return jsonResponse(makeProject(20, 'Project 20'), 200);
+        if (pathname === '/projects/20/folders') return jsonResponse([makeFolder(2, 'p20_dir', null, 20)], 200);
+        if (pathname === '/projects/20/files') {
           return jsonResponse([makeSummary(201, 'p20.py', null, 'p20.py', 20)], 200);
         }
-        if (url.endsWith('/projects/20/files/201')) {
+        if (pathname === '/projects/20/files/201') {
           return jsonResponse(makeFullFile(201, 'p20.py', 'p20 code', null, 'p20.py', 20), 200);
         }
         return jsonResponse({}, 404);

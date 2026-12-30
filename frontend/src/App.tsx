@@ -1,22 +1,32 @@
 import { ArrowLeft, ArrowRight } from 'lucide-react';
-import { lazy, Suspense } from 'react';
+import { type ComponentType, lazy, Suspense, useCallback, useMemo, useState } from 'react';
 import { Link, Route, Routes, useLocation } from 'react-router-dom';
 import { Spinner } from './components/ui';
 import ProtectedRoute from './components/auth/ProtectedRoute';
+import RouteErrorBoundary from './components/common/RouteErrorBoundary';
 import AuthLayout from './layouts/AuthLayout';
-import Dashboard from './pages/Dashboard';
-import Activity from './pages/Activity';
-import Achievements from './pages/Achievements';
-import ForgotPassword from './pages/ForgotPassword';
-import Landing from './pages/Landing';
-import Login from './pages/Login';
-import NotFound from './pages/NotFound';
-import ProfileSetup from './pages/ProfileSetup';
-import Register from './pages/Register';
-import ResetPassword from './pages/ResetPassword';
-import VerifyOTP from './pages/VerifyOTP';
 
-const Workspace = lazy(() => import('./pages/Workspace'));
+function createRetryableLazy<P extends object>(
+  loader: () => Promise<{ default: ComponentType<P> }>
+): ComponentType<P & { retryKey?: number }> {
+  return function RetryableLazyRoute({ retryKey = 0, ...props }: P & { retryKey?: number }) {
+    const LazyComponent = useMemo(() => lazy(loader), [retryKey]);
+    return <LazyComponent {...(props as P)} />;
+  };
+}
+
+const Workspace = createRetryableLazy(() => import('./pages/Workspace'));
+const Dashboard = createRetryableLazy(() => import('./pages/Dashboard'));
+const Activity = createRetryableLazy(() => import('./pages/Activity'));
+const Achievements = createRetryableLazy(() => import('./pages/Achievements'));
+const ForgotPassword = createRetryableLazy(() => import('./pages/ForgotPassword'));
+const Landing = createRetryableLazy(() => import('./pages/Landing'));
+const Login = createRetryableLazy(() => import('./pages/Login'));
+const NotFound = createRetryableLazy(() => import('./pages/NotFound'));
+const ProfileSetup = createRetryableLazy(() => import('./pages/ProfileSetup'));
+const Register = createRetryableLazy(() => import('./pages/Register'));
+const ResetPassword = createRetryableLazy(() => import('./pages/ResetPassword'));
+const VerifyOTP = createRetryableLazy(() => import('./pages/VerifyOTP'));
 
 function getRouteShellConfig(pathname: string) {
   switch (pathname) {
@@ -116,75 +126,95 @@ function getRouteShellConfig(pathname: string) {
   }
 }
 
+function FullPageRouteFallback({ label }: { label: string }) {
+  return (
+    <div className="flex h-dvh w-full items-center justify-center bg-[var(--cs-oat)] text-[var(--cs-navy)] dark:bg-black">
+      <Spinner size="lg" label={label} />
+    </div>
+  );
+}
+
 export default function App() {
   const { pathname } = useLocation();
   const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  const [routeRetryKey, setRouteRetryKey] = useState(0);
+  const handleRouteRetry = useCallback(() => {
+    setRouteRetryKey((prev) => prev + 1);
+  }, []);
 
   if (normalizedPath === '/workspace') {
     return (
-      <Suspense
-        fallback={
-          <div className="flex h-dvh w-full items-center justify-center bg-[var(--cs-oat)] text-[var(--cs-navy)] dark:bg-black">
-            <Spinner size="lg" label="Loading CodeSpacce Workspace" />
-          </div>
-        }
-      >
-        <Routes>
-          <Route
-            path="/workspace"
-            element={
-              <ProtectedRoute allowWhenBackendUnconfigured onlyRequireWhenQueryParam="project">
-                <Workspace />
-              </ProtectedRoute>
-            }
-          />
-        </Routes>
-      </Suspense>
+      <RouteErrorBoundary resetKey={normalizedPath} onRetry={handleRouteRetry}>
+        <Suspense fallback={<FullPageRouteFallback label="Loading CodeSpacce Workspace" />}>
+          <Routes>
+            <Route
+              path="/workspace"
+              element={
+                <ProtectedRoute allowWhenBackendUnconfigured onlyRequireWhenQueryParam="project">
+                  <Workspace retryKey={routeRetryKey} />
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     );
   }
 
   if (normalizedPath === '/dashboard') {
     return (
-      <Routes>
-        <Route
-          path="/dashboard"
-          element={
-            <ProtectedRoute allowWhenBackendUnconfigured>
-              <Dashboard />
-            </ProtectedRoute>
-          }
-        />
-      </Routes>
+      <RouteErrorBoundary resetKey={normalizedPath} onRetry={handleRouteRetry}>
+        <Suspense fallback={<FullPageRouteFallback label="Loading Dashboard" />}>
+          <Routes>
+            <Route
+              path="/dashboard"
+              element={
+                <ProtectedRoute allowWhenBackendUnconfigured>
+                  <Dashboard retryKey={routeRetryKey} />
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     );
   }
 
   if (normalizedPath === '/activity') {
     return (
-      <Routes>
-        <Route
-          path="/activity"
-          element={
-            <ProtectedRoute allowWhenBackendUnconfigured>
-              <Activity />
-            </ProtectedRoute>
-          }
-        />
-      </Routes>
+      <RouteErrorBoundary resetKey={normalizedPath} onRetry={handleRouteRetry}>
+        <Suspense fallback={<FullPageRouteFallback label="Loading Activity" />}>
+          <Routes>
+            <Route
+              path="/activity"
+              element={
+                <ProtectedRoute allowWhenBackendUnconfigured>
+                  <Activity retryKey={routeRetryKey} />
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     );
   }
 
   if (normalizedPath === '/achievements') {
     return (
-      <Routes>
-        <Route
-          path="/achievements"
-          element={
-            <ProtectedRoute allowWhenBackendUnconfigured>
-              <Achievements />
-            </ProtectedRoute>
-          }
-        />
-      </Routes>
+      <RouteErrorBoundary resetKey={normalizedPath} onRetry={handleRouteRetry}>
+        <Suspense fallback={<FullPageRouteFallback label="Loading Achievements" />}>
+          <Routes>
+            <Route
+              path="/achievements"
+              element={
+                <ProtectedRoute allowWhenBackendUnconfigured>
+                  <Achievements retryKey={routeRetryKey} />
+                </ProtectedRoute>
+              }
+            />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     );
   }
 
@@ -196,23 +226,33 @@ export default function App() {
       headerAction={headerAction}
       showThemeToggle={showThemeToggle}
     >
-      <Routes>
-        <Route path="/" element={<Landing />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/verify-otp" element={<VerifyOTP />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/reset-password" element={<ResetPassword />} />
-        <Route
-          path="/profile-setup"
-          element={
-            <ProtectedRoute allowRouteDemoState>
-              <ProfileSetup />
-            </ProtectedRoute>
+      <RouteErrorBoundary compact resetKey={normalizedPath} onRetry={handleRouteRetry}>
+        <Suspense
+          fallback={
+            <div className="flex min-h-[240px] items-center justify-center">
+              <Spinner size="md" label="Loading page" />
+            </div>
           }
-        />
-        <Route path="*" element={<NotFound />} />
-      </Routes>
+        >
+          <Routes>
+            <Route path="/" element={<Landing retryKey={routeRetryKey} />} />
+            <Route path="/login" element={<Login retryKey={routeRetryKey} />} />
+            <Route path="/register" element={<Register retryKey={routeRetryKey} />} />
+            <Route path="/verify-otp" element={<VerifyOTP retryKey={routeRetryKey} />} />
+            <Route path="/forgot-password" element={<ForgotPassword retryKey={routeRetryKey} />} />
+            <Route path="/reset-password" element={<ResetPassword retryKey={routeRetryKey} />} />
+            <Route
+              path="/profile-setup"
+              element={
+                <ProtectedRoute allowRouteDemoState>
+                  <ProfileSetup retryKey={routeRetryKey} />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="*" element={<NotFound retryKey={routeRetryKey} />} />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     </AuthLayout>
   );
 }

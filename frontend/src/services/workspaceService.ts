@@ -1,6 +1,7 @@
 import {
   apiRequest,
   apiRequestBlob,
+  apiRequestWithMeta,
   ApiClientError,
   type BlobDownloadResponse,
   isApiConfigured,
@@ -214,15 +215,29 @@ export const workspaceService = {
     signal?: AbortSignal
   ): Promise<BackendFolder[]> {
     const token = requireWorkspaceToken(accessToken);
-    return apiRequest<BackendFolder[]>(API_ENDPOINTS.folders.list(projectId), {
-      method: 'GET',
-      credentials: 'include',
-      retryOnUnauthorized: true,
-      retryTransientGet: true,
-      timeoutMs: WORKSPACE_TREE_TIMEOUT_MS,
-      signal,
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const pageLimit = 200;
+    const maxPages = 50;
+    const collected: BackendFolder[] = [];
+    for (let page = 0; page < maxPages; page += 1) {
+      const offset = page * pageLimit;
+      const { data, totalCount } = await apiRequestWithMeta<BackendFolder[]>(
+        API_ENDPOINTS.folders.paginated(projectId, { limit: pageLimit, offset }),
+        {
+          method: 'GET',
+          credentials: 'include',
+          retryOnUnauthorized: true,
+          retryTransientGet: true,
+          timeoutMs: WORKSPACE_TREE_TIMEOUT_MS,
+          signal,
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      collected.push(...data);
+      if (data.length < pageLimit || (totalCount !== null && collected.length >= totalCount)) {
+        break;
+      }
+    }
+    return collected;
   },
 
   async createFolder(
@@ -279,15 +294,29 @@ export const workspaceService = {
     signal?: AbortSignal
   ): Promise<BackendFileSummary[]> {
     const token = requireWorkspaceToken(accessToken);
-    return apiRequest<BackendFileSummary[]>(API_ENDPOINTS.files.list(projectId), {
-      method: 'GET',
-      credentials: 'include',
-      retryOnUnauthorized: true,
-      retryTransientGet: true,
-      timeoutMs: WORKSPACE_TREE_TIMEOUT_MS,
-      signal,
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const pageLimit = 200;
+    const maxPages = 50;
+    const collected: BackendFileSummary[] = [];
+    for (let page = 0; page < maxPages; page += 1) {
+      const offset = page * pageLimit;
+      const { data, totalCount } = await apiRequestWithMeta<BackendFileSummary[]>(
+        API_ENDPOINTS.files.paginated(projectId, { limit: pageLimit, offset }),
+        {
+          method: 'GET',
+          credentials: 'include',
+          retryOnUnauthorized: true,
+          retryTransientGet: true,
+          timeoutMs: WORKSPACE_TREE_TIMEOUT_MS,
+          signal,
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      collected.push(...data);
+      if (data.length < pageLimit || (totalCount !== null && collected.length >= totalCount)) {
+        break;
+      }
+    }
+    return collected;
   },
 
   async getFile(

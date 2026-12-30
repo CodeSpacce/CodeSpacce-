@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockApiRequest = vi.hoisted(() => vi.fn());
+const mockApiRequestWithMeta = vi.hoisted(() => vi.fn());
 
 vi.mock('../../api/client', async () => {
   const actual = await vi.importActual<typeof import('../../api/client')>('../../api/client');
   return {
     ...actual,
     apiRequest: mockApiRequest,
+    apiRequestWithMeta: mockApiRequestWithMeta,
   };
 });
 
@@ -20,6 +22,8 @@ describe('workspaceService timeout and auth retry configuration', () => {
   beforeEach(() => {
     mockApiRequest.mockReset();
     mockApiRequest.mockResolvedValue({});
+    mockApiRequestWithMeta.mockReset();
+    mockApiRequestWithMeta.mockResolvedValue({ data: [], totalCount: 0 });
   });
 
   it('uses 45s content timeout and retryOnUnauthorized for getFile, createFile, and updateFile', async () => {
@@ -67,8 +71,8 @@ describe('workspaceService timeout and auth retry configuration', () => {
 
   it('uses 30s tree timeout and retryOnUnauthorized for listFolders, listFiles, and deleteFolder', async () => {
     await workspaceService.listFolders(10, 'tok');
-    expect(mockApiRequest).toHaveBeenLastCalledWith(
-      '/projects/10/folders',
+    expect(mockApiRequestWithMeta).toHaveBeenLastCalledWith(
+      '/projects/10/folders?limit=200&offset=0',
       expect.objectContaining({
         method: 'GET',
         retryOnUnauthorized: true,
@@ -79,8 +83,8 @@ describe('workspaceService timeout and auth retry configuration', () => {
     expect(WORKSPACE_TREE_TIMEOUT_MS).toBe(30_000);
 
     await workspaceService.listFiles(10, 'tok');
-    expect(mockApiRequest).toHaveBeenLastCalledWith(
-      '/projects/10/files',
+    expect(mockApiRequestWithMeta).toHaveBeenLastCalledWith(
+      '/projects/10/files?limit=200&offset=0',
       expect.objectContaining({
         method: 'GET',
         retryOnUnauthorized: true,

@@ -229,7 +229,7 @@ test('dashboardService syncs projects CRUD against /projects and avoids seeded f
     const method = init.method ?? 'GET';
     requests.push(`${method} ${url}`);
 
-    if (method === 'GET' && url === 'http://localhost:8000/projects') {
+    if (method === 'GET' && new URL(String(url), 'http://localhost').pathname === '/projects') {
       return makeJsonResponse(200, [
         {
           id: 7,
@@ -241,7 +241,7 @@ test('dashboardService syncs projects CRUD against /projects and avoids seeded f
         },
       ]);
     }
-    if (method === 'GET' && url === 'http://localhost:8000/projects/7/files') {
+    if (method === 'GET' && new URL(String(url), 'http://localhost').pathname === '/projects/7/files') {
       return makeJsonResponse(200, [
         {
           id: 101,

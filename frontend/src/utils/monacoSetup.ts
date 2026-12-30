@@ -56,7 +56,7 @@ import 'monaco-editor/editor/contrib/wordPartOperations/browser/wordPartOperatio
 import 'monaco-editor/editor/standalone/browser/quickAccess/standaloneCommandsQuickAccess';
 import 'monaco-editor/editor/standalone/browser/quickAccess/standaloneGotoLineQuickAccess';
 
-// Languages supported by CodeSpacce (cpp/register provides both 'c' and 'cpp')
+// Language definitions supported by CodeSpacce (cpp/register provides both 'c' and 'cpp')
 import 'monaco-editor/languages/definitions/cpp/register';
 import 'monaco-editor/languages/definitions/python/register';
 import 'monaco-editor/languages/definitions/html/register';
@@ -67,17 +67,10 @@ import 'monaco-editor/languages/definitions/php/register';
 import 'monaco-editor/languages/definitions/ruby/register';
 import 'monaco-editor/languages/definitions/go/register';
 
-// Language services & worker registrations for CSS, HTML, and JavaScript
-import 'monaco-editor/languages/features/css/register';
-import 'monaco-editor/languages/features/html/register';
-import {
-  javascriptDefaults,
-  ScriptTarget,
-} from 'monaco-editor/languages/features/typescript/register';
-
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
 import cssWorker from 'monaco-editor/language/css/css.worker?worker';
 import htmlWorker from 'monaco-editor/language/html/html.worker?worker';
+import jsonWorker from 'monaco-editor/language/json/json.worker?worker';
 import tsWorker from 'monaco-editor/language/typescript/ts.worker?worker';
 import type { EditorThemePreference } from '../types/workspace';
 import {
@@ -89,46 +82,89 @@ import {
   CUSTOM_COMPLETION_LANGUAGES,
   resolveCodeSpacceSuggestions,
 } from './editorCompletions';
+import {
+  registerMonacoModelDisposer,
+  registerMonacoRuntime,
+} from './monacoModelDisposal';
 
 let monacoConfigured = false;
 let completionProvidersRegistered = false;
-function configureJavaScriptSemantics(): void {
-  javascriptDefaults.setEagerModelSync(true);
+const loadedLanguageFeatures = new Map<string, Promise<void>>();
 
-  javascriptDefaults.setDiagnosticsOptions({
-    noSemanticValidation: false,
-    noSyntaxValidation: false,
-    noSuggestionDiagnostics: true,
-    onlyVisible: false,
-  });
-
-  javascriptDefaults.setCompilerOptions({
-    target: ScriptTarget.ESNext,
-    allowNonTsExtensions: true,
-    allowJs: true,
-    checkJs: true,
-    strict: false,
-    noImplicitAny: false,
-    strictNullChecks: false,
-    allowUnreachableCode: true,
-    allowUnusedLabels: true,
-  });
+export function ensureMonacoLanguageFeatures(monacoLanguage: string): Promise<void> {
+  if (typeof window === 'undefined') {
+    return Promise.resolve();
+  }
+  const normalized = monacoLanguage.trim().toLowerCase();
+  if (normalized === 'css' || normalized === 'scss' || normalized === 'less') {
+    const existing = loadedLanguageFeatures.get('css');
+    if (existing) return existing;
+    const promise = import('monaco-editor/languages/features/css/register').then(() => undefined);
+    loadedLanguageFeatures.set('css', promise);
+    return promise;
+  }
+  if (normalized === 'html' || normalized === 'handlebars' || normalized === 'razor') {
+    const existing = loadedLanguageFeatures.get('html');
+    if (existing) return existing;
+    const promise = import('monaco-editor/languages/features/html/register').then(() => undefined);
+    loadedLanguageFeatures.set('html', promise);
+    return promise;
+  }
+  if (normalized === 'json') {
+    const existing = loadedLanguageFeatures.get('json');
+    if (existing) return existing;
+    const promise = import('monaco-editor/languages/features/json/register').then(() => undefined);
+    loadedLanguageFeatures.set('json', promise);
+    return promise;
+  }
+  if (normalized === 'javascript' || normalized === 'typescript') {
+    const existing = loadedLanguageFeatures.get('typescript');
+    if (existing) return existing;
+    const promise = import('monaco-editor/languages/features/typescript/register').then(
+      ({ javascriptDefaults, ScriptTarget }) => {
+        javascriptDefaults.setEagerModelSync(true);
+        javascriptDefaults.setDiagnosticsOptions({
+          noSemanticValidation: false,
+          noSyntaxValidation: false,
+          noSuggestionDiagnostics: true,
+          onlyVisible: false,
+        });
+        javascriptDefaults.setCompilerOptions({
+          target: ScriptTarget.ESNext,
+          allowNonTsExtensions: true,
+          allowJs: true,
+          checkJs: true,
+          strict: false,
+          noImplicitAny: false,
+          strictNullChecks: false,
+          allowUnreachableCode: true,
+          allowUnusedLabels: true,
+        });
+      }
+    );
+    loadedLanguageFeatures.set('typescript', promise);
+    return promise;
+  }
+  return Promise.resolve();
 }
 
 export function configureMonacoEnvironment(): void {
   if (monacoConfigured || typeof window === 'undefined') return;
   monacoConfigured = true;
 
+  registerMonacoModelDisposer(disposeMonacoModel);
+  registerMonacoRuntime(monaco);
+
   (self as unknown as { MonacoEnvironment: monaco.Environment }).MonacoEnvironment = {
     getWorker(_moduleId: string, label: string) {
       if (label === 'css' || label === 'scss' || label === 'less') return new cssWorker();
       if (label === 'html' || label === 'handlebars' || label === 'razor') return new htmlWorker();
+      if (label === 'json') return new jsonWorker();
       if (label === 'typescript' || label === 'javascript') return new tsWorker();
       return new editorWorker();
     },
   };
 
-  configureJavaScriptSemantics();
   loader.config({ monaco: monaco as unknown as Parameters<typeof loader.config>[0]['monaco'] });
 }
 

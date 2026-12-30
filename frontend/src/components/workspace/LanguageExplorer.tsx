@@ -17,7 +17,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { type ReactNode, useMemo } from 'react';
+import { memo, type ReactNode, useMemo } from 'react';
 import type { BackendFolder, LanguageId, WorkspaceFile } from '../../types/workspace';
 import { LANGUAGES } from '../../utils/languages';
 import type { EffectiveProjectPermissions } from '../../utils/projectPermissions';
@@ -52,7 +52,7 @@ interface LanguageExplorerProps {
   onCollapse?: () => void;
 }
 
-export default function LanguageExplorer({
+const LanguageExplorer = memo(function LanguageExplorer({
   selectedLanguageId,
   files,
   activeFileId,
@@ -89,20 +89,30 @@ export default function LanguageExplorer({
   const canDeleteFolders = permissions?.canDeleteFiles ?? true;
   const canUploadFiles = permissions?.canUploadFiles ?? true;
   const canExportZip = permissions?.canExportFiles ?? true;
-  const treeIndex = useMemo(() => {
-    const foldersByParent = new Map<number | null, BackendFolder[]>();
-    const filesByFolder = new Map<number | null, WorkspaceFile[]>();
-
+  const foldersByParent = useMemo(() => {
+    const map = new Map<number | null, BackendFolder[]>();
     for (const folder of folders) {
       const parentKey = folder.parent_folder_id ?? null;
-      const list = foldersByParent.get(parentKey) ?? [];
+      const list = map.get(parentKey) ?? [];
       list.push(folder);
-      foldersByParent.set(parentKey, list);
+      map.set(parentKey, list);
     }
-    for (const list of foldersByParent.values()) {
+    for (const list of map.values()) {
       list.sort((a, b) => a.name.localeCompare(b.name));
     }
+    return map;
+  }, [folders]);
 
+  const fileStructureKey = useMemo(
+    () =>
+      files
+        .map((f) => `${f.id}:${f.name}:${String(f.folderId ?? '')}`)
+        .join('\n'),
+    [files]
+  );
+
+  const sortedFileIdsByFolder = useMemo(() => {
+    const temp = new Map<number | null, WorkspaceFile[]>();
     for (const file of files) {
       const rawFolderId = file.folderId ?? null;
       const folderKey =
@@ -111,16 +121,35 @@ export default function LanguageExplorer({
           : typeof rawFolderId === 'string' && /^\d+$/.test(rawFolderId)
             ? Number(rawFolderId)
             : null;
-      const list = filesByFolder.get(folderKey) ?? [];
+      const list = temp.get(folderKey) ?? [];
       list.push(file);
-      filesByFolder.set(folderKey, list);
+      temp.set(folderKey, list);
     }
-    for (const list of filesByFolder.values()) {
+    const result = new Map<number | null, string[]>();
+    for (const [folderKey, list] of temp.entries()) {
       list.sort((a, b) => a.name.localeCompare(b.name));
+      result.set(
+        folderKey,
+        list.map((f) => f.id)
+      );
     }
+    return result;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileStructureKey]);
 
+  const treeIndex = useMemo(() => {
+    const fileById = new Map<string, WorkspaceFile>(files.map((f) => [f.id, f]));
+    const filesByFolder = new Map<number | null, WorkspaceFile[]>();
+    for (const [folderKey, ids] of sortedFileIdsByFolder.entries()) {
+      const resolved: WorkspaceFile[] = [];
+      for (const id of ids) {
+        const item = fileById.get(id);
+        if (item) resolved.push(item);
+      }
+      filesByFolder.set(folderKey, resolved);
+    }
     return { foldersByParent, filesByFolder };
-  }, [folders, files]);
+  }, [foldersByParent, sortedFileIdsByFolder, files]);
 
   const renderFileRow = (file: WorkspaceFile, depth: number) => {
     const isActive = file.id === activeFileId;
@@ -515,4 +544,6 @@ export default function LanguageExplorer({
       </div>
     </section>
   );
-}
+});
+
+export default LanguageExplorer;

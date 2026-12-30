@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -46,10 +46,17 @@ vi.mock('../../components/ui', async () => {
 
 import Dashboard from '../Dashboard';
 
-function jsonResponse(body: unknown, status: number): Response {
+function jsonResponse(
+  body: unknown,
+  status: number,
+  extraHeaders: Record<string, string> = {}
+): Response {
   return new Response(body === null ? null : JSON.stringify(body), {
     status,
-    headers: body === null ? {} : { 'Content-Type': 'application/json' },
+    headers:
+      body === null
+        ? extraHeaders
+        : { 'Content-Type': 'application/json', ...extraHeaders },
   });
 }
 
@@ -317,6 +324,183 @@ describe('Dashboard page integration', () => {
       expect(mockAuthState.logout).toHaveBeenCalledTimes(1);
       expect(screen.queryByText('Private Project')).not.toBeInTheDocument();
       expect(screen.queryByText('Secret Activity')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('E. Debounced server-side search and pagination', () => {
+    it('debounces search by 250ms, resets offset, forwards q on Load More, and clears immediately', async () => {
+      vi.useFakeTimers();
+      try {
+        const requestedProjectUrls: string[] = [];
+        fetchMock.mockImplementation(async (input) => {
+          const url = new URL(String(input), 'http://localhost');
+          if (url.pathname === '/projects/shared') {
+            return jsonResponse([], 200);
+          }
+          if (url.pathname === '/projects') {
+            requestedProjectUrls.push(`${url.pathname}${url.search}`);
+            const q = url.searchParams.get('q');
+            const offset = Number(url.searchParams.get('offset') ?? '0');
+
+            if (q === 'alpha' && offset === 0) {
+              return jsonResponse(
+                [makeBackendProject(51, 'Alpha Beyond 50', 7)],
+                200,
+                { 'X-Total-Count': '2' }
+              );
+            }
+            if (q === 'alpha' && offset === 1) {
+              return jsonResponse(
+                [makeBackendProject(52, 'Alpha Page Two', 7)],
+                200,
+                { 'X-Total-Count': '2' }
+              );
+            }
+            return jsonResponse([makeBackendProject(1, 'Initial Project', 7)], 200, {
+              'X-Total-Count': '1',
+            });
+          }
+          return jsonResponse({}, 404);
+        });
+
+        renderDashboard();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(screen.getByRole('heading', { name: 'Initial Project' })).toBeInTheDocument();
+        expect(requestedProjectUrls).toEqual(['/projects?limit=50&offset=0']);
+
+        const searchInput = screen.getByRole('searchbox', { name: 'Search projects' });
+        fireEvent.change(searchInput, { target: { value: 'alpha' } });
+
+        // Must NOT trigger before 250ms
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(249);
+        });
+        expect(requestedProjectUrls).toEqual(['/projects?limit=50&offset=0']);
+
+        // At 250ms -> triggers server search at offset=0
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+        });
+        expect(requestedProjectUrls).toEqual([
+          '/projects?limit=50&offset=0',
+          '/projects?limit=50&offset=0&q=alpha',
+        ]);
+        expect(screen.getByRole('heading', { name: 'Alpha Beyond 50' })).toBeInTheDocument();
+
+        // Load More forwards active search query and appends page 2
+        const loadMoreBtn = screen.getByRole('button', { name: 'Load more projects' });
+        await act(async () => {
+          fireEvent.click(loadMoreBtn);
+          await Promise.resolve();
+        });
+        expect(requestedProjectUrls).toEqual([
+          '/projects?limit=50&offset=0',
+          '/projects?limit=50&offset=0&q=alpha',
+          '/projects?limit=50&offset=1&q=alpha',
+        ]);
+        expect(screen.getByRole('heading', { name: 'Alpha Beyond 50' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Alpha Page Two' })).toBeInTheDocument();
+
+        // Clearing search triggers immediate unfiltered request without 250ms delay
+        fireEvent.change(searchInput, { target: { value: '' } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(requestedProjectUrls[requestedProjectUrls.length - 1]).toBe(
+          '/projects?limit=50&offset=0'
+        );
+        expect(screen.getByRole('heading', { name: 'Initial Project' })).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('prevents stale rapid-search responses from overwriting newer results and handles empty/error states', async () => {
+      vi.useFakeTimers();
+      try {
+        const deferredFirst = createDeferred<Response>();
+        const signalsByQuery = new Map<string, AbortSignal | undefined>();
+
+        fetchMock.mockImplementation(async (input, init) => {
+          const url = new URL(String(input), 'http://localhost');
+          if (url.pathname === '/projects/shared') {
+            return jsonResponse([], 200);
+          }
+          if (url.pathname === '/projects') {
+            const q = url.searchParams.get('q') ?? '';
+            signalsByQuery.set(q, init?.signal as AbortSignal | undefined);
+            if (q === 'first') return deferredFirst.promise;
+            if (q === 'second') {
+              return jsonResponse([makeBackendProject(202, 'Second Result', 7)], 200, {
+                'X-Total-Count': '1',
+              });
+            }
+            if (q === 'empty') {
+              return jsonResponse([], 200, { 'X-Total-Count': '0' });
+            }
+            if (q === 'boom') {
+              return jsonResponse({ detail: 'Search service unavailable' }, 503);
+            }
+            return jsonResponse([makeBackendProject(1, 'Baseline', 7)], 200, {
+              'X-Total-Count': '1',
+            });
+          }
+          return jsonResponse({}, 404);
+        });
+
+        renderDashboard();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(screen.getByRole('heading', { name: 'Baseline' })).toBeInTheDocument();
+
+        const searchInput = screen.getByRole('searchbox', { name: 'Search projects' });
+
+        // Rapid query 1 ('first') stays in flight
+        fireEvent.change(searchInput, { target: { value: 'first' } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(signalsByQuery.has('first')).toBe(true);
+
+        // Rapid query 2 ('second') aborts 'first' and resolves
+        fireEvent.change(searchInput, { target: { value: 'second' } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(signalsByQuery.get('first')?.aborted).toBe(true);
+        expect(screen.getByRole('heading', { name: 'Second Result' })).toBeInTheDocument();
+
+        // Late resolution of 'first' must NOT overwrite 'Second Result'
+        await act(async () => {
+          deferredFirst.resolve(
+            jsonResponse([makeBackendProject(101, 'Stale First Result', 7)], 200)
+          );
+          await Promise.resolve();
+        });
+        expect(screen.queryByRole('heading', { name: 'Stale First Result' })).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Second Result' })).toBeInTheDocument();
+
+        // Empty search results render cleanly
+        fireEvent.change(searchInput, { target: { value: 'empty' } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(screen.getByText('No projects yet')).toBeInTheDocument();
+
+        // Search API error shows error banner without leaving loading state stuck
+        fireEvent.change(searchInput, { target: { value: 'boom' } });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(250);
+        });
+        expect(screen.getByText('Unable to load dashboard')).toBeInTheDocument();
+        expect(screen.getByText('Search service unavailable')).toBeInTheDocument();
+        expect(screen.queryByRole('status', { name: /loading/i })).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

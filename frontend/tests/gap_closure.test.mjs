@@ -132,7 +132,7 @@ test('2. dashboardService passes ?q= search filter when searchQuery is provided'
     return makeJsonResponse(200, []);
   };
   await dashboardService.loadDashboardSnapshot('token-123', 1, undefined, 'python api');
-  assert.equal(requestedUrls[0], 'http://localhost:8000/projects?q=python%20api');
+  assert.equal(requestedUrls[0], 'http://localhost:8000/projects?limit=50&offset=0&q=python+api');
 });
 
 test('3. githubService calls connect, status, repositories, import, push, and pull endpoints', async () => {

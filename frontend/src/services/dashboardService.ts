@@ -1,4 +1,9 @@
-import { ApiClientError, apiRequest, isApiConfigured } from '../api/client';
+import {
+  ApiClientError,
+  apiRequest,
+  apiRequestWithMeta,
+  isApiConfigured,
+} from '../api/client';
 import { API_ENDPOINTS } from '../api/endpoints';
 import type {
   BackendProjectResponse,
@@ -291,6 +296,8 @@ function requireAccessToken(accessToken?: string | null): string {
   return accessToken;
 }
 
+export const DEFAULT_PROJECTS_PAGE_SIZE = 50;
+
 export const dashboardService = {
   isRemoteDashboardAvailable(accessToken?: string | null): boolean {
     return Boolean(isApiConfigured() && (accessToken === undefined || accessToken));
@@ -338,7 +345,8 @@ export const dashboardService = {
     accessToken?: string | null,
     userId?: string | number | null,
     signal?: AbortSignal,
-    searchQuery?: string
+    searchQuery?: string,
+    pagination?: { limit?: number; offset?: number }
   ): Promise<DashboardSnapshot> {
     if (isApiConfigured()) {
       const token = requireAccessToken(accessToken);
@@ -349,21 +357,24 @@ export const dashboardService = {
           message: 'Authenticated user identity is required to load dashboard.',
         });
       }
+      const limit = Math.min(200, Math.max(1, pagination?.limit ?? 50));
+      const offset = Math.max(0, pagination?.offset ?? 0);
       const cleanedQuery = searchQuery?.trim();
-      const projectsUrl = cleanedQuery
-        ? API_ENDPOINTS.projects.search(cleanedQuery)
-        : API_ENDPOINTS.projects.list;
-      const remoteProjects = await apiRequest<BackendProjectResponse[]>(
-        projectsUrl,
-        {
-          method: 'GET',
-          credentials: 'include',
-          retryOnUnauthorized: true,
-          retryTransientGet: true,
-          signal,
-          headers: { Authorization: `Bearer ${token}` },
-        }
-      );
+      const projectsUrl = API_ENDPOINTS.projects.paginated({
+        limit,
+        offset,
+        q: cleanedQuery,
+      });
+      const { data: remoteProjects, totalCount } = await apiRequestWithMeta<
+        BackendProjectResponse[]
+      >(projectsUrl, {
+        method: 'GET',
+        credentials: 'include',
+        retryOnUnauthorized: true,
+        retryTransientGet: true,
+        signal,
+        headers: { Authorization: `Bearer ${token}` },
+      });
       const uiMetaMap = readProjectUiMetaMap(userId);
       const projects = remoteProjects.map((p) =>
         mapBackendProject(p, uiMetaMap[String(p.id)])
@@ -371,12 +382,18 @@ export const dashboardService = {
       const storedActivities = readScopedArray<DashboardActivityItem>(ACTIVITY_STORAGE_PREFIX, userId) ?? [];
       const storedNotifications =
         readScopedArray<DashboardNotification>(NOTIFICATIONS_STORAGE_PREFIX, userId) ?? [];
+      const hasMoreProjects =
+        totalCount !== null
+          ? offset + projects.length < totalCount
+          : projects.length === limit;
 
       return {
         projects: [...projects].sort((a, b) => b.lastOpenedAt - a.lastOpenedAt),
         activities: [...storedActivities].sort((a, b) => b.timestamp - a.timestamp),
         notifications: [...storedNotifications].sort((a, b) => b.createdAt - a.createdAt),
         source: 'backend',
+        totalProjectsCount: totalCount,
+        hasMoreProjects,
       };
     }
 

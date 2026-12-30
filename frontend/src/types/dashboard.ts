@@ -75,4 +75,6 @@ export interface DashboardSnapshot {
   activities: DashboardActivityItem[];
   notifications: DashboardNotification[];
   source: 'backend' | 'local-demo';
+  totalProjectsCount?: number | null;
+  hasMoreProjects?: boolean;
 }

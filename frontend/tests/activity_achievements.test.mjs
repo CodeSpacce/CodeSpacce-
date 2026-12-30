@@ -198,7 +198,11 @@ test('2. activityService probes /activity & /achievements honestly across 404 un
   assert.equal(actUnavailable.backendStatus, 'backend-unavailable');
   assert.match(actUnavailable.statusNote, /not mounted yet/i);
   assert.equal(actUnavailable.errorMessage, null);
-  assert.ok(authHeaders.some((h) => h.url.endsWith('/projects') && h.auth === 'Bearer token-user-1'));
+  assert.ok(
+    authHeaders.some(
+      (h) => new URL(h.url, 'http://localhost').pathname === '/projects' && h.auth === 'Bearer token-user-1'
+    )
+  );
   assert.ok(authHeaders.some((h) => h.url.endsWith('/activity') && h.auth === 'Bearer token-user-1'));
 
   const achUnavailable = await activityService.loadAchievementsFeed('token-user-1', 1);
@@ -264,7 +268,7 @@ test('2. activityService probes /activity & /achievements honestly across 404 un
   );
   globalThis.fetch = async (url) => {
     const target = String(url);
-    if (target.endsWith('/projects')) return makeJsonResponse(200, []);
+    if (new URL(target, 'http://localhost').pathname === '/projects') return makeJsonResponse(200, []);
     if (target.endsWith('/activity')) return makeJsonResponse(404, { detail: 'Not found' });
     return makeJsonResponse(404, { detail: 'Not found' });
   };
@@ -275,7 +279,7 @@ test('2. activityService probes /activity & /achievements honestly across 404 un
   // HTTP 401 -> explicit unauthorized error
   globalThis.fetch = async (url) => {
     const target = String(url);
-    if (target.endsWith('/projects')) return makeJsonResponse(200, []);
+    if (new URL(target, 'http://localhost').pathname === '/projects') return makeJsonResponse(200, []);
     if (target.endsWith('/activity')) return makeJsonResponse(401, { detail: 'Session expired' });
     return makeJsonResponse(401, { detail: 'Session expired' });
   };

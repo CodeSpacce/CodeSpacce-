@@ -1,3 +1,24 @@
+export interface PaginationQuery {
+  limit?: number;
+  offset?: number;
+  q?: string;
+}
+
+function buildQuerySuffix(params: PaginationQuery): string {
+  const search = new URLSearchParams();
+  if (typeof params.limit === 'number' && Number.isFinite(params.limit)) {
+    search.set('limit', String(params.limit));
+  }
+  if (typeof params.offset === 'number' && Number.isFinite(params.offset)) {
+    search.set('offset', String(params.offset));
+  }
+  if (params.q && params.q.trim()) {
+    search.set('q', params.q.trim());
+  }
+  const encoded = search.toString();
+  return encoded ? `?${encoded}` : '';
+}
+
 export const API_ENDPOINTS = {
   auth: {
     // Verified existing backend FastAPI endpoints (backend/app/routes/auth.py)
@@ -37,6 +58,7 @@ export const API_ENDPOINTS = {
   projects: {
     list: '/projects',
     search: (q: string) => `/projects?q=${encodeURIComponent(q)}`,
+    paginated: (params: PaginationQuery = {}) => `/projects${buildQuerySuffix(params)}`,
     shared: '/projects/shared',
     create: '/projects',
     byId: (projectId: string | number) => `/projects/${encodeURIComponent(String(projectId))}`,
@@ -65,6 +87,8 @@ export const API_ENDPOINTS = {
   folders: {
     list: (projectId: string | number) =>
       `/projects/${encodeURIComponent(String(projectId))}/folders`,
+    paginated: (projectId: string | number, params: PaginationQuery = {}) =>
+      `/projects/${encodeURIComponent(String(projectId))}/folders${buildQuerySuffix(params)}`,
     create: (projectId: string | number) =>
       `/projects/${encodeURIComponent(String(projectId))}/folders`,
     byId: (projectId: string | number, folderId: string | number) =>
@@ -73,6 +97,8 @@ export const API_ENDPOINTS = {
   files: {
     list: (projectId: string | number) =>
       `/projects/${encodeURIComponent(String(projectId))}/files`,
+    paginated: (projectId: string | number, params: PaginationQuery = {}) =>
+      `/projects/${encodeURIComponent(String(projectId))}/files${buildQuerySuffix(params)}`,
     create: (projectId: string | number) =>
       `/projects/${encodeURIComponent(String(projectId))}/files`,
     byId: (projectId: string | number, fileId: string | number) =>

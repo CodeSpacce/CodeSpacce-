@@ -1,19 +1,26 @@
+import type * as monacoType from 'monaco-editor/editor/editor.api';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ProblemSeverity, WorkspaceFile, WorkspaceProblem } from '../types/workspace';
 import { validateHtmlDocument } from '../utils/htmlValidator';
-import { monacoApi } from '../utils/monacoSetup';
+import { getMonacoApi, onMonacoRuntimeReady } from '../utils/monacoModelDisposal';
 
 export const HTML_MARKER_OWNER = 'codespacce-html';
 export const COMPILER_MARKER_OWNER = 'codespacce-compiler';
 
-function mapSeverityToProblem(severity: monacoApi.MarkerSeverity): ProblemSeverity {
+function mapSeverityToProblem(
+  monacoApi: typeof monacoType,
+  severity: monacoType.MarkerSeverity
+): ProblemSeverity {
   if (severity === monacoApi.MarkerSeverity.Error) return 'error';
   if (severity === monacoApi.MarkerSeverity.Warning) return 'warning';
   if (severity === monacoApi.MarkerSeverity.Info) return 'info';
   return 'hint';
 }
 
-function mapSeverityToMonaco(severity: ProblemSeverity): monacoApi.MarkerSeverity {
+function mapSeverityToMonaco(
+  monacoApi: typeof monacoType,
+  severity: ProblemSeverity
+): monacoType.MarkerSeverity {
   if (severity === 'error') return monacoApi.MarkerSeverity.Error;
   if (severity === 'warning') return monacoApi.MarkerSeverity.Warning;
   if (severity === 'info') return monacoApi.MarkerSeverity.Info;
@@ -29,7 +36,7 @@ function formatMarkerSource(owner: string, file?: WorkspaceFile): string {
   return file ? file.languageId.toUpperCase() : 'Editor';
 }
 
-function extractFileIdFromUri(uri: monacoApi.Uri): string | null {
+function extractFileIdFromUri(uri: monacoType.Uri): string | null {
   if (uri.scheme !== 'inmemory' || uri.authority !== 'codespacce') return null;
   const raw = uri.path.replace(/^\/+/, '');
   if (!raw || raw.startsWith('split-')) return null;
@@ -54,6 +61,9 @@ export function useMonacoDiagnostics(
   filesRef.current = files;
 
   const collectMarkers = useCallback(() => {
+    const monacoApi = getMonacoApi();
+    if (!monacoApi) return;
+
     const fileMap = new Map<string, WorkspaceFile>();
     for (const f of filesRef.current) {
       fileMap.set(f.id, f);
@@ -73,7 +83,7 @@ export function useMonacoDiagnostics(
       const file = fileMap.get(fileId);
       if (!file) continue;
 
-      const severity = mapSeverityToProblem(marker.severity);
+      const severity = mapSeverityToProblem(monacoApi, marker.severity);
       const code =
         typeof marker.code === 'string'
           ? marker.code
@@ -110,14 +120,19 @@ export function useMonacoDiagnostics(
     setMonacoProblems(nextProblems);
   }, []);
 
-  // Subscribe once to Monaco marker updates
+  // Subscribe once to Monaco marker updates after Monaco runtime initializes
   useEffect(() => {
-    collectMarkers();
-    const disposable = monacoApi.editor.onDidChangeMarkers(() => {
+    let markerDisposable: monacoType.IDisposable | null = null;
+    const unsubscribeReady = onMonacoRuntimeReady((monacoApi) => {
       collectMarkers();
+      markerDisposable?.dispose();
+      markerDisposable = monacoApi.editor.onDidChangeMarkers(() => {
+        collectMarkers();
+      });
     });
     return () => {
-      disposable.dispose();
+      unsubscribeReady();
+      markerDisposable?.dispose();
     };
   }, [collectMarkers]);
 
@@ -134,6 +149,9 @@ export function useMonacoDiagnostics(
   // Debounced frontend HTML validation (isolated under HTML_MARKER_OWNER)
   useEffect(() => {
     const timer = window.setTimeout(() => {
+      const monacoApi = getMonacoApi();
+      if (!monacoApi) return;
+
       const models = monacoApi.editor.getModels();
       for (const model of models) {
         if (model.isDisposed()) continue;
@@ -148,12 +166,12 @@ export function useMonacoDiagnostics(
         }
 
         const issues = validateHtmlDocument(model.getValue());
-        const markers: monacoApi.editor.IMarkerData[] = issues.map((issue) => ({
+        const markers: monacoType.editor.IMarkerData[] = issues.map((issue) => ({
           startLineNumber: issue.startLineNumber,
           startColumn: issue.startColumn,
           endLineNumber: issue.endLineNumber,
           endColumn: issue.endColumn,
-          severity: mapSeverityToMonaco(issue.severity),
+          severity: mapSeverityToMonaco(monacoApi, issue.severity),
           message: issue.message,
           code: issue.code,
           source: 'CodeSpacce HTML',
@@ -175,17 +193,20 @@ export function useMonacoDiagnostics(
       }));
       setCompilerProblems(normalized);
 
+      const monacoApi = getMonacoApi();
+      if (!monacoApi) return;
+
       const uri = monacoApi.Uri.parse(`inmemory://codespacce/${fileId}`);
       const model = monacoApi.editor.getModel(uri);
       if (model && !model.isDisposed()) {
-        const markers: monacoApi.editor.IMarkerData[] = normalized
+        const markers: monacoType.editor.IMarkerData[] = normalized
           .filter((p) => p.fileId === fileId)
           .map((p) => ({
             startLineNumber: Math.max(1, p.line),
             startColumn: Math.max(1, p.column),
             endLineNumber: Math.max(1, p.line),
             endColumn: Math.max(1, p.column + 1),
-            severity: mapSeverityToMonaco(p.severity),
+            severity: mapSeverityToMonaco(monacoApi, p.severity),
             message: p.message,
             source: 'Compiler',
           }));
@@ -199,6 +220,9 @@ export function useMonacoDiagnostics(
     setCompilerProblems((prev) =>
       targetFileId ? prev.filter((p) => p.fileId !== targetFileId) : []
     );
+
+    const monacoApi = getMonacoApi();
+    if (!monacoApi) return;
 
     const models = monacoApi.editor.getModels();
     for (const model of models) {

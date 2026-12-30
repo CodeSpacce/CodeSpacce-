@@ -14,6 +14,7 @@ export type ApiRequestOptions = RequestInit & {
   retryOnUnauthorized?: boolean;
   retryTransientGet?: boolean;
   fallbackFilename?: string;
+  onResponseHeaders?: (headers: Headers) => void;
 };
 
 let authSessionBridge: AuthSessionBridge | null = null;
@@ -268,6 +269,7 @@ async function performHttpRequest<T>(
     retryOnUnauthorized = false,
     retryTransientGet = false,
     fallbackFilename = 'download.zip',
+    onResponseHeaders,
     signal: externalSignal,
     headers,
     ...init
@@ -457,6 +459,7 @@ async function performHttpRequest<T>(
       });
     }
 
+    onResponseHeaders?.(response.headers);
     return payload as T;
   } catch (error) {
     let normalizedError: ApiClientError;
@@ -577,6 +580,28 @@ export async function apiRequest<T>(
   return executeAuthorizedRequest<T>(path, options, (opts) =>
     performHttpRequest<T>(getApiBaseUrl(), path, config, opts)
   );
+}
+
+export function parseTotalCountHeader(headers: Headers): number | null {
+  const raw = headers.get('x-total-count');
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export async function apiRequestWithMeta<T>(
+  path: string,
+  options: ApiRequestOptions = {}
+): Promise<{ data: T; totalCount: number | null }> {
+  let totalCount: number | null = null;
+  const data = await apiRequest<T>(path, {
+    ...options,
+    onResponseHeaders: (headers) => {
+      totalCount = parseTotalCountHeader(headers);
+      options.onResponseHeaders?.(headers);
+    },
+  });
+  return { data, totalCount };
 }
 
 export async function apiRequestBlob(

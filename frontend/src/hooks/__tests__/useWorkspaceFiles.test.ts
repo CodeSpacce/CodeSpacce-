@@ -73,6 +73,10 @@ vi.mock('../../utils/monacoSetup', () => ({
   disposeMonacoModel: mockDisposeMonacoModel,
 }));
 
+vi.mock('../../utils/monacoModelDisposal', () => ({
+  disposeMonacoModel: mockDisposeMonacoModel,
+}));
+
 import { ApiClientError } from '../../api/client';
 import {
   deriveProjectPermissions,
