@@ -1156,4 +1156,60 @@ describe('useWorkspaceFiles', () => {
       expect(mockWorkspaceService.createFolder).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('BUG-0026 Folder-scoped unique filenames', () => {
+    it('allows same filename in distinct folders while deduplicating same-folder siblings', async () => {
+      const { createUniqueFileName } = await import('../../utils/workspace');
+      const existing = [
+        {
+          id: '101',
+          name: 'main.py',
+          folderId: null,
+          languageId: 'python' as const,
+          content: '',
+          savedContent: '',
+          compilerVersion: 'Python 3.13',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: '102',
+          name: 'helper.py',
+          folderId: 2,
+          languageId: 'python' as const,
+          content: '',
+          savedContent: '',
+          compilerVersion: 'Python 3.13',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+
+      expect(createUniqueFileName('main.py', 'python', existing, 1)).toBe('main.py');
+      expect(createUniqueFileName('main.py', 'python', existing, null)).toBe('main_2.py');
+      expect(createUniqueFileName('helper.py', 'python', existing, 2)).toBe('helper_2.py');
+
+      mockWorkspaceService.listFolders.mockResolvedValue([makeFolder(1, 'src', null)]);
+      mockWorkspaceService.listFiles.mockResolvedValue([makeSummary(101, 'main.py', null, 'main.py', 1)]);
+      mockWorkspaceService.getFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 1)
+      );
+      mockWorkspaceService.createFile.mockResolvedValue(
+        makeFullFile(103, 'main.py', '# starter', 1, 'src/main.py', 1)
+      );
+
+      const { result } = renderHook(() => useWorkspaceFiles({ projectId: '10' }));
+      await waitFor(() => expect(result.current.activeFile?.contentLoaded).toBe(true));
+
+      await act(async () => {
+        await result.current.createFile('main.py', 'python', 1);
+      });
+
+      expect(mockWorkspaceService.createFile).toHaveBeenCalledWith(
+        '10',
+        expect.objectContaining({ name: 'main.py', folder_id: 1 }),
+        'token-user-7'
+      );
+    });
+  });
 });

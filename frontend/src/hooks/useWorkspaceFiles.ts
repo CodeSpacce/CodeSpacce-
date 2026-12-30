@@ -613,7 +613,7 @@ export function useWorkspaceFiles({
       }
 
       const lang = getLanguageById(languageId);
-      const uniqueName = createUniqueFileName(lang.defaultFileName, languageId, files);
+      const uniqueName = createUniqueFileName(lang.defaultFileName, languageId, files, null);
       const now = Date.now();
       const newFile: WorkspaceFile = {
         id: `file-${languageId}-${now}`,
@@ -639,7 +639,7 @@ export function useWorkspaceFiles({
     async (desiredName: string, languageId: LanguageId, folderId: number | null = null) => {
       if (denyIfUnauthorized('canCreateFiles', 'create files')) return null;
       const lang = getLanguageById(languageId);
-      const uniqueName = createUniqueFileName(desiredName, languageId, files);
+      const uniqueName = createUniqueFileName(desiredName, languageId, files, folderId);
 
       if (isBackendProjectMode && projectId) {
         try {
@@ -724,7 +724,7 @@ export function useWorkspaceFiles({
       if (!target) return;
       const otherFiles = files.filter((f) => f.id !== fileId);
       const inferred = inferLanguageFromFileName(desiredName) ?? target.languageId;
-      const uniqueName = createUniqueFileName(desiredName, inferred, otherFiles);
+      const uniqueName = createUniqueFileName(desiredName, inferred, otherFiles, target.folderId ?? null);
       const lang = getLanguageById(inferred);
 
       if (isBackendProjectMode && projectId) {
@@ -1027,7 +1027,7 @@ export function useWorkspaceFiles({
       if (!activeFile) return;
       const inferred = inferLanguageFromFileName(newName) ?? activeFile.languageId;
       const lang = getLanguageById(inferred);
-      const uniqueName = createUniqueFileName(newName, inferred, files);
+      const uniqueName = createUniqueFileName(newName, inferred, files, activeFile.folderId ?? null);
 
       if (isBackendProjectMode && projectId) {
         try {
@@ -1063,6 +1063,7 @@ export function useWorkspaceFiles({
       const copy: WorkspaceFile = {
         id: `file-${inferred}-${now}`,
         name: uniqueName,
+        folderId: activeFile.folderId ?? null,
         languageId: inferred,
         content: activeFile.content,
         savedContent: activeFile.content,
@@ -1495,7 +1496,7 @@ export function useWorkspaceFiles({
       if (denyIfUnauthorized('canCreateFiles', 'import local files')) return null;
       const inferred = inferLanguageFromFileName(fileName) ?? selectedLanguageId;
       const lang = getLanguageById(inferred);
-      const uniqueName = createUniqueFileName(fileName, inferred, files);
+      const uniqueName = createUniqueFileName(fileName, inferred, files, null);
 
       if (isBackendProjectMode && projectId) {
         try {
