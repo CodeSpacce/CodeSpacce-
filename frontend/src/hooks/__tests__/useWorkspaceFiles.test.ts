@@ -1156,4 +1156,26 @@ describe('useWorkspaceFiles', () => {
       expect(mockWorkspaceService.createFolder).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('L. BUG-0037 Local saveFile stale savedContent snapshot', () => {
+    it('sets savedContent to target.content rather than newer f.content when edited before state commit', async () => {
+      const { result } = renderHook(() => useWorkspaceFiles());
+
+      act(() => {
+        result.current.updateFileContent('int main() { return 1; }');
+      });
+
+      const snapshotToSave = result.current.activeFile!;
+      expect(snapshotToSave.content).toBe('int main() { return 1; }');
+
+      await act(async () => {
+        result.current.updateFileContent('int main() { return 2; }');
+        await result.current.saveFile(snapshotToSave);
+      });
+
+      expect(result.current.activeFile?.content).toBe('int main() { return 2; }');
+      expect(result.current.activeFile?.savedContent).toBe('int main() { return 1; }');
+      expect(result.current.saveStatus).toBe('unsaved');
+    });
+  });
 });
