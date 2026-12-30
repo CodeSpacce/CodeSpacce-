@@ -1728,14 +1728,9 @@ export function useWorkspaceFiles({
       items: ReadonlyArray<{ name: string; languageId: LanguageId; content: string }>,
       folderId: number | null = null,
       onProgress?: (progress: UploadBatchProgress) => void
-    ): Promise<UploadFilesBatchResult> => {
+    ): Promise<UploadFilesBatchResult | undefined> => {
       if (denyIfUnauthorized('canUploadFiles', 'upload files')) {
-        const errorMessage = 'You do not have permission to upload files.';
-        return {
-          uploaded: [],
-          failed: items.map((item) => ({ name: item.name, error: errorMessage })),
-          error: errorMessage,
-        };
+        return undefined;
       }
       if (items.length === 0) {
         return { uploaded: [], failed: [] };
