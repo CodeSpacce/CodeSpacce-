@@ -405,4 +405,54 @@ describe('Workspace page integration', () => {
       expect(screen.getByTestId('mock-monaco')).toHaveTextContent('p20 code');
     });
   });
+
+  describe('BUG-0023 Unhydrated file run/debug guard', () => {
+    it('blocks Run and Debug while active remote file contentLoaded === false', async () => {
+      const { compilerService } = await import('../../services/compilerService');
+      const { debuggerService } = await import('../../services/debuggerService');
+      const execSpy = vi.spyOn(compilerService, 'execute');
+      const debugSpy = vi.spyOn(debuggerService, 'runDebugSession');
+      const user = userEvent.setup();
+      const deferredFile = createDeferred<Response>();
+
+      fetchMock.mockImplementation(async (input) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname;
+        if (pathname === '/projects/10') return jsonResponse(makeProject(10, 'Proj'), 200);
+        if (pathname === '/projects/10/folders') return jsonResponse([], 200);
+        if (pathname === '/projects/10/files') {
+          return jsonResponse([makeSummary(101, 'main.py', null, 'main.py', 10)], 200);
+        }
+        if (pathname === '/projects/10/files/101') return deferredFile.promise;
+        return jsonResponse({}, 404);
+      });
+
+      render(<WorkspaceHarness />);
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Run code' })).toBeInTheDocument();
+      });
+
+      mockNotify.mockClear();
+      await user.click(screen.getByRole('button', { name: 'Run code' }));
+      await user.click(screen.getByRole('button', { name: 'Debug Python file' }));
+      expect(execSpy).not.toHaveBeenCalled();
+      expect(debugSpy).not.toHaveBeenCalled();
+      expect(mockNotify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          variant: 'warning',
+          message: expect.stringContaining('finish loading'),
+        })
+      );
+
+      await act(async () => {
+        deferredFile.resolve(
+          jsonResponse(makeFullFile(101, 'main.py', "print('hydrated')", null, 'main.py', 10), 200)
+        );
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-monaco')).toHaveTextContent("print('hydrated')");
+      });
+    });
+  });
 });
