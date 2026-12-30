@@ -306,6 +306,33 @@ export function useWorkspaceFiles({
   const filesRef = useRef<WorkspaceFile[]>(files);
   filesRef.current = files;
   const mountedRef = useRef(true);
+  const activeScopeKey = `${isBackendProjectMode ? 'backend' : 'local'}:${projectId ?? 'scratchpad'}`;
+  const trackedScopeKeyRef = useRef<string>(activeScopeKey);
+  const trackedModelFileIdsRef = useRef<Set<string>>(new Set());
+
+  if (trackedScopeKeyRef.current === activeScopeKey) {
+    for (const file of files) {
+      trackedModelFileIdsRef.current.add(file.id);
+    }
+  }
+
+  useEffect(() => {
+    trackedScopeKeyRef.current = activeScopeKey;
+    for (const file of files) {
+      trackedModelFileIdsRef.current.add(file.id);
+    }
+  }, [activeScopeKey, files]);
+
+  useEffect(() => {
+    const scopeIds = trackedModelFileIdsRef.current;
+    return () => {
+      for (const fileId of scopeIds) {
+        disposeMonacoModel(fileId);
+        disposeMonacoModel(`split-${fileId}`);
+      }
+      scopeIds.clear();
+    };
+  }, [activeScopeKey]);
 
   const denyIfUnauthorized = useCallback(
     (
