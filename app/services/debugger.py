@@ -86,16 +86,58 @@ class Tracer(bdb.Bdb):
             "locals": self._safe_locals(frame),
         })
 
+class _BoundedStderr:
+    def __init__(self, wrapped, max_bytes):
+        self._wrapped = wrapped
+        self._max_bytes = max_bytes
+        self._written = 0
+        self._truncated = False
+
+    def write(self, data):
+        if not data:
+            return 0
+        raw = data if isinstance(data, str) else str(data)
+        encoded = raw.encode("utf-8", errors="replace")
+        remaining = self._max_bytes - self._written
+        if remaining <= 0:
+            if not self._truncated:
+                self._wrapped.write("\\n...[stderr truncated for trace]\\n")
+                self._truncated = True
+            return len(raw)
+        if len(encoded) > remaining:
+            clipped = encoded[:remaining].decode("utf-8", errors="ignore")
+            self._wrapped.write(clipped)
+            self._written = self._max_bytes
+            if not self._truncated:
+                self._wrapped.write("\\n...[stderr truncated for trace]\\n")
+                self._truncated = True
+            return len(raw)
+        self._wrapped.write(raw)
+        self._written += len(encoded)
+        return len(raw)
+
+    def flush(self):
+        self._wrapped.flush()
+
+    def isatty(self):
+        return False
+
+    def __getattr__(self, name):
+        return getattr(self._wrapped, name)
+
 tracer = Tracer()
 with open(TARGET, "r", encoding="utf-8") as fh:
     src = fh.read()
 code_obj = compile(src, TARGET, "exec")
 g = {"__name__": "__main__", "__file__": TARGET}
+_orig_stderr = sys.stderr
+sys.stderr = _BoundedStderr(_orig_stderr, 512 * 1024)
 try:
     tracer.run(code_obj, g, g)
 finally:
-    sys.stderr.write("\\n" + MARKER + json.dumps(tracer.events) + MARKER + "\\n")
-    sys.stderr.flush()
+    sys.stderr = _orig_stderr
+    _orig_stderr.write("\\n" + MARKER + json.dumps(tracer.events) + MARKER + "\\n")
+    _orig_stderr.flush()
 """.strip()
 
 
@@ -105,7 +147,7 @@ def _extract_debug_events(stderr_text: str, marker: str) -> tuple[str, list[dict
         return stderr_text, []
     end = stderr_text.find(marker, start + len(marker))
     if end == -1:
-        return stderr_text, []
+        return stderr_text[:start].rstrip(), []
     payload = stderr_text[start + len(marker) : end]
     cleaned_stderr = (stderr_text[:start] + stderr_text[end + len(marker) :]).strip()
     try:
