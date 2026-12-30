@@ -193,3 +193,39 @@ def test_async_and_batch_execution_real_docker():
     assert b["total"] == 3
     assert b["succeeded"] == 3
     assert [r["result"]["stdout"].strip() for r in b["results"]] == ["py", "js", "php"]
+
+
+def test_debug_python_trace_handles_workspace_and_runtime_exceptions(monkeypatch):
+    import app.services.debugger as debugger
+    import app.services.executor as executor
+
+    def failing_workspace():
+        raise OSError("/tmp/secret_host_path disk full")
+
+    monkeypatch.setattr(debugger, "_managed_workspace", failing_workspace)
+    res_ws = debugger.debug_python_trace("print(1)", breakpoints=[])
+    assert res_ws["status"] == "internal_error"
+    assert res_ws["events"] == []
+    assert "/tmp/secret_host_path" not in res_ws["stderr"]
+
+    monkeypatch.undo()
+
+    def failing_docker(*_args, **_kwargs):
+        raise RuntimeError("/var/run/secret_socket unexpected crash")
+
+    monkeypatch.setattr(debugger, "_run_bounded_docker", failing_docker)
+    res_run = debugger.debug_python_trace("print(1)", breakpoints=[])
+    assert res_run["status"] == "internal_error"
+    assert res_run["events"] == []
+    assert "/var/run/secret_socket" not in res_run["stderr"]
+
+    acquired = [
+        executor._execution_semaphore.acquire(blocking=False)
+        for _ in range(executor.MAX_CONCURRENT_EXECUTIONS)
+    ]
+    try:
+        assert all(acquired)
+    finally:
+        for ok in acquired:
+            if ok:
+                executor._execution_semaphore.release()
