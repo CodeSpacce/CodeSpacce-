@@ -46,14 +46,22 @@ def _readonly_workspace_enabled() -> bool:
     }
 
 
+def _parse_positive_id(raw_value: str | None, *, default: int = 65534) -> int:
+    if not raw_value or not raw_value.strip().isdigit():
+        return default
+    parsed = int(raw_value.strip())
+    return parsed if parsed > 0 else default
+
+
 def _resolve_sandbox_user() -> str | None:
     if not (hasattr(os, "getuid") and hasattr(os, "getgid")):
         return None
     uid = os.getuid()
     gid = os.getgid()
-    if uid == 0:
-        uid = int(os.environ.get("COMPILER_SANDBOX_UID", "65534"))
-        gid = int(os.environ.get("COMPILER_SANDBOX_GID", "65534"))
+    if uid <= 0:
+        uid = _parse_positive_id(os.environ.get("COMPILER_SANDBOX_UID"), default=65534)
+    if gid <= 0:
+        gid = _parse_positive_id(os.environ.get("COMPILER_SANDBOX_GID"), default=65534)
     return f"{uid}:{gid}"
 
 
