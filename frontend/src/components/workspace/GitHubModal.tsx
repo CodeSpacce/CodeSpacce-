@@ -9,7 +9,7 @@ import {
   Unlink,
   Upload,
 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   githubService,
   type GitHubBranchSummary,
@@ -56,6 +56,22 @@ export function GitHubModal({
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const repoSearchRef = useRef(repoSearch);
+  repoSearchRef.current = repoSearch;
+  const searchSeqRef = useRef(0);
+  const searchTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (searchTimerRef.current !== null) {
+        window.clearTimeout(searchTimerRef.current);
+        searchTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const isNumericCloudProject =
     isCloudProject &&
@@ -63,32 +79,60 @@ export function GitHubModal({
     projectId !== undefined &&
     /^\d+$/.test(String(projectId));
 
+  const searchRepositories = useCallback(async (query: string) => {
+    if (!githubService.isSupported()) return;
+    const seq = ++searchSeqRef.current;
+    setIsLoading(true);
+    setError(null);
+    try {
+      const repoData = await githubService.listRepositories({
+        page: 1,
+        perPage: 25,
+        query,
+      });
+      if (!mountedRef.current || searchSeqRef.current !== seq) return;
+      setRepos(repoData.items);
+    } catch (err) {
+      if (!mountedRef.current || searchSeqRef.current !== seq) return;
+      setError(err instanceof Error ? err.message : 'Unable to search repositories.');
+    } finally {
+      if (mountedRef.current && searchSeqRef.current === seq) {
+        setIsLoading(false);
+      }
+    }
+  }, []);
+
   const loadGitHubState = useCallback(async () => {
     if (!githubService.isSupported()) {
       setError('Backend API URL is not configured (set VITE_API_BASE_URL).');
       return;
     }
 
+    const seq = ++searchSeqRef.current;
     setIsLoading(true);
     setError(null);
     try {
       const status = await githubService.getConnectionStatus();
+      if (!mountedRef.current || searchSeqRef.current !== seq) return;
       setConnection(status);
 
       if (status.connected) {
         const repoData = await githubService.listRepositories({
           page: 1,
           perPage: 25,
-          query: repoSearch,
+          query: repoSearchRef.current,
         });
+        if (!mountedRef.current || searchSeqRef.current !== seq) return;
         setRepos(repoData.items);
 
         if (isNumericCloudProject) {
           try {
             const sync = await githubService.getProjectSyncStatus(String(projectId));
+            if (!mountedRef.current) return;
             setSyncStatus(sync);
             setPushBranch(sync.branch);
           } catch {
+            if (!mountedRef.current) return;
             setSyncStatus(null);
           }
         } else {
@@ -99,16 +143,22 @@ export function GitHubModal({
         setSyncStatus(null);
       }
     } catch (err) {
+      if (!mountedRef.current || searchSeqRef.current !== seq) return;
       setError(err instanceof Error ? err.message : 'Unable to load GitHub status.');
     } finally {
-      setIsLoading(false);
+      if (mountedRef.current && searchSeqRef.current === seq) {
+        setIsLoading(false);
+      }
     }
-  }, [isNumericCloudProject, projectId, repoSearch]);
+  }, [isNumericCloudProject, projectId]);
 
   useEffect(() => {
     if (open) {
       setNotice(null);
       void loadGitHubState();
+    } else if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
     }
   }, [open, loadGitHubState]);
 
@@ -399,23 +449,43 @@ export function GitHubModal({
             <div className="rounded-xl border border-[var(--cs-border)] bg-[var(--cs-surface)] p-3.5">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <p className="font-semibold text-[var(--cs-navy)]">Repositories</p>
-                <div className="flex items-center gap-1.5">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (searchTimerRef.current !== null) {
+                      window.clearTimeout(searchTimerRef.current);
+                      searchTimerRef.current = null;
+                    }
+                    void searchRepositories(repoSearch);
+                  }}
+                  className="flex items-center gap-1.5"
+                >
                   <input
                     type="search"
                     value={repoSearch}
-                    onChange={(e) => setRepoSearch(e.target.value)}
+                    onChange={(e) => {
+                      const nextQuery = e.target.value;
+                      setRepoSearch(nextQuery);
+                      if (searchTimerRef.current !== null) {
+                        window.clearTimeout(searchTimerRef.current);
+                      }
+                      searchTimerRef.current = window.setTimeout(() => {
+                        searchTimerRef.current = null;
+                        void searchRepositories(nextQuery);
+                      }, 300);
+                    }}
                     placeholder="Filter repositories..."
                     className="h-7 rounded-lg border border-[var(--cs-border)] bg-white/80 px-2.5 text-xs text-[var(--cs-navy)] dark:bg-[#0f1722]"
                   />
                   <Button
+                    type="submit"
                     variant="secondary"
                     size="sm"
-                    onClick={() => void loadGitHubState()}
                     disabled={isLoading}
                   >
                     Search
                   </Button>
-                </div>
+                </form>
               </div>
 
               {repos.length === 0 ? (

@@ -40,7 +40,7 @@ export default function WorkspaceSecondaryLayout({
   const navigate = useNavigate();
   const location = useLocation();
   const routeState = (location.state as SecondaryLocationState | null) ?? null;
-  const { user, logout } = useAuth();
+  const { user, accessToken, isAuthInitializing, logout } = useAuth();
 
   const sessionUser =
     routeState?.registration ??
@@ -58,10 +58,24 @@ export default function WorkspaceSecondaryLayout({
   );
 
   useEffect(() => {
-    void dashboardService.loadDashboardSnapshot().then((snap) => {
-      setNotifications(snap.notifications);
-    });
-  }, []);
+    if (isAuthInitializing) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    void dashboardService
+      .loadDashboardSnapshot(accessToken, user?.id, controller.signal)
+      .then((snap) => {
+        if (!cancelled) {
+          setNotifications(snap.notifications);
+        }
+      })
+      .catch(() => {
+        // Header notifications remain empty if dashboard snapshot cannot load.
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [accessToken, user?.id, isAuthInitializing]);
 
   const handleOpenWorkspace = useCallback(() => {
     const projectId = routeState?.fromProjectId;
@@ -87,7 +101,7 @@ export default function WorkspaceSecondaryLayout({
   const handleMarkNotificationRead = (id: string) => {
     setNotifications((prev) => {
       const next = prev.map((item) => (item.id === id ? { ...item, read: true } : item));
-      dashboardService.saveNotifications(next);
+      dashboardService.saveNotifications(next, user?.id);
       return next;
     });
   };
@@ -95,14 +109,14 @@ export default function WorkspaceSecondaryLayout({
   const handleMarkAllNotificationsRead = () => {
     setNotifications((prev) => {
       const next = prev.map((item) => ({ ...item, read: true }));
-      dashboardService.saveNotifications(next);
+      dashboardService.saveNotifications(next, user?.id);
       return next;
     });
   };
 
   const handleClearNotifications = () => {
     setNotifications([]);
-    dashboardService.saveNotifications([]);
+    dashboardService.saveNotifications([], user?.id);
   };
 
   const handleExitSession = async () => {

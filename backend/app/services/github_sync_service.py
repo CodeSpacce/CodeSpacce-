@@ -88,6 +88,38 @@ def _compute_local_changed_paths(
     return sorted(changed)
 
 
+def _resolve_expected_branch_sha(link: RepositoryLinkDTO, branch: str) -> str | None:
+    raw_shas = link.sync_metadata.get("branch_shas")
+    if isinstance(raw_shas, dict) and branch in raw_shas:
+        tracked = raw_shas.get(branch)
+        return str(tracked) if isinstance(tracked, str) else None
+    if branch == link.selected_branch:
+        return link.last_synced_sha
+    return None
+
+
+def _build_sync_metadata(
+    link: RepositoryLinkDTO,
+    *,
+    file_hashes: dict[str, str],
+    branch: str,
+    commit_sha: str,
+) -> dict[str, object]:
+    raw_shas = link.sync_metadata.get("branch_shas")
+    branch_shas: dict[str, str] = {}
+    if isinstance(raw_shas, dict):
+        for key, value in raw_shas.items():
+            if isinstance(key, str) and isinstance(value, str):
+                branch_shas[key] = value
+    if link.selected_branch and link.last_synced_sha and link.selected_branch not in branch_shas:
+        branch_shas[link.selected_branch] = link.last_synced_sha
+    branch_shas[branch] = commit_sha
+    return {
+        "file_hashes": file_hashes,
+        "branch_shas": branch_shas,
+    }
+
+
 def push_project_to_github(
     store: WorkspaceStoreProtocol,
     client: GitHubClient,
@@ -105,12 +137,13 @@ def push_project_to_github(
 
     target_branch = (branch or link.selected_branch).strip()
     remote_head_sha = client.get_branch_head_sha(token, owner, repo, target_branch)
+    expected_sha = _resolve_expected_branch_sha(link, target_branch)
 
-    if link.last_synced_sha is not None and remote_head_sha != link.last_synced_sha:
+    if expected_sha is not None and remote_head_sha != expected_sha:
         raise ResourceConflictError(
             "Remote branch has new commits (non-fast-forward). Pull before pushing.",
             details={
-                "expected_sha": link.last_synced_sha,
+                "expected_sha": expected_sha,
                 "remote_head_sha": remote_head_sha,
             },
         )
@@ -118,11 +151,11 @@ def push_project_to_github(
     files = store.list_files(project_id)
     baseline_hashes = dict(link.sync_metadata.get("file_hashes", {}))
     changed_paths = _compute_local_changed_paths(files, baseline_hashes)
-    if not changed_paths and link.last_synced_sha is not None:
+    if not changed_paths and expected_sha is not None:
         return PushResult(
             repository_full_name=link.repository_full_name,
             branch=target_branch,
-            previous_sha=link.last_synced_sha,
+            previous_sha=expected_sha,
             commit_sha=remote_head_sha,
             files_committed=0,
         )
@@ -170,7 +203,12 @@ def push_project_to_github(
             default_branch=link.default_branch,
             selected_branch=target_branch,
             last_synced_sha=new_commit_sha,
-            sync_metadata={"file_hashes": new_hashes},
+            sync_metadata=_build_sync_metadata(
+                link,
+                file_hashes=new_hashes,
+                branch=target_branch,
+                commit_sha=new_commit_sha,
+            ),
         )
 
     return PushResult(
@@ -346,7 +384,12 @@ def pull_from_github(
             default_branch=link.default_branch,
             selected_branch=link.selected_branch,
             last_synced_sha=remote_head_sha,
-            sync_metadata={"file_hashes": new_hashes},
+            sync_metadata=_build_sync_metadata(
+                link,
+                file_hashes=new_hashes,
+                branch=link.selected_branch,
+                commit_sha=remote_head_sha,
+            ),
         )
 
     return PullResult(
