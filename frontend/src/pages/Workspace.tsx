@@ -2759,6 +2759,7 @@ function WorkspaceInner({
                     activeFile={activeFile}
                     activeTab={compilerTab}
                     stdin={stdin}
+                    accessToken={accessToken}
                     isRunning={isRunning}
                     isStopping={isStopping}
                     isDebugging={isDebugging}
@@ -2867,6 +2868,7 @@ function WorkspaceInner({
                   activeFile={activeFile}
                   activeTab={compilerTab}
                   stdin={stdin}
+                  accessToken={accessToken}
                   isRunning={isRunning}
                   isStopping={isStopping}
                   isDebugging={isDebugging}
