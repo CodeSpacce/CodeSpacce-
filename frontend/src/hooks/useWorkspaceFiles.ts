@@ -317,6 +317,10 @@ export function useWorkspaceFiles({
   foldersRef.current = folders;
   const filesRef = useRef<WorkspaceFile[]>(files);
   filesRef.current = files;
+  const openTabIdsRef = useRef<string[]>(openTabIds);
+  openTabIdsRef.current = openTabIds;
+  const activeFileIdRef = useRef<string | null>(activeFileId);
+  activeFileIdRef.current = activeFileId;
   const mountedRef = useRef(true);
 
   const denyIfUnauthorized = useCallback(
@@ -1128,28 +1132,37 @@ export function useWorkspaceFiles({
     ]
   );
 
-  const commitCloseTab = useCallback(
-    (fileId: string) => {
-      setOpenTabIds((prev) => {
-        const nextTabs = prev.filter((id) => id !== fileId);
-        if (activeFileId === fileId) {
-          const nextId = nextTabs[nextTabs.length - 1] ?? null;
-          setActiveFileId(nextId);
-          if (nextId) {
-            const nextFile = files.find((f) => f.id === nextId);
-            if (nextFile) {
-              setSelectedLanguageId(nextFile.languageId);
-              if (isBackendProjectMode && nextFile.contentLoaded === false) {
-                void hydrateRemoteFileContent(nextFile.id);
-              }
+  const closeTabsAndAdvanceActive = useCallback(
+    (removedIds: ReadonlySet<string>, remainingFiles: ReadonlyArray<WorkspaceFile>) => {
+      const nextTabs = openTabIdsRef.current.filter((id) => !removedIds.has(id));
+      openTabIdsRef.current = nextTabs;
+      setOpenTabIds((prev) => prev.filter((id) => !removedIds.has(id)));
+
+      const currentActiveId = activeFileIdRef.current;
+      if (currentActiveId && removedIds.has(currentActiveId)) {
+        const nextId = nextTabs[nextTabs.length - 1] ?? null;
+        activeFileIdRef.current = nextId;
+        setActiveFileId(nextId);
+        if (nextId) {
+          const nextFile = remainingFiles.find((f) => f.id === nextId);
+          if (nextFile) {
+            setSelectedLanguageId(nextFile.languageId);
+            if (isBackendProjectMode && nextFile.contentLoaded === false) {
+              void hydrateRemoteFileContent(nextFile.id);
             }
           }
         }
-        return nextTabs;
-      });
+      }
+    },
+    [isBackendProjectMode, hydrateRemoteFileContent]
+  );
+
+  const commitCloseTab = useCallback(
+    (fileId: string) => {
+      closeTabsAndAdvanceActive(new Set([fileId]), filesRef.current);
       setRecentlyClosedIds((prev) => [fileId, ...prev.filter((id) => id !== fileId)].slice(0, 8));
     },
-    [activeFileId, files, isBackendProjectMode, hydrateRemoteFileContent]
+    [closeTabsAndAdvanceActive]
   );
 
   const commitDeleteFile = useCallback(
@@ -1176,25 +1189,11 @@ export function useWorkspaceFiles({
       disposeMonacoModel(fileId);
       disposeMonacoModel(`split-${fileId}`);
 
+      const remainingFiles = filesRef.current.filter((f) => f.id !== fileId);
+      filesRef.current = remainingFiles;
       setFiles((prev) => prev.filter((f) => f.id !== fileId));
       setRecentlyClosedIds((prev) => prev.filter((id) => id !== fileId));
-      setOpenTabIds((prev) => {
-        const nextTabs = prev.filter((id) => id !== fileId);
-        if (activeFileId === fileId) {
-          const nextId = nextTabs[nextTabs.length - 1] ?? null;
-          setActiveFileId(nextId);
-          if (nextId) {
-            const nextFile = files.find((f) => f.id === nextId);
-            if (nextFile) {
-              setSelectedLanguageId(nextFile.languageId);
-              if (isBackendProjectMode && nextFile.contentLoaded === false) {
-                void hydrateRemoteFileContent(nextFile.id);
-              }
-            }
-          }
-        }
-        return nextTabs;
-      });
+      closeTabsAndAdvanceActive(new Set([fileId]), remainingFiles);
 
       if (target) {
         onLog?.('info', 'file', `Deleted ${target.name} from workspace.`);
@@ -1203,11 +1202,10 @@ export function useWorkspaceFiles({
     },
     [
       files,
-      activeFileId,
       isBackendProjectMode,
       projectId,
       accessToken,
-      hydrateRemoteFileContent,
+      closeTabsAndAdvanceActive,
       denyIfUnauthorized,
       onLog,
       onNotify,
@@ -1410,26 +1408,11 @@ export function useWorkspaceFiles({
         }
 
         const remainingFiles = filesRef.current.filter((f) => !affectedFileIds.has(f.id));
+        filesRef.current = remainingFiles;
         setFolders((prev) => prev.filter((f) => !affectedFolderIds.has(f.id)));
         setFiles((prev) => prev.filter((f) => !affectedFileIds.has(f.id)));
         setRecentlyClosedIds((prev) => prev.filter((id) => !affectedFileIds.has(id)));
-        setOpenTabIds((prev) => {
-          const nextTabs = prev.filter((id) => !affectedFileIds.has(id));
-          if (activeFileId && affectedFileIds.has(activeFileId)) {
-            const nextId = nextTabs[nextTabs.length - 1] ?? null;
-            setActiveFileId(nextId);
-            if (nextId) {
-              const nextFile = remainingFiles.find((f) => f.id === nextId);
-              if (nextFile) {
-                setSelectedLanguageId(nextFile.languageId);
-                if (nextFile.contentLoaded === false) {
-                  void hydrateRemoteFileContent(nextFile.id);
-                }
-              }
-            }
-          }
-          return nextTabs;
-        });
+        closeTabsAndAdvanceActive(affectedFileIds, remainingFiles);
 
         dashboardService.syncProjectStats(projectId, remainingFiles.length, user?.id);
         onLog?.('info', 'folder', `Deleted folder ${target.name}.`);
@@ -1448,10 +1431,9 @@ export function useWorkspaceFiles({
     [
       isBackendProjectMode,
       projectId,
-      activeFileId,
       accessToken,
       user?.id,
-      hydrateRemoteFileContent,
+      closeTabsAndAdvanceActive,
       denyIfUnauthorized,
       onLog,
       onNotify,
