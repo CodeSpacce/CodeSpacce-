@@ -136,7 +136,7 @@ import {
   toggleBreakpointLine,
 } from '../utils/debugger';
 import { createExecutionCoordinator } from '../utils/executionCancellation';
-import { resolveFileDisplayPath } from '../utils/folderTree';
+import { resolveFileDisplayPath, resolveFolderPaths } from '../utils/folderTree';
 import { UPLOAD_ACCEPT_ATTR } from '../utils/fileUpload';
 import { getLanguageById } from '../utils/languages';
 import {
@@ -899,6 +899,13 @@ function WorkspaceInner({
 
   const handleRunCode = useCallback(async () => {
     if (!activeFile || isDebugging) return;
+    if (activeFile.contentLoaded === false) {
+      notify({
+        variant: 'warning',
+        message: `Wait for ${activeFile.name} to finish loading before running.`,
+      });
+      return;
+    }
     const started = executionCoordinatorRef.current.begin(activeFile.id);
     if (!started) return;
     const { executionId, signal } = started;
@@ -1045,6 +1052,13 @@ function WorkspaceInner({
 
   const handleDebugCode = useCallback(async () => {
     if (!activeFile || isRunning) return;
+    if (activeFile.contentLoaded === false) {
+      notify({
+        variant: 'warning',
+        message: `Wait for ${activeFile.name} to finish loading before debugging.`,
+      });
+      return;
+    }
     if (!debuggerService.isLanguageSupported(activeFile.languageId)) {
       notify({
         variant: 'info',
@@ -1371,7 +1385,7 @@ function WorkspaceInner({
           setIsSwitcherLoading(true);
           setSwitcherError(null);
           void dashboardService
-            .listProjects()
+            .listProjects(accessToken, authUser?.id)
             .then((items) => setSwitcherProjects(items))
             .catch((err) =>
               setSwitcherError(err instanceof Error ? err.message : 'Unable to load projects.')
@@ -1404,7 +1418,7 @@ function WorkspaceInner({
           break;
       }
     },
-    [navigate, sessionUser, activeProject?.id, projectIdParam]
+    [navigate, sessionUser, activeProject?.id, projectIdParam, accessToken, authUser?.id]
   );
 
   // Global keyboard shortcuts
@@ -2759,6 +2773,7 @@ function WorkspaceInner({
                     activeFile={activeFile}
                     activeTab={compilerTab}
                     stdin={stdin}
+                    accessToken={accessToken}
                     isRunning={isRunning}
                     isStopping={isStopping}
                     isDebugging={isDebugging}
@@ -2867,6 +2882,7 @@ function WorkspaceInner({
                   activeFile={activeFile}
                   activeTab={compilerTab}
                   stdin={stdin}
+                  accessToken={accessToken}
                   isRunning={isRunning}
                   isStopping={isStopping}
                   isDebugging={isDebugging}
@@ -3083,14 +3099,15 @@ function WorkspaceInner({
 
       <UploadFilesModal
         open={isUploadModalOpen}
-        folders={folders.map((f) => ({
-          id: String(f.id),
-          name: f.name,
-          parentFolderId: f.parent_folder_id != null ? String(f.parent_folder_id) : null,
-          path: f.name,
-          createdAt: Date.parse(f.created_at) || Date.now(),
-          updatedAt: Date.parse(f.updated_at) || Date.now(),
-        }))}
+        folders={resolveFolderPaths(
+          folders.map((f) => ({
+            id: String(f.id),
+            name: f.name,
+            parentFolderId: f.parent_folder_id != null ? String(f.parent_folder_id) : null,
+            createdAt: Date.parse(f.created_at) || Date.now(),
+            updatedAt: Date.parse(f.updated_at) || Date.now(),
+          }))
+        )}
         files={files}
         defaultFolderId={uploadTargetFolderId}
         defaultLanguageId={selectedLanguageId}
@@ -3099,17 +3116,17 @@ function WorkspaceInner({
           accessToken
         )}
         onClose={() => setIsUploadModalOpen(false)}
-        onUpload={async (items, targetFolderId) => {
+        onUpload={async (items, targetFolderId, onProgress) => {
           const numericFolderId =
             targetFolderId && /^\d+$/.test(targetFolderId) ? Number(targetFolderId) : null;
-          await uploadFiles(
+          return uploadFiles(
             items.map((item) => ({
               ...item,
               languageId: item.languageId ?? selectedLanguageId,
             })),
-            numericFolderId
+            numericFolderId,
+            onProgress
           );
-          return { uploaded: [], failed: [] };
         }}
       />
 
@@ -3157,7 +3174,12 @@ function WorkspaceInner({
         isLoading={isSwitcherLoading}
         error={switcherError}
         onSelectProject={(project) => {
-          dashboardService.touchProjectOpened(project.id, project.name, project.languageId);
+          dashboardService.touchProjectOpened(
+            project.id,
+            project.name,
+            project.languageId,
+            authUser?.id
+          );
           navigate(`/workspace?project=${encodeURIComponent(project.id)}`, {
             state: {
               ...routeState,

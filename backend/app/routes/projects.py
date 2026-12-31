@@ -7,7 +7,12 @@ from app.database import get_db
 from app.integrations.backend_contracts import ProjectRole
 from app.models.user import User
 from app.routes.auth import get_current_user
-from app.schemas.project import ProjectCreate, ProjectResponse, ProjectUpdate
+from app.schemas.project import (
+    ProjectCreate,
+    ProjectResponse,
+    ProjectUpdate,
+    SharedProjectResponse,
+)
 from app.services import project_service
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -44,6 +49,16 @@ def list_projects(
     if total is not None:
         response.headers["X-Total-Count"] = str(total)
     return [ProjectResponse.model_validate(project) for project in projects]
+
+
+@router.get("/shared", response_model=list[SharedProjectResponse])
+def list_shared_projects(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> list[SharedProjectResponse]:
+    """List projects shared with the authenticated user via membership."""
+    items = project_service.list_shared_projects(db, user_id=current_user.id)
+    return [SharedProjectResponse.model_validate(item) for item in items]
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
