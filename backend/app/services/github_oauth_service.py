@@ -17,6 +17,7 @@ from jwt import InvalidTokenError
 
 from app.database.config import Settings
 from app.integrations.backend_contracts import (
+    Developer4Settings,
     GitHubConnectionDTO,
     WorkspaceStoreProtocol,
 )
@@ -143,7 +144,7 @@ def _best_effort_consume_on_decline(
     store: WorkspaceStoreProtocol,
     *,
     state_cookie_token: str | None,
-    settings: Developer4Settings,
+    settings: Settings | Developer4Settings,
 ) -> None:
     if not state_cookie_token or not settings.jwt_secret_key:
         return

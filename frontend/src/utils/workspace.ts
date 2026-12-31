@@ -173,17 +173,32 @@ export function formatCodeBasic(content: string, languageId: LanguageId, tabSize
   return formatted.join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
+function normalizeFolderScope(folderId: string | number | null | undefined): string | null {
+  if (folderId === null || folderId === undefined || folderId === '') {
+    return null;
+  }
+  return String(folderId);
+}
+
 export function createUniqueFileName(
   desiredName: string,
   languageId: LanguageId,
-  existingFiles: ReadonlyArray<WorkspaceFile>
+  existingFiles: ReadonlyArray<WorkspaceFile>,
+  folderId?: string | number | null
 ): string {
   const lang = getLanguageById(languageId);
   const trimmed = desiredName.trim() || lang.defaultFileName;
   const hasExtension = /\.[a-z0-9]+$/i.test(trimmed);
   const candidateBase = hasExtension ? trimmed : `${trimmed}${lang.extension}`;
 
-  const existingNames = new Set(existingFiles.map((f) => f.name.toLowerCase()));
+  const scopedFiles =
+    folderId === undefined
+      ? existingFiles
+      : existingFiles.filter(
+          (f) => normalizeFolderScope(f.folderId) === normalizeFolderScope(folderId)
+        );
+
+  const existingNames = new Set(scopedFiles.map((f) => f.name.toLowerCase()));
   if (!existingNames.has(candidateBase.toLowerCase())) {
     return candidateBase;
   }
