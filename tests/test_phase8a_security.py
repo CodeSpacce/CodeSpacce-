@@ -162,8 +162,8 @@ def test_sec07_digest_verification_and_non_root_fallback(monkeypatch):
     assert is_docker_image_local("python:3.13-slim", expected_digest=py_spec.docker_digest) is False
 
     # Simulate UID 0 (Docker container root) falling back to unprivileged sandbox UID/GID
-    monkeypatch.setattr(executor.os, "getuid", lambda: 0)
-    monkeypatch.setattr(executor.os, "getgid", lambda: 0)
+    monkeypatch.setattr(executor.os, "getuid", lambda: 0, raising=False)
+    monkeypatch.setattr(executor.os, "getgid", lambda: 0, raising=False)
     cmd = executor._build_docker_command("compiler-uid-test", "256m", "/tmp/w", "python:3.13-slim", ["python", "main.py"])
     assert cmd[cmd.index("--user") + 1] == "65534:65534"
 

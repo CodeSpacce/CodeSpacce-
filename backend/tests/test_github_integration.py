@@ -813,6 +813,102 @@ def test_github_push_and_pull_sync_and_conflict_handling(
     assert store.get_file_by_path(pid, "app.py").content == "v = concurrent-user-edit\n"
 
 
+def test_github_push_to_secondary_branch_tracks_per_branch_shas() -> None:
+    store = InMemoryWorkspaceStore(rbac_active=True)
+    owner = store.seed_user(name="Owner", email="owner@example.com")
+    settings = make_test_settings()
+    crypto = TokenCrypto(settings.github_token_encryption_key)
+    conn = store.upsert_github_connection(
+        user_id=owner.id,
+        github_user_id=91,
+        github_login="octo-branch",
+        access_token_encrypted=crypto.encrypt("gho_branch_tok"),
+        scopes=["repo"],
+    )
+    proj = store.create_project(name="BranchSync", description=None, owner_id=owner.id)
+    store.create_file(
+        project_id=proj.id,
+        folder_id=None,
+        name="app.py",
+        file_path="app.py",
+        language="python",
+        content="print('main')\n",
+    )
+    store.upsert_repository_link(
+        project_id=proj.id,
+        github_connection_id=conn.id,
+        repository_id=99,
+        repository_full_name="octo/branchsync",
+        default_branch="main",
+        selected_branch="main",
+        last_synced_sha="sha-main-1",
+        sync_metadata={"file_hashes": {}},
+    )
+
+    branch_heads = {"main": "sha-main-1", "feature": "sha-feature-1"}
+    commits_seen: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/octo/branchsync/branches/main":
+            return httpx.Response(200, json={"commit": {"sha": branch_heads["main"]}})
+        if path == "/repos/octo/branchsync/branches/feature":
+            return httpx.Response(200, json={"commit": {"sha": branch_heads["feature"]}})
+        if path == "/repos/octo/branchsync/git/blobs" and request.method == "POST":
+            return httpx.Response(201, json={"sha": "blob-1"})
+        if path == "/repos/octo/branchsync/git/trees" and request.method == "POST":
+            return httpx.Response(201, json={"sha": "tree-1"})
+        if path == "/repos/octo/branchsync/git/commits" and request.method == "POST":
+            body = json.loads(request.content.decode("utf-8"))
+            commits_seen.append(body)
+            new_sha = f"commit-{len(commits_seen)}"
+            return httpx.Response(201, json={"sha": new_sha})
+        if path == "/repos/octo/branchsync/git/refs/heads/feature" and request.method == "PATCH":
+            body = json.loads(request.content.decode("utf-8"))
+            branch_heads["feature"] = body["sha"]
+            return httpx.Response(200, json={"object": {"sha": body["sha"]}})
+        if path == "/repos/octo/branchsync/git/refs/heads/main" and request.method == "PATCH":
+            body = json.loads(request.content.decode("utf-8"))
+            branch_heads["main"] = body["sha"]
+            return httpx.Response(200, json={"object": {"sha": body["sha"]}})
+        return httpx.Response(404)
+
+    user_box = {"user": owner}
+    app = build_d4_test_app(store, user_box, settings, github_router)
+    app.dependency_overrides[get_github_client] = lambda: GitHubClient(
+        settings, transport=httpx.MockTransport(handler)
+    )
+    client = TestClient(app)
+
+    # 1. Push to secondary branch 'feature' whose HEAD is sha-feature-1 != main's sha-main-1
+    res_feat = client.post(
+        f"/projects/{proj.id}/github/push",
+        json={"commit_message": "push to feature", "branch": "feature"},
+    )
+    assert res_feat.status_code == 200, res_feat.text
+    assert res_feat.json()["branch"] == "feature"
+    assert commits_seen[-1]["parents"] == ["sha-feature-1"]
+
+    # 2. If 'feature' advances externally, next push to 'feature' fails 409
+    branch_heads["feature"] = "sha-feature-external"
+    res_feat_conflict = client.post(
+        f"/projects/{proj.id}/github/push",
+        json={"commit_message": "stale feature push", "branch": "feature"},
+    )
+    assert res_feat_conflict.status_code == 409
+
+    # 3. Switching back to 'main' still at tracked sha-main-1 succeeds cleanly
+    file_obj = store.get_file_by_path(proj.id, "app.py")
+    assert file_obj is not None
+    store.update_file(project_id=proj.id, file_id=file_obj.id, content="print('v2')\n", update_content=True)
+    res_main = client.post(
+        f"/projects/{proj.id}/github/push",
+        json={"commit_message": "push back to main", "branch": "main"},
+    )
+    assert res_main.status_code == 200, res_main.text
+    assert commits_seen[-1]["parents"] == ["sha-main-1"]
+
+
 def test_github_branch_creation_and_error_cases(caplog: pytest.LogCaptureFixture) -> None:
     sha_main = "a" * 40
     sha_dev = "b" * 40
@@ -1613,3 +1709,13 @@ def test_github_commit_details_and_security_cases(
     assert "gho_detail_tok" not in detail_res.text
     assert "gho_detail_tok" not in caplog.text
     assert settings.github_client_secret not in caplog.text
+
+
+def test_github_oauth_service_type_hints_resolve_cleanly() -> None:
+    import inspect
+    from typing import get_type_hints
+    from app.services import github_oauth_service
+
+    for _name, fn in inspect.getmembers(github_oauth_service, inspect.isfunction):
+        if fn.__module__ == github_oauth_service.__name__:
+            get_type_hints(fn)
