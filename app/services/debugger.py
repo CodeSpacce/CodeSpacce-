@@ -19,6 +19,7 @@ from app.services.executor import (
     _docker_invocation_error_result,
     _execution_semaphore,
     _internal_error_result,
+    _is_docker_invocation_failure,
     _managed_workspace,
     _readonly_workspace_enabled,
     _remove_workspace_tree,
@@ -60,6 +61,7 @@ class Tracer(bdb.Bdb):
 
     def user_line(self, frame):
         if len(self.events) >= MAX_EVENTS:
+            self.set_quit()
             return
         fn = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
         if fn != self.target_norm:
@@ -74,9 +76,12 @@ class Tracer(bdb.Bdb):
                 "function": frame.f_code.co_name,
                 "locals": self._safe_locals(frame),
             })
+            if len(self.events) >= MAX_EVENTS:
+                self.set_quit()
 
     def user_exception(self, frame, exc_info):
         if len(self.events) >= MAX_EVENTS:
+            self.set_quit()
             return
         fn = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
         if fn != self.target_norm:
@@ -89,6 +94,8 @@ class Tracer(bdb.Bdb):
             "function": frame.f_code.co_name,
             "locals": self._safe_locals(frame),
         })
+        if len(self.events) >= MAX_EVENTS:
+            self.set_quit()
 
 tracer = Tracer()
 with open(TARGET, "r", encoding="utf-8") as fh:
@@ -183,7 +190,7 @@ def debug_python_trace(
                                 cidfile_path=cidfile_path,
                             )
                             elapsed = round(time.perf_counter() - start, 3)
-                            if res.returncode in (125, 126, 127):
+                            if _is_docker_invocation_failure(res):
                                 err = _docker_invocation_error_result(res, spec.display_name, stage="debug")
                                 TELEMETRY.record_execution(
                                     exec_id=execution_id,
