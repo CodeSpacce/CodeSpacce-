@@ -96,3 +96,39 @@ def test_compiler_protected_routes_enforce_internal_token(monkeypatch) -> None:
             ).status_code
             == 422
         )
+
+
+def test_run_all_bat_propagates_compiler_internal_token_from_backend_env(tmp_path) -> None:
+    import os
+    from pathlib import Path
+    import subprocess
+
+    bat_path = Path(__file__).resolve().parent.parent / "run_all.bat"
+    bat_text = bat_path.read_text(encoding="utf-8")
+    assert "COMPILER_INTERNAL_TOKEN" in bat_text
+
+    if os.name == "nt":
+        # Extract the exact token-loading block from run_all.bat and run it under cmd.exe
+        start_idx = bat_text.index('if not defined COMPILER_INTERNAL_TOKEN if exist "%BACKEND_DIR%\\.env"')
+        end_idx = bat_text.index('echo [Compiler] Launching Compiler Engine', start_idx)
+        snippet = bat_text[start_idx:end_idx]
+
+        backend_dir = tmp_path / "backend"
+        backend_dir.mkdir()
+        (backend_dir / ".env").write_text(
+            'POSTGRES_PASSWORD=ignored\nCOMPILER_INTERNAL_TOKEN="dev-tok-123=="\n',
+            encoding="utf-8",
+        )
+        script = tmp_path / "extract_tok.bat"
+        script.write_text(
+            "@echo off\n"
+            "setlocal EnableExtensions EnableDelayedExpansion\n"
+            f'set "BACKEND_DIR={backend_dir}"\n'
+            f"{snippet}\n"
+            "echo TOKEN=%COMPILER_INTERNAL_TOKEN%\n",
+            encoding="utf-8",
+        )
+        clean_env = {k: v for k, v in os.environ.items() if k != "COMPILER_INTERNAL_TOKEN"}
+        proc = subprocess.run(["cmd", "/c", str(script)], capture_output=True, text=True, env=clean_env)
+        assert proc.returncode == 0, proc.stderr
+        assert "TOKEN=dev-tok-123==" in proc.stdout
