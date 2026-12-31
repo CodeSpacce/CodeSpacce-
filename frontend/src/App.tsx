@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight } from 'lucide-react';
-import { type ComponentType, lazy, Suspense, useCallback, useMemo, useState } from 'react';
+import { type ComponentType, lazy, Suspense, useCallback, useState } from 'react';
 import { Link, Route, Routes, useLocation } from 'react-router-dom';
 import { Spinner } from './components/ui';
 import ProtectedRoute from './components/auth/ProtectedRoute';
@@ -9,8 +9,15 @@ import AuthLayout from './layouts/AuthLayout';
 function createRetryableLazy<P extends object>(
   loader: () => Promise<{ default: ComponentType<P> }>
 ): ComponentType<P & { retryKey?: number }> {
+  const lazyByRetryKey = new Map<number, ComponentType<P>>();
+
   return function RetryableLazyRoute({ retryKey = 0, ...props }: P & { retryKey?: number }) {
-    const LazyComponent = useMemo(() => lazy(loader), [retryKey]);
+    let LazyComponent = lazyByRetryKey.get(retryKey);
+    if (!LazyComponent) {
+      lazyByRetryKey.clear();
+      LazyComponent = lazy(loader);
+      lazyByRetryKey.set(retryKey, LazyComponent);
+    }
     return <LazyComponent {...(props as P)} />;
   };
 }

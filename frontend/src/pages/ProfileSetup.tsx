@@ -1,5 +1,5 @@
 import { ArrowRight, CheckCircle2, Image, Mail, User } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import AuthField from '../components/AuthField';
 import { CodeSpaceMark, usePrimaryHover } from '../components/AuthShell';
@@ -27,6 +27,17 @@ export default function ProfileSetup() {
 
   const [fullName, setFullName] = useState(initialName);
   const [profileImage, setProfileImage] = useState(initialAvatar);
+  const hasEditedFullNameRef = useRef(false);
+  const hasEditedProfileImageRef = useRef(false);
+
+  useEffect(() => {
+    if (!hasEditedFullNameRef.current && user?.fullName) {
+      setFullName(user.fullName);
+    }
+    if (!hasEditedProfileImageRef.current && user?.profileImage) {
+      setProfileImage(user.profileImage);
+    }
+  }, [user?.fullName, user?.profileImage]);
   const [errors, setErrors] = useState<ProfileSetupErrors>({});
   const [isSaving, setIsSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
@@ -124,6 +135,7 @@ export default function ProfileSetup() {
           heightClass="h-[46px] sm:h-[52px]"
           value={fullName}
           onChange={(e) => {
+            hasEditedFullNameRef.current = true;
             setFullName(e.target.value);
             if (errors.fullName) setErrors((prev) => ({ ...prev, fullName: undefined }));
           }}
@@ -154,6 +166,7 @@ export default function ProfileSetup() {
           heightClass="h-[46px] sm:h-[52px]"
           value={profileImage}
           onChange={(e) => {
+            hasEditedProfileImageRef.current = true;
             setProfileImage(e.target.value);
             if (errors.profileImage) setErrors((prev) => ({ ...prev, profileImage: undefined }));
           }}

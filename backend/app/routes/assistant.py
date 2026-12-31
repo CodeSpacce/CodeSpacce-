@@ -51,42 +51,112 @@ class AssistantChatResponse(BaseModel):
     diagnostics: list[AssistantDiagnostic] = Field(default_factory=list)
 
 
-def _check_delimiter_balance(source: str) -> list[AssistantDiagnostic]:
+def _check_delimiter_balance(
+    source: str,
+    language: str = "plaintext",
+) -> list[AssistantDiagnostic]:
+    """Check (), [], {} balance while skipping comments and string/template literals."""
     diagnostics: list[AssistantDiagnostic] = []
     pairs = {"(": ")", "[": "]", "{": "}"}
     closing = {")": "(", "]": "[", "}": "{"}
     stack: list[tuple[str, int]] = []
 
-    for lineno, line in enumerate(source.splitlines(), start=1):
-        in_quote: str | None = None
-        escaped = False
-        for ch in line:
-            if escaped:
-                escaped = False
-                continue
-            if ch == "\\" and in_quote:
-                escaped = True
-                continue
-            if in_quote:
-                if ch == in_quote:
-                    in_quote = None
-                continue
-            if ch in {'"', "'"}:
-                in_quote = ch
-                continue
-            if ch in pairs:
-                stack.append((ch, lineno))
-            elif ch in closing:
-                if not stack or stack[-1][0] != closing[ch]:
-                    diagnostics.append(
-                        AssistantDiagnostic(
-                            severity="error",
-                            line=lineno,
-                            message=f"Unmatched closing '{ch}' at line {lineno}.",
-                        )
+    norm_lang = (language or "plaintext").strip().lower()
+    supports_hash = norm_lang in {"python", "python3", "py", "ruby", "rb", "php", "plaintext"}
+    supports_slash = norm_lang not in {"python", "python3", "py", "ruby", "rb"}
+    supports_triple = norm_lang in {"python", "python3", "py"}
+    supports_backtick = norm_lang in {"javascript", "js", "typescript", "ts", "go", "golang"}
+
+    lineno = 1
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if ch == "\n":
+            lineno += 1
+            i += 1
+            continue
+
+        if supports_hash and ch == "#":
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+
+        if supports_slash and source.startswith("//", i):
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+
+        if supports_slash and source.startswith("/*", i):
+            i += 2
+            while i < n and not source.startswith("*/", i):
+                if source[i] == "\n":
+                    lineno += 1
+                i += 1
+            i = min(n, i + 2)
+            continue
+
+        if supports_triple and (source.startswith('"""', i) or source.startswith("'''", i)):
+            triple = source[i : i + 3]
+            i += 3
+            while i < n and not source.startswith(triple, i):
+                if source[i] == "\\":
+                    if i + 1 < n and source[i + 1] == "\n":
+                        lineno += 1
+                    i += 2
+                    continue
+                if source[i] == "\n":
+                    lineno += 1
+                i += 1
+            i = min(n, i + 3)
+            continue
+
+        if supports_backtick and ch == "`":
+            i += 1
+            while i < n and source[i] != "`":
+                if source[i] == "\\" and norm_lang != "go" and norm_lang != "golang":
+                    if i + 1 < n and source[i + 1] == "\n":
+                        lineno += 1
+                    i += 2
+                    continue
+                if source[i] == "\n":
+                    lineno += 1
+                i += 1
+            i = min(n, i + 1)
+            continue
+
+        if ch in {'"', "'"}:
+            quote = ch
+            i += 1
+            while i < n:
+                cur = source[i]
+                if cur == "\\":
+                    if i + 1 < n and source[i + 1] == "\n":
+                        lineno += 1
+                    i += 2
+                    continue
+                if cur == quote:
+                    i += 1
+                    break
+                if cur == "\n":
+                    break
+                i += 1
+            continue
+
+        if ch in pairs:
+            stack.append((ch, lineno))
+        elif ch in closing:
+            if not stack or stack[-1][0] != closing[ch]:
+                diagnostics.append(
+                    AssistantDiagnostic(
+                        severity="error",
+                        line=lineno,
+                        message=f"Unmatched closing '{ch}' at line {lineno}.",
                     )
-                else:
-                    stack.pop()
+                )
+            else:
+                stack.pop()
+        i += 1
 
     for open_ch, open_line in stack[:3]:
         diagnostics.append(
@@ -106,7 +176,7 @@ def _analyze_source_context(payload: AssistantChatRequest) -> AssistantChatRespo
     diagnostics: list[AssistantDiagnostic] = []
 
     if snippet:
-        diagnostics.extend(_check_delimiter_balance(snippet))
+        diagnostics.extend(_check_delimiter_balance(snippet, lang))
         for lineno, raw in enumerate(snippet.splitlines(), start=1):
             if re.search(r"\b(TODO|FIXME|XXX)\b", raw):
                 diagnostics.append(

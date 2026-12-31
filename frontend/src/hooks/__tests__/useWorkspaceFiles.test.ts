@@ -1,3 +1,4 @@
+import { createElement, StrictMode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BackendFile, BackendFileSummary, BackendFolder } from '../../types/workspace';
@@ -1154,6 +1155,237 @@ describe('useWorkspaceFiles', () => {
         expect(created?.id).toBe(2);
       });
       expect(mockWorkspaceService.createFolder).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('BUG-0019 Upload content persistence and batch result', () => {
+    it('persists exact uploaded content (including empty string) to backend and returns UploadFilesBatchResult', async () => {
+      mockWorkspaceService.listFolders.mockResolvedValue([]);
+      mockWorkspaceService.listFiles.mockResolvedValue([makeSummary(101, 'main.py')]);
+      mockWorkspaceService.getFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 1)
+      );
+      mockWorkspaceService.createFile.mockImplementation(
+        async (_pid: string, payload: { name: string; language: string; content?: string }) => ({
+          id: payload.name === 'empty.py' ? 103 : 102,
+          name: payload.name,
+          file_path: payload.name,
+          language: payload.language,
+          content: payload.content ?? '',
+          version: 1,
+          project_id: 10,
+          folder_id: null,
+          created_at: '2026-12-20T00:00:00Z',
+          updated_at: '2026-12-20T00:00:00Z',
+        })
+      );
+
+      const { result } = renderHook(() => useWorkspaceFiles({ projectId: '10' }));
+      await waitFor(() => expect(result.current.activeFile?.contentLoaded).toBe(true));
+
+      let batchResult!: { uploaded: Array<{ name: string; content: string }>; failed: Array<{ name: string; error: string }> };
+      await act(async () => {
+        batchResult = (await result.current.uploadFiles([
+          { name: 'custom.py', languageId: 'python', content: 'print("from upload")' },
+          { name: 'empty.py', languageId: 'python', content: '' },
+        ])) as unknown as typeof batchResult;
+      });
+
+      expect(mockWorkspaceService.createFile).toHaveBeenNthCalledWith(
+        1,
+        '10',
+        expect.objectContaining({
+          name: 'custom.py',
+          language: 'python',
+          content: 'print("from upload")',
+        }),
+        'token-user-7'
+      );
+      expect(mockWorkspaceService.createFile).toHaveBeenNthCalledWith(
+        2,
+        '10',
+        expect.objectContaining({
+          name: 'empty.py',
+          language: 'python',
+          content: '',
+        }),
+        'token-user-7'
+      );
+      expect(batchResult.failed).toEqual([]);
+      expect(batchResult.uploaded.map((f) => f.name)).toEqual(['custom.py', 'empty.py']);
+      expect(result.current.files.find((f) => f.name === 'empty.py')?.content).toBe('');
+    });
+  });
+
+  describe('BUG-0026 Folder-scoped unique filenames', () => {
+    it('allows same filename in distinct folders while deduplicating same-folder siblings', async () => {
+      const { createUniqueFileName } = await import('../../utils/workspace');
+      const existing = [
+        {
+          id: '101',
+          name: 'main.py',
+          folderId: null,
+          languageId: 'python' as const,
+          content: '',
+          savedContent: '',
+          compilerVersion: 'Python 3.13',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: '102',
+          name: 'helper.py',
+          folderId: 2,
+          languageId: 'python' as const,
+          content: '',
+          savedContent: '',
+          compilerVersion: 'Python 3.13',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+
+      expect(createUniqueFileName('main.py', 'python', existing, 1)).toBe('main.py');
+      expect(createUniqueFileName('main.py', 'python', existing, null)).toBe('main_2.py');
+      expect(createUniqueFileName('helper.py', 'python', existing, 2)).toBe('helper_2.py');
+
+      mockWorkspaceService.listFolders.mockResolvedValue([makeFolder(1, 'src', null)]);
+      mockWorkspaceService.listFiles.mockResolvedValue([makeSummary(101, 'main.py', null, 'main.py', 1)]);
+      mockWorkspaceService.getFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 1)
+      );
+      mockWorkspaceService.createFile.mockResolvedValue(
+        makeFullFile(103, 'main.py', '# starter', 1, 'src/main.py', 1)
+      );
+
+      const { result } = renderHook(() => useWorkspaceFiles({ projectId: '10' }));
+      await waitFor(() => expect(result.current.activeFile?.contentLoaded).toBe(true));
+
+      await act(async () => {
+        await result.current.createFile('main.py', 'python', 1);
+      });
+
+      expect(mockWorkspaceService.createFile).toHaveBeenCalledWith(
+        '10',
+        expect.objectContaining({ name: 'main.py', folder_id: 1 }),
+        'token-user-7'
+      );
+    });
+  });
+
+  describe('I. BUG-0036 Unique local file IDs', () => {
+    it('generates distinct local file IDs when created within the same millisecond', async () => {
+      const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(1700000000100);
+      try {
+        const { result } = renderHook(() => useWorkspaceFiles());
+
+        let first: { id: string } | null = null;
+        let second: { id: string } | null = null;
+        let imported: { id: string } | null = null;
+        await act(async () => {
+          first = await result.current.createFile('dupA.py', 'python');
+          second = await result.current.createFile('dupB.py', 'python');
+          imported = await result.current.openLocalFile('dupC.py', 'print(3)');
+        });
+
+        expect(first).not.toBeNull();
+        expect(second).not.toBeNull();
+        expect(imported).not.toBeNull();
+        expect(new Set([first!.id, second!.id, imported!.id]).size).toBe(3);
+      } finally {
+        dateNowSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('J. BUG-0027 Pure openTabIds state updaters', () => {
+    it('closes consecutive active tabs cleanly under StrictMode without leaving dangling activeFileId', async () => {
+      const { result } = renderHook(() => useWorkspaceFiles(), {
+        wrapper: ({ children }) => createElement(StrictMode, null, children),
+      });
+
+      let fileA: { id: string } | null = null;
+      let fileB: { id: string } | null = null;
+      await act(async () => {
+        fileA = await result.current.createFile('tabA.py', 'python');
+        fileB = await result.current.createFile('tabB.c', 'c');
+      });
+
+      expect(fileA!.id).not.toBe(fileB!.id);
+      expect(result.current.openTabs.length).toBeGreaterThanOrEqual(3);
+      expect(result.current.activeFile?.id).toBe(fileB!.id);
+
+      act(() => {
+        result.current.requestCloseTab(fileB!.id);
+        result.current.requestCloseTab(fileA!.id);
+      });
+
+      expect(result.current.openTabs.some((t) => t.id === fileB!.id)).toBe(false);
+      expect(result.current.openTabs.some((t) => t.id === fileA!.id)).toBe(false);
+      expect(result.current.activeFile).not.toBeNull();
+      expect(result.current.activeFile?.id).not.toBe(fileA!.id);
+      expect(result.current.activeFile?.id).not.toBe(fileB!.id);
+    });
+  });
+
+  describe('L. BUG-0037 Local saveFile stale savedContent snapshot', () => {
+    it('sets savedContent to target.content rather than newer f.content when edited before state commit', async () => {
+      const { result } = renderHook(() => useWorkspaceFiles());
+
+      act(() => {
+        result.current.updateFileContent('int main() { return 1; }');
+      });
+
+      const snapshotToSave = result.current.activeFile!;
+      expect(snapshotToSave.content).toBe('int main() { return 1; }');
+
+      await act(async () => {
+        result.current.updateFileContent('int main() { return 2; }');
+        await result.current.saveFile(snapshotToSave);
+      });
+
+      expect(result.current.activeFile?.content).toBe('int main() { return 2; }');
+      expect(result.current.activeFile?.savedContent).toBe('int main() { return 1; }');
+      expect(result.current.saveStatus).toBe('unsaved');
+    });
+  });
+
+  describe('M. BUG-0028 Monaco model disposal on project switch and unmount', () => {
+    it('disposes tracked project Monaco models when switching projectId and on unmount', async () => {
+      mockWorkspaceService.listFolders.mockResolvedValue([]);
+      mockWorkspaceService.listFiles.mockImplementation(async (pid) => {
+        if (String(pid) === '10') {
+          return [makeSummary(101, 'alpha.py'), makeSummary(102, 'beta.py')];
+        }
+        return [makeSummary(201, 'gamma.py')];
+      });
+      mockWorkspaceService.getFile.mockImplementation(async (_pid, fid) =>
+        makeFullFile(Number(fid), `file-${fid}.py`, `print(${fid})`)
+      );
+
+      const { result, rerender, unmount } = renderHook(
+        ({ pid }: { pid: string }) => useWorkspaceFiles({ projectId: pid }),
+        { initialProps: { pid: '10' } }
+      );
+
+      await waitFor(() => expect(result.current.isWorkspaceLoading).toBe(false));
+      expect(result.current.files.map((f) => f.id)).toEqual(['101', '102']);
+
+      mockDisposeMonacoModel.mockClear();
+
+      rerender({ pid: '20' });
+      await waitFor(() => expect(result.current.files.map((f) => f.id)).toEqual(['201']));
+
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('101');
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('split-101');
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('102');
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('split-102');
+
+      mockDisposeMonacoModel.mockClear();
+      unmount();
+
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('201');
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('split-201');
     });
   });
 });
