@@ -121,13 +121,21 @@ def get_user_activity(
         ).all()
     )
     for job in job_rows:
+        if job.job_id.startswith("sync-"):
+            summary = "Executed code in sandbox"
+        elif job.job_id.startswith("debug-"):
+            summary = "Ran Python debug session"
+        elif job.job_id.startswith("batch-"):
+            summary = "Executed batch job in sandbox"
+        else:
+            summary = f"Submitted execution job {job.job_id[:8]}"
         events.append(
             ActivityItemResponse(
                 id=f"compiler-job-{job.job_id}",
                 type="code_executed",
                 project_id=None,
                 project_name="Compiler Sandbox",
-                summary=f"Submitted execution job {job.job_id[:8]}",
+                summary=summary,
                 timestamp=_to_epoch_ms(job.created_at),
             )
         )

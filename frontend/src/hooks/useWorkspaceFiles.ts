@@ -25,6 +25,18 @@ import {
 } from '../utils/projectPermissions';
 import { createInitialWorkspaceFiles, createUniqueFileName } from '../utils/workspace';
 import { triggerBrowserDownload } from '../utils/zipArchive';
+import type {
+  UploadBatchProgress,
+  UploadFailedItem,
+  UploadFilesBatchResult,
+} from '../utils/fileUpload';
+
+let localFileIdSequence = 0;
+
+function createLocalFileId(languageId: LanguageId, timestamp: number): string {
+  localFileIdSequence += 1;
+  return `file-${languageId}-${timestamp}-${localFileIdSequence}`;
+}
 
 function toNumericFolderId(folderId: string | number | null | undefined): number | null {
   if (typeof folderId === 'number' && Number.isFinite(folderId)) return folderId;
@@ -133,7 +145,7 @@ function createProjectStarterFile(languageId: LanguageId): WorkspaceFile[] {
   const now = Date.now();
   return [
     {
-      id: `file-${languageId}-${now}`,
+      id: createLocalFileId(languageId, now),
       name: lang.defaultFileName,
       languageId,
       content: lang.starterCode,
@@ -305,6 +317,10 @@ export function useWorkspaceFiles({
   foldersRef.current = folders;
   const filesRef = useRef<WorkspaceFile[]>(files);
   filesRef.current = files;
+  const openTabIdsRef = useRef<string[]>(openTabIds);
+  openTabIdsRef.current = openTabIds;
+  const activeFileIdRef = useRef<string | null>(activeFileId);
+  activeFileIdRef.current = activeFileId;
   const mountedRef = useRef(true);
   const activeScopeKey = `${isBackendProjectMode ? 'backend' : 'local'}:${projectId ?? 'scratchpad'}`;
   const trackedScopeKeyRef = useRef<string>(activeScopeKey);
@@ -640,10 +656,10 @@ export function useWorkspaceFiles({
       }
 
       const lang = getLanguageById(languageId);
-      const uniqueName = createUniqueFileName(lang.defaultFileName, languageId, files);
+      const uniqueName = createUniqueFileName(lang.defaultFileName, languageId, files, null);
       const now = Date.now();
       const newFile: WorkspaceFile = {
-        id: `file-${languageId}-${now}`,
+        id: createLocalFileId(languageId, now),
         name: uniqueName,
         languageId,
         content: lang.starterCode,
@@ -662,11 +678,19 @@ export function useWorkspaceFiles({
     [files, isBackendProjectMode, openFile, onLog]
   );
 
-  const createFile = useCallback(
-    async (desiredName: string, languageId: LanguageId, folderId: number | null = null) => {
-      if (denyIfUnauthorized('canCreateFiles', 'create files')) return null;
+  const createFileInternal = useCallback(
+    async (
+      desiredName: string,
+      languageId: LanguageId,
+      folderId: number | null = null,
+      initialContent?: string
+    ): Promise<{ file: WorkspaceFile | null; error: string | null }> => {
+      if (denyIfUnauthorized('canCreateFiles', 'create files')) {
+        return { file: null, error: 'You do not have permission to create files.' };
+      }
       const lang = getLanguageById(languageId);
-      const uniqueName = createUniqueFileName(desiredName, languageId, files);
+      const uniqueName = createUniqueFileName(desiredName, languageId, filesRef.current, folderId);
+      const resolvedContent = initialContent !== undefined ? initialContent : lang.starterCode;
 
       if (isBackendProjectMode && projectId) {
         try {
@@ -675,16 +699,17 @@ export function useWorkspaceFiles({
             {
               name: uniqueName,
               language: languageId,
-              content: lang.starterCode,
+              content: resolvedContent,
               folder_id: folderId,
             },
             accessToken
           );
           const mapped: WorkspaceFile = {
-            ...mapBackendFileToWorkspaceFile(created),
+            ...mapBackendFileToWorkspaceFile(created, resolvedContent),
             contentLoaded: true,
           };
-          if (!mountedRef.current) return mapped;
+          if (!mountedRef.current) return { file: mapped, error: null };
+          filesRef.current = [...filesRef.current, mapped];
           setFiles((prev) => [...prev, mapped]);
           setOpenTabIds((prev) => [...prev, mapped.id]);
           setActiveFileId(mapped.id);
@@ -700,39 +725,40 @@ export function useWorkspaceFiles({
           });
           onLog?.('info', 'file', `Created ${mapped.name}.`);
           onNotify?.('success', `Created ${mapped.name}`);
-          return mapped;
+          return { file: mapped, error: null };
         } catch (error) {
-          if (!mountedRef.current) return null;
           const message = formatWorkspaceApiError(error, `Failed to create ${uniqueName}.`);
+          if (!mountedRef.current) return { file: null, error: message };
           onLog?.('error', 'file', message);
           onNotify?.('error', message);
-          return null;
+          return { file: null, error: message };
         }
       }
 
       const now = Date.now();
       const newFile: WorkspaceFile = {
-        id: `file-${languageId}-${now}`,
+        id: createLocalFileId(languageId, now),
         name: uniqueName,
+        folderId,
         languageId,
-        content: lang.starterCode,
-        savedContent: lang.starterCode,
+        content: resolvedContent,
+        savedContent: resolvedContent,
         compilerVersion: lang.defaultCompiler,
         createdAt: now,
         updatedAt: now,
         contentLoaded: true,
       };
 
+      filesRef.current = [...filesRef.current, newFile];
       setFiles((prev) => [...prev, newFile]);
       setOpenTabIds((prev) => [...prev, newFile.id]);
       setActiveFileId(newFile.id);
       setSelectedLanguageId(languageId);
       onLog?.('info', 'file', `Created ${uniqueName}.`);
       onNotify?.('success', `Created ${uniqueName}`);
-      return newFile;
+      return { file: newFile, error: null };
     },
     [
-      files,
       isBackendProjectMode,
       projectId,
       accessToken,
@@ -744,6 +770,19 @@ export function useWorkspaceFiles({
     ]
   );
 
+  const createFile = useCallback(
+    async (
+      desiredName: string,
+      languageId: LanguageId,
+      folderId: number | null = null,
+      initialContent?: string
+    ) => {
+      const outcome = await createFileInternal(desiredName, languageId, folderId, initialContent);
+      return outcome.file;
+    },
+    [createFileInternal]
+  );
+
   const renameFile = useCallback(
     async (fileId: string, desiredName: string) => {
       if (denyIfUnauthorized('canRenameFiles', 'rename files')) return;
@@ -751,7 +790,7 @@ export function useWorkspaceFiles({
       if (!target) return;
       const otherFiles = files.filter((f) => f.id !== fileId);
       const inferred = inferLanguageFromFileName(desiredName) ?? target.languageId;
-      const uniqueName = createUniqueFileName(desiredName, inferred, otherFiles);
+      const uniqueName = createUniqueFileName(desiredName, inferred, otherFiles, target.folderId ?? null);
       const lang = getLanguageById(inferred);
 
       if (isBackendProjectMode && projectId) {
@@ -936,9 +975,15 @@ export function useWorkspaceFiles({
           return true;
         }
 
+        const savedNow = Date.now();
+        const filesToPersist = filesRef.current.map((f) =>
+          f.id === target.id
+            ? { ...f, ...target, savedContent: target.content, updatedAt: savedNow }
+            : f
+        );
         const persist = projectId
-          ? saveScopedProject(projectId, files, activeFileId, openTabIds)
-          : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
+          ? saveScopedProject(projectId, filesToPersist, activeFileId, openTabIds)
+          : workspaceService.saveLocalProject(filesToPersist, activeFileId, openTabIds);
 
         if (persist.error) {
           throw new Error(persist.error);
@@ -948,7 +993,7 @@ export function useWorkspaceFiles({
         setFiles((prev) =>
           prev.map((f) =>
             f.id === target.id
-              ? { ...f, savedContent: f.content, updatedAt: Date.now() }
+              ? { ...f, savedContent: target.content, updatedAt: savedNow }
               : f
           )
         );
@@ -1054,7 +1099,7 @@ export function useWorkspaceFiles({
       if (!activeFile) return;
       const inferred = inferLanguageFromFileName(newName) ?? activeFile.languageId;
       const lang = getLanguageById(inferred);
-      const uniqueName = createUniqueFileName(newName, inferred, files);
+      const uniqueName = createUniqueFileName(newName, inferred, files, activeFile.folderId ?? null);
 
       if (isBackendProjectMode && projectId) {
         try {
@@ -1088,8 +1133,9 @@ export function useWorkspaceFiles({
 
       const now = Date.now();
       const copy: WorkspaceFile = {
-        id: `file-${inferred}-${now}`,
+        id: createLocalFileId(inferred, now),
         name: uniqueName,
+        folderId: activeFile.folderId ?? null,
         languageId: inferred,
         content: activeFile.content,
         savedContent: activeFile.content,
@@ -1119,28 +1165,37 @@ export function useWorkspaceFiles({
     ]
   );
 
-  const commitCloseTab = useCallback(
-    (fileId: string) => {
-      setOpenTabIds((prev) => {
-        const nextTabs = prev.filter((id) => id !== fileId);
-        if (activeFileId === fileId) {
-          const nextId = nextTabs[nextTabs.length - 1] ?? null;
-          setActiveFileId(nextId);
-          if (nextId) {
-            const nextFile = files.find((f) => f.id === nextId);
-            if (nextFile) {
-              setSelectedLanguageId(nextFile.languageId);
-              if (isBackendProjectMode && nextFile.contentLoaded === false) {
-                void hydrateRemoteFileContent(nextFile.id);
-              }
+  const closeTabsAndAdvanceActive = useCallback(
+    (removedIds: ReadonlySet<string>, remainingFiles: ReadonlyArray<WorkspaceFile>) => {
+      const nextTabs = openTabIdsRef.current.filter((id) => !removedIds.has(id));
+      openTabIdsRef.current = nextTabs;
+      setOpenTabIds((prev) => prev.filter((id) => !removedIds.has(id)));
+
+      const currentActiveId = activeFileIdRef.current;
+      if (currentActiveId && removedIds.has(currentActiveId)) {
+        const nextId = nextTabs[nextTabs.length - 1] ?? null;
+        activeFileIdRef.current = nextId;
+        setActiveFileId(nextId);
+        if (nextId) {
+          const nextFile = remainingFiles.find((f) => f.id === nextId);
+          if (nextFile) {
+            setSelectedLanguageId(nextFile.languageId);
+            if (isBackendProjectMode && nextFile.contentLoaded === false) {
+              void hydrateRemoteFileContent(nextFile.id);
             }
           }
         }
-        return nextTabs;
-      });
+      }
+    },
+    [isBackendProjectMode, hydrateRemoteFileContent]
+  );
+
+  const commitCloseTab = useCallback(
+    (fileId: string) => {
+      closeTabsAndAdvanceActive(new Set([fileId]), filesRef.current);
       setRecentlyClosedIds((prev) => [fileId, ...prev.filter((id) => id !== fileId)].slice(0, 8));
     },
-    [activeFileId, files, isBackendProjectMode, hydrateRemoteFileContent]
+    [closeTabsAndAdvanceActive]
   );
 
   const commitDeleteFile = useCallback(
@@ -1167,25 +1222,11 @@ export function useWorkspaceFiles({
       disposeMonacoModel(fileId);
       disposeMonacoModel(`split-${fileId}`);
 
+      const remainingFiles = filesRef.current.filter((f) => f.id !== fileId);
+      filesRef.current = remainingFiles;
       setFiles((prev) => prev.filter((f) => f.id !== fileId));
       setRecentlyClosedIds((prev) => prev.filter((id) => id !== fileId));
-      setOpenTabIds((prev) => {
-        const nextTabs = prev.filter((id) => id !== fileId);
-        if (activeFileId === fileId) {
-          const nextId = nextTabs[nextTabs.length - 1] ?? null;
-          setActiveFileId(nextId);
-          if (nextId) {
-            const nextFile = files.find((f) => f.id === nextId);
-            if (nextFile) {
-              setSelectedLanguageId(nextFile.languageId);
-              if (isBackendProjectMode && nextFile.contentLoaded === false) {
-                void hydrateRemoteFileContent(nextFile.id);
-              }
-            }
-          }
-        }
-        return nextTabs;
-      });
+      closeTabsAndAdvanceActive(new Set([fileId]), remainingFiles);
 
       if (target) {
         onLog?.('info', 'file', `Deleted ${target.name} from workspace.`);
@@ -1194,11 +1235,10 @@ export function useWorkspaceFiles({
     },
     [
       files,
-      activeFileId,
       isBackendProjectMode,
       projectId,
       accessToken,
-      hydrateRemoteFileContent,
+      closeTabsAndAdvanceActive,
       denyIfUnauthorized,
       onLog,
       onNotify,
@@ -1401,26 +1441,11 @@ export function useWorkspaceFiles({
         }
 
         const remainingFiles = filesRef.current.filter((f) => !affectedFileIds.has(f.id));
+        filesRef.current = remainingFiles;
         setFolders((prev) => prev.filter((f) => !affectedFolderIds.has(f.id)));
         setFiles((prev) => prev.filter((f) => !affectedFileIds.has(f.id)));
         setRecentlyClosedIds((prev) => prev.filter((id) => !affectedFileIds.has(id)));
-        setOpenTabIds((prev) => {
-          const nextTabs = prev.filter((id) => !affectedFileIds.has(id));
-          if (activeFileId && affectedFileIds.has(activeFileId)) {
-            const nextId = nextTabs[nextTabs.length - 1] ?? null;
-            setActiveFileId(nextId);
-            if (nextId) {
-              const nextFile = remainingFiles.find((f) => f.id === nextId);
-              if (nextFile) {
-                setSelectedLanguageId(nextFile.languageId);
-                if (nextFile.contentLoaded === false) {
-                  void hydrateRemoteFileContent(nextFile.id);
-                }
-              }
-            }
-          }
-          return nextTabs;
-        });
+        closeTabsAndAdvanceActive(affectedFileIds, remainingFiles);
 
         dashboardService.syncProjectStats(projectId, remainingFiles.length, user?.id);
         onLog?.('info', 'folder', `Deleted folder ${target.name}.`);
@@ -1439,10 +1464,9 @@ export function useWorkspaceFiles({
     [
       isBackendProjectMode,
       projectId,
-      activeFileId,
       accessToken,
       user?.id,
-      hydrateRemoteFileContent,
+      closeTabsAndAdvanceActive,
       denyIfUnauthorized,
       onLog,
       onNotify,
@@ -1522,7 +1546,7 @@ export function useWorkspaceFiles({
       if (denyIfUnauthorized('canCreateFiles', 'import local files')) return null;
       const inferred = inferLanguageFromFileName(fileName) ?? selectedLanguageId;
       const lang = getLanguageById(inferred);
-      const uniqueName = createUniqueFileName(fileName, inferred, files);
+      const uniqueName = createUniqueFileName(fileName, inferred, files, null);
 
       if (isBackendProjectMode && projectId) {
         try {
@@ -1556,7 +1580,7 @@ export function useWorkspaceFiles({
 
       const now = Date.now();
       const opened: WorkspaceFile = {
-        id: `file-${inferred}-${now}`,
+        id: createLocalFileId(inferred, now),
         name: uniqueName,
         languageId: inferred,
         content,
@@ -1726,32 +1750,59 @@ export function useWorkspaceFiles({
   const uploadFiles = useCallback(
     async (
       items: ReadonlyArray<{ name: string; languageId: LanguageId; content: string }>,
-      folderId: number | null = null
-    ) => {
-      if (denyIfUnauthorized('canUploadFiles', 'upload files')) return;
-      if (items.length === 0 || isUploadingFiles) return;
+      folderId: number | null = null,
+      onProgress?: (progress: UploadBatchProgress) => void
+    ): Promise<UploadFilesBatchResult | undefined> => {
+      if (denyIfUnauthorized('canUploadFiles', 'upload files')) {
+        return undefined;
+      }
+      if (items.length === 0) {
+        return { uploaded: [], failed: [] };
+      }
+      if (isUploadingFiles) {
+        const busyMessage = 'Another file upload is already in progress.';
+        return {
+          uploaded: [],
+          failed: items.map((item) => ({ name: item.name, error: busyMessage })),
+          error: busyMessage,
+        };
+      }
       setIsUploadingFiles(true);
+      const uploaded: WorkspaceFile[] = [];
+      const failed: UploadFailedItem[] = [];
+      const total = items.length;
       try {
-        for (const item of items) {
-          await createFile(item.name, item.languageId, folderId);
-          // createFile initializes starter content; if uploaded content differs, update in state
-          if (item.content && mountedRef.current) {
-            setFiles((prev) =>
-              prev.map((f) =>
-                f.name === item.name && toNumericFolderId(f.folderId) === folderId
-                  ? { ...f, content: item.content }
-                  : f
-              )
-            );
+        for (let index = 0; index < total; index += 1) {
+          const item = items[index];
+          onProgress?.({ completed: index, total, currentFileName: item.name });
+          const outcome = await createFileInternal(
+            item.name,
+            item.languageId,
+            folderId,
+            item.content
+          );
+          if (outcome.file) {
+            uploaded.push(outcome.file);
+          } else {
+            failed.push({
+              name: item.name,
+              error: outcome.error ?? `Failed to upload ${item.name}.`,
+            });
           }
         }
+        onProgress?.({ completed: total, total, currentFileName: '' });
+        return {
+          uploaded,
+          failed,
+          ...(failed[0]?.error ? { error: failed[0].error } : {}),
+        };
       } finally {
         if (mountedRef.current) {
           setIsUploadingFiles(false);
         }
       }
     },
-    [isUploadingFiles, createFile, denyIfUnauthorized]
+    [isUploadingFiles, createFileInternal, denyIfUnauthorized]
   );
 
   const cloudSync: CloudSyncInfo = useMemo(
