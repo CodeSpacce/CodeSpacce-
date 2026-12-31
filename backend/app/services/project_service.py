@@ -2,8 +2,10 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.integrations.backend_contracts import ROLE_RANK, ProjectRole
+from app.models.file import File
 from app.models.project import Project
 from app.models.project_member import ProjectMember
+from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectUpdate
 from app.services.exceptions import PermissionDeniedError, ResourceNotFoundError
 
@@ -139,6 +141,60 @@ def list_user_projects(
     """Return all projects owned by or shared with the authenticated user."""
     projects, _ = list_user_projects_paginated(db, owner_id=owner_id, q=q)
     return projects
+
+
+def list_shared_projects(
+    db: Session,
+    *,
+    user_id: int,
+) -> list[dict[str, object]]:
+    """Return projects shared with user_id via membership (excluding owned projects)."""
+    stmt = (
+        select(Project, ProjectMember.role, User.name, User.email)
+        .join(ProjectMember, ProjectMember.project_id == Project.id)
+        .join(User, User.id == Project.owner_id)
+        .where(
+            ProjectMember.user_id == user_id,
+            Project.owner_id != user_id,
+        )
+        .order_by(Project.updated_at.desc(), Project.id.desc())
+    )
+    rows = db.execute(stmt).all()
+    if not rows:
+        return []
+
+    project_ids = [project.id for project, _role, _oname, _oemail in rows]
+    counts_by_project: dict[int, int] = {}
+    lang_by_project: dict[int, str] = {}
+    file_stats = db.execute(
+        select(File.project_id, File.language, func.count(File.id))
+        .where(File.project_id.in_(project_ids))
+        .group_by(File.project_id, File.language)
+        .order_by(func.count(File.id).desc())
+    ).all()
+    for pid, lang, cnt in file_stats:
+        counts_by_project[pid] = counts_by_project.get(pid, 0) + int(cnt)
+        if pid not in lang_by_project and lang:
+            lang_by_project[pid] = lang
+
+    items: list[dict[str, object]] = []
+    for project, role, owner_name, owner_email in rows:
+        items.append(
+            {
+                "id": project.id,
+                "name": project.name,
+                "description": project.description,
+                "language": lang_by_project.get(project.id),
+                "file_count": counts_by_project.get(project.id, 0),
+                "owner_id": project.owner_id,
+                "owner_name": owner_name,
+                "owner_email": owner_email,
+                "role": role,
+                "created_at": project.created_at,
+                "updated_at": project.updated_at,
+            }
+        )
+    return items
 
 
 def update_project(

@@ -276,7 +276,7 @@ interface UploadFilesFormProps {
     items: ReadonlyArray<UploadFilePayload>,
     targetFolderId: string | null,
     onProgress?: (progress: UploadBatchProgress) => void
-  ) => Promise<UploadFilesBatchResult>;
+  ) => Promise<UploadFilesBatchResult | undefined>;
 }
 
 export function UploadFilesForm({
@@ -431,6 +431,10 @@ export function UploadFilesForm({
       const result = await onUpload(validPayloads, resolvedTargetId, (nextProgress) => {
         setProgress(nextProgress);
       });
+      if (!result) {
+        setFormError('You do not have permission to upload files.');
+        return;
+      }
 
       const uploadedNames = new Set(result.uploaded.map((f) => f.name));
       const failedByName = new Map(result.failed.map((f) => [f.name, f.error]));
@@ -636,7 +640,7 @@ interface UploadFilesModalProps {
     items: ReadonlyArray<UploadFilePayload>,
     targetFolderId: string | null,
     onProgress?: (progress: UploadBatchProgress) => void
-  ) => Promise<UploadFilesBatchResult>;
+  ) => Promise<UploadFilesBatchResult | undefined>;
 }
 
 export function UploadFilesModal({

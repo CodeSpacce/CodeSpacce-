@@ -336,6 +336,11 @@ if errorlevel 1 (
 
 powershell -NoProfile -Command "if ([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 8001) { exit 0 } else { exit 1 }" >nul 2>&1
 if errorlevel 1 (
+    if not defined COMPILER_INTERNAL_TOKEN if exist "%BACKEND_DIR%\.env" (
+        for /f "usebackq delims=" %%T in (`powershell -NoProfile -Command "$l = Get-Content -LiteralPath '%BACKEND_DIR%\.env' | Where-Object { $_ -match '^COMPILER_INTERNAL_TOKEN=' } | Select-Object -Last 1; if ($l) { ($l -split '=', 2)[1].Trim().Trim([char]34, [char]39) }"`) do (
+            set "COMPILER_INTERNAL_TOKEN=%%T"
+        )
+    )
     echo [Compiler] Launching Compiler Engine on http://localhost:8001 ...
     start "CodeSpacce - Compiler (:8001)" /D "%ROOT_DIR%" cmd /k "set PYTHONDONTWRITEBYTECODE=1&& set PYTHONPATH=.&& "%COMPILER_PYTHON%" -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload"
 ) else (

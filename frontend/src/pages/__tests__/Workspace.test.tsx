@@ -406,6 +406,37 @@ describe('Workspace page integration', () => {
     });
   });
 
+  describe('BUG-0035 UploadFilesModal nested folder paths', () => {
+    it('displays hierarchical nested paths (src/sub/) instead of flat leaf names in UploadFilesModal', async () => {
+      const user = userEvent.setup();
+      fetchMock.mockImplementation(async (input) => {
+        const pathname = new URL(String(input), 'http://localhost').pathname;
+        if (pathname === '/projects/10') return jsonResponse(makeProject(10, 'Nested'), 200);
+        if (pathname === '/projects/10/folders') {
+          return jsonResponse([makeFolder(1, 'src', null, 10), makeFolder(2, 'sub', 1, 10)], 200);
+        }
+        if (pathname === '/projects/10/files') {
+          return jsonResponse([makeSummary(101, 'main.py', null, 'main.py', 10)], 200);
+        }
+        if (pathname === '/projects/10/files/101') {
+          return jsonResponse(makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 10), 200);
+        }
+        return jsonResponse({}, 404);
+      });
+
+      render(<WorkspaceHarness />);
+      await waitFor(() => {
+        expect(screen.getByTestId('mock-monaco')).toHaveTextContent('print(1)');
+      });
+
+      await user.click(screen.getByRole('button', { name: 'Upload Files' }));
+      const uploadDialog = screen.getByRole('dialog', { name: 'Upload Files' });
+      const destButton = within(uploadDialog).getByRole('button', { name: /Destination Folder/i });
+      await user.click(destButton);
+      expect(within(uploadDialog).getByRole('option', { name: /src\/sub\// })).toBeInTheDocument();
+    });
+  });
+
   describe('BUG-0021 Workspace Project Switcher authentication', () => {
     it('passes accessToken and userId to dashboardService.listProjects when clicking My Projects', async () => {
       const user = userEvent.setup();

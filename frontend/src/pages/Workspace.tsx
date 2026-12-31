@@ -136,7 +136,7 @@ import {
   toggleBreakpointLine,
 } from '../utils/debugger';
 import { createExecutionCoordinator } from '../utils/executionCancellation';
-import { resolveFileDisplayPath } from '../utils/folderTree';
+import { resolveFileDisplayPath, resolveFolderPaths } from '../utils/folderTree';
 import { UPLOAD_ACCEPT_ATTR } from '../utils/fileUpload';
 import { getLanguageById } from '../utils/languages';
 import {
@@ -3083,14 +3083,15 @@ function WorkspaceInner({
 
       <UploadFilesModal
         open={isUploadModalOpen}
-        folders={folders.map((f) => ({
-          id: String(f.id),
-          name: f.name,
-          parentFolderId: f.parent_folder_id != null ? String(f.parent_folder_id) : null,
-          path: f.name,
-          createdAt: Date.parse(f.created_at) || Date.now(),
-          updatedAt: Date.parse(f.updated_at) || Date.now(),
-        }))}
+        folders={resolveFolderPaths(
+          folders.map((f) => ({
+            id: String(f.id),
+            name: f.name,
+            parentFolderId: f.parent_folder_id != null ? String(f.parent_folder_id) : null,
+            createdAt: Date.parse(f.created_at) || Date.now(),
+            updatedAt: Date.parse(f.updated_at) || Date.now(),
+          }))
+        )}
         files={files}
         defaultFolderId={uploadTargetFolderId}
         defaultLanguageId={selectedLanguageId}
@@ -3099,17 +3100,17 @@ function WorkspaceInner({
           accessToken
         )}
         onClose={() => setIsUploadModalOpen(false)}
-        onUpload={async (items, targetFolderId) => {
+        onUpload={async (items, targetFolderId, onProgress) => {
           const numericFolderId =
             targetFolderId && /^\d+$/.test(targetFolderId) ? Number(targetFolderId) : null;
-          await uploadFiles(
+          return uploadFiles(
             items.map((item) => ({
               ...item,
               languageId: item.languageId ?? selectedLanguageId,
             })),
-            numericFolderId
+            numericFolderId,
+            onProgress
           );
-          return { uploaded: [], failed: [] };
         }}
       />
 
