@@ -1156,4 +1156,63 @@ describe('useWorkspaceFiles', () => {
       expect(mockWorkspaceService.createFolder).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('BUG-0019 Upload content persistence and batch result', () => {
+    it('persists exact uploaded content (including empty string) to backend and returns UploadFilesBatchResult', async () => {
+      mockWorkspaceService.listFolders.mockResolvedValue([]);
+      mockWorkspaceService.listFiles.mockResolvedValue([makeSummary(101, 'main.py')]);
+      mockWorkspaceService.getFile.mockResolvedValue(
+        makeFullFile(101, 'main.py', 'print(1)', null, 'main.py', 1)
+      );
+      mockWorkspaceService.createFile.mockImplementation(
+        async (_pid: string, payload: { name: string; language: string; content?: string }) => ({
+          id: payload.name === 'empty.py' ? 103 : 102,
+          name: payload.name,
+          file_path: payload.name,
+          language: payload.language,
+          content: payload.content ?? '',
+          version: 1,
+          project_id: 10,
+          folder_id: null,
+          created_at: '2026-12-20T00:00:00Z',
+          updated_at: '2026-12-20T00:00:00Z',
+        })
+      );
+
+      const { result } = renderHook(() => useWorkspaceFiles({ projectId: '10' }));
+      await waitFor(() => expect(result.current.activeFile?.contentLoaded).toBe(true));
+
+      let batchResult!: { uploaded: Array<{ name: string; content: string }>; failed: Array<{ name: string; error: string }> };
+      await act(async () => {
+        batchResult = (await result.current.uploadFiles([
+          { name: 'custom.py', languageId: 'python', content: 'print("from upload")' },
+          { name: 'empty.py', languageId: 'python', content: '' },
+        ])) as unknown as typeof batchResult;
+      });
+
+      expect(mockWorkspaceService.createFile).toHaveBeenNthCalledWith(
+        1,
+        '10',
+        expect.objectContaining({
+          name: 'custom.py',
+          language: 'python',
+          content: 'print("from upload")',
+        }),
+        'token-user-7'
+      );
+      expect(mockWorkspaceService.createFile).toHaveBeenNthCalledWith(
+        2,
+        '10',
+        expect.objectContaining({
+          name: 'empty.py',
+          language: 'python',
+          content: '',
+        }),
+        'token-user-7'
+      );
+      expect(batchResult.failed).toEqual([]);
+      expect(batchResult.uploaded.map((f) => f.name)).toEqual(['custom.py', 'empty.py']);
+      expect(result.current.files.find((f) => f.name === 'empty.py')?.content).toBe('');
+    });
+  });
 });
