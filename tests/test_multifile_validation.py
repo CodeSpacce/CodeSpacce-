@@ -419,6 +419,52 @@ def test_language_specific_project_validation_rules():
     assert r_js.status_code == 422
 
 
+def test_java_entry_parser_ignores_comment_tokens_inside_literals():
+    from app.services.project_workspace import _parse_java_entry_class, ValidatedProjectFile
+
+    # String literals containing "/*" and "*/" must not swallow real declarations in between
+    src_between = (
+        'package com.demo;\n'
+        'public class Runner {\n'
+        '  String open = "/*";\n'
+        '  String fake = "package fake.pkg; public class Fake {}";\n'
+        '  String close = "*/";\n'
+        '}\n'
+    )
+    assert _parse_java_entry_class(
+        ValidatedProjectFile(path="src/com/demo/Runner.java", content=src_between, utf8_bytes=len(src_between))
+    ) == "com.demo.Runner"
+
+    # Declarations sitting between "/*" and "*/" literals must still be validated properly
+    src_mismatched_between = (
+        'class Prefix { String a = "/*"; }\n'
+        'package com.demo;\n'
+        'public class WrongName { String b = "*/"; }\n'
+    )
+    with pytest.raises(ValueError, match="does not match filename"):
+        _parse_java_entry_class(
+            ValidatedProjectFile(
+                path="src/com/demo/Main.java",
+                content=src_mismatched_between,
+                utf8_bytes=len(src_mismatched_between),
+            )
+        )
+
+    # Real line/block comments and text blocks are still ignored safely
+    src_comments = (
+        '// package wrong.pkg;\n'
+        '/* public class Bogus {} */\n'
+        'package com.demo;\n'
+        'public class App {\n'
+        '  String esc = "escaped \\"/* quote";\n'
+        '  String block = """\npublic class InsideTextBlock {}\n""";\n'
+        '}\n'
+    )
+    assert _parse_java_entry_class(
+        ValidatedProjectFile(path="com/demo/App.java", content=src_comments, utf8_bytes=len(src_comments))
+    ) == "com.demo.App"
+
+
 def test_multifile_command_construction_for_all_languages():
     # Python nested package + PYTHONPATH=/workspace
     py_files, py_entry, py_total = validate_project_submission(
@@ -486,8 +532,9 @@ def test_workspace_materialization_containment_permissions_and_symlink_rejection
     assert (ws / BUILD_DIR_NAME).is_dir()
     assert (ws / "main.py").read_text(encoding="utf-8") == "print('नमस्ते')"
     assert (ws / "nested" / "sub" / "mod.py").read_text(encoding="utf-8") == "X = 42"
-    assert (os.stat(ws).st_mode & 0o777) == 0o700
-    assert (os.stat(ws / "main.py").st_mode & 0o777) == 0o600
+    if os.name != "nt":
+        assert (os.stat(ws).st_mode & 0o777) == 0o700
+        assert (os.stat(ws / "main.py").st_mode & 0o777) == 0o600
 
     # Symlink trap inside workspace directory must never be followed
     outside_target = tmp_path / "outside_secret.txt"
@@ -540,7 +587,12 @@ def test_windows_contained_materialization_fallback(tmp_path):
     outside.write_text("KEEP", encoding="utf-8")
     ws_trap = tmp_path / "win_trap"
     ws_trap.mkdir()
-    os.symlink(str(outside), str(ws_trap / "nested"))
+    try:
+        os.symlink(str(outside), str(ws_trap / "nested"))
+    except OSError:
+        if os.name == "nt":
+            pytest.skip("Symlink creation requires elevated privilege on Windows")
+        raise
     with pytest.raises(OSError):
         _materialize_windows_contained(str(ws_trap), proj)
     assert outside.read_text(encoding="utf-8") == "KEEP"
@@ -588,7 +640,8 @@ def test_multifile_cleanup_and_semaphore_release_on_failures(monkeypatch):
 
     monkeypatch.setattr(executor.subprocess, "Popen", TimeoutPopen)
     monkeypatch.setattr(executor.subprocess, "run", fake_run)
-    monkeypatch.setattr(executor.os, "killpg", lambda *_a: None)
+    if hasattr(executor.os, "killpg"):
+        monkeypatch.setattr(executor.os, "killpg", lambda *_a: None)
 
     c_files, c_entry, c_total = validate_project_submission(
         "main.c", [("main.c", "int main(){while(1){}}"), ("h.h", "#define X 1")]

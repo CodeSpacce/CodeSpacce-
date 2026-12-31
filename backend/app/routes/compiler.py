@@ -55,6 +55,18 @@ def _correlation_id(request: Request) -> str:
     return request.headers.get("X-Request-ID") or str(uuid.uuid4())
 
 
+_TELEMETRY_JOB_PREFIXES = ("sync-", "batch-", "debug-")
+
+
+def _record_sync_execution_event(db: Session, *, user_id: int, prefix: str) -> None:
+    """Persist a lightweight CompilerJob telemetry entry for sync/debug runs."""
+    try:
+        db.add(CompilerJob(job_id=f"{prefix}-{uuid.uuid4().hex[:24]}", user_id=user_id))
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+
+
 @router.get("/languages", response_model=CompilerLanguagesProxyResponse)
 def list_compiler_languages(
     request: Request,
@@ -93,7 +105,9 @@ def execute_via_proxy(
     with COMPILER_QUOTA_LIMITER.concurrency_slot(
         current_user.id, max_concurrent=settings.compiler_max_concurrent_per_user
     ):
-        return client.execute(_strip_project_id(payload), request_id=_correlation_id(request))
+        result = client.execute(_strip_project_id(payload), request_id=_correlation_id(request))
+    _record_sync_execution_event(db, user_id=current_user.id, prefix="sync")
+    return result
 
 
 @router.post(
@@ -155,6 +169,11 @@ def get_execution_status_via_proxy(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to view this execution job.",
         )
+    if job_record.job_id.startswith(_TELEMETRY_JOB_PREFIXES):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Execution job status is only available for async jobs.",
+        )
 
     client = CompilerServiceClient(settings)
     return client.get_job_status(job_id, request_id=_correlation_id(request))
@@ -183,7 +202,9 @@ def execute_batch_via_proxy(
     with COMPILER_QUOTA_LIMITER.concurrency_slot(
         current_user.id, max_concurrent=settings.compiler_max_concurrent_per_user
     ):
-        return client.execute_batch(forward_body, request_id=_correlation_id(request))
+        result = client.execute_batch(forward_body, request_id=_correlation_id(request))
+    _record_sync_execution_event(db, user_id=current_user.id, prefix="batch")
+    return result
 
 
 @router.post("/debug")
@@ -205,4 +226,6 @@ def debug_via_proxy(
     with COMPILER_QUOTA_LIMITER.concurrency_slot(
         current_user.id, max_concurrent=settings.compiler_max_concurrent_per_user
     ):
-        return client.debug(forward_body, request_id=_correlation_id(request))
+        result = client.debug(forward_body, request_id=_correlation_id(request))
+    _record_sync_execution_event(db, user_id=current_user.id, prefix="debug")
+    return result
