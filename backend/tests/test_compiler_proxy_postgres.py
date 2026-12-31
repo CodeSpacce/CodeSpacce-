@@ -154,10 +154,13 @@ def test_postgres_compiler_rbac_for_editor_viewer_standalone_and_batch(
             "memory": 1024,
         },
     )
+    import itertools
+
+    async_job_seq = itertools.count(1)
     monkeypatch.setattr(
         "app.services.compiler_client.CompilerServiceClient.submit_async",
         lambda _self, payload, request_id=None: {
-            "job_id": f"job-{payload['language']}-{id(payload)}",
+            "job_id": f"job-{payload['language']}-{next(async_job_seq)}",
             "status": "queued",
             "language": payload["language"],
             "mode": "single_file",
