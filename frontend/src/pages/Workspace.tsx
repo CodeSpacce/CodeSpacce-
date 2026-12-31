@@ -899,6 +899,13 @@ function WorkspaceInner({
 
   const handleRunCode = useCallback(async () => {
     if (!activeFile || isDebugging) return;
+    if (activeFile.contentLoaded === false) {
+      notify({
+        variant: 'warning',
+        message: `Wait for ${activeFile.name} to finish loading before running.`,
+      });
+      return;
+    }
     const started = executionCoordinatorRef.current.begin(activeFile.id);
     if (!started) return;
     const { executionId, signal } = started;
@@ -1045,6 +1052,13 @@ function WorkspaceInner({
 
   const handleDebugCode = useCallback(async () => {
     if (!activeFile || isRunning) return;
+    if (activeFile.contentLoaded === false) {
+      notify({
+        variant: 'warning',
+        message: `Wait for ${activeFile.name} to finish loading before debugging.`,
+      });
+      return;
+    }
     if (!debuggerService.isLanguageSupported(activeFile.languageId)) {
       notify({
         variant: 'info',
