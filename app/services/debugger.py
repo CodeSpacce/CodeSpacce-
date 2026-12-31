@@ -57,6 +57,7 @@ class Tracer(bdb.Bdb):
 
     def user_line(self, frame):
         if len(self.events) >= MAX_EVENTS:
+            self.set_quit()
             return
         fn = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
         if fn != self.target_norm:
@@ -71,9 +72,12 @@ class Tracer(bdb.Bdb):
                 "function": frame.f_code.co_name,
                 "locals": self._safe_locals(frame),
             })
+            if len(self.events) >= MAX_EVENTS:
+                self.set_quit()
 
     def user_exception(self, frame, exc_info):
         if len(self.events) >= MAX_EVENTS:
+            self.set_quit()
             return
         fn = os.path.normcase(os.path.abspath(frame.f_code.co_filename))
         if fn != self.target_norm:
@@ -86,6 +90,8 @@ class Tracer(bdb.Bdb):
             "function": frame.f_code.co_name,
             "locals": self._safe_locals(frame),
         })
+        if len(self.events) >= MAX_EVENTS:
+            self.set_quit()
 
 tracer = Tracer()
 with open(TARGET, "r", encoding="utf-8") as fh:
