@@ -34,8 +34,6 @@ _DOS_DEVICE_NAMES = frozenset({
 
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _JAVA_IDENT_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
-_JAVA_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_JAVA_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _JAVA_PACKAGE_RE = re.compile(r"(?m)^\s*package\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*;")
 _JAVA_PUBLIC_CLASS_RE = re.compile(r"\bpublic\s+(?:(?:final|abstract|sealed|non-sealed)\s+)*class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b")
 _GO_MODULE_RE = re.compile(r"^[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$")
@@ -236,6 +234,67 @@ def validate_project_submission(
     return validated_files, norm_entry, total_bytes
 
 
+def _strip_java_comments_and_literals(source: str) -> str:
+    """Strip Java comments and literal contents while preserving top-level structure."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if source.startswith('"""', i):
+            out.append('""')
+            i += 3
+            while i < n:
+                if source[i] == "\\":
+                    i += 2
+                    continue
+                if source.startswith('"""', i):
+                    i += 3
+                    break
+                if source[i] == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(quote)
+            i += 1
+            while i < n:
+                cur = source[i]
+                if cur == "\\":
+                    i += 2
+                    continue
+                if cur == quote:
+                    i += 1
+                    break
+                if cur == "\n":
+                    out.append("\n")
+                    i += 1
+                    break
+                i += 1
+            out.append(quote)
+            continue
+        if source.startswith("//", i):
+            i += 2
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if source.startswith("/*", i):
+            i += 2
+            out.append(" ")
+            while i < n:
+                if source.startswith("*/", i):
+                    i += 2
+                    break
+                if source[i] == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _parse_java_entry_class(entry_file: ValidatedProjectFile) -> str:
     """Resolve the fully qualified Java main class and validate entry consistency."""
     filename = posixpath.basename(entry_file.path)
@@ -243,8 +302,7 @@ def _parse_java_entry_class(entry_file: ValidatedProjectFile) -> str:
     if not _JAVA_IDENT_RE.match(stem):
         raise ValueError(f"Java entry_point filename '{filename}' is not a valid class identifier")
 
-    cleaned = _JAVA_BLOCK_COMMENT_RE.sub("", entry_file.content)
-    cleaned = _JAVA_LINE_COMMENT_RE.sub("", cleaned)
+    cleaned = _strip_java_comments_and_literals(entry_file.content)
 
     packages = _JAVA_PACKAGE_RE.findall(cleaned)
     if len(packages) > 1:
