@@ -1709,3 +1709,13 @@ def test_github_commit_details_and_security_cases(
     assert "gho_detail_tok" not in detail_res.text
     assert "gho_detail_tok" not in caplog.text
     assert settings.github_client_secret not in caplog.text
+
+
+def test_github_oauth_service_type_hints_resolve_cleanly() -> None:
+    import inspect
+    from typing import get_type_hints
+    from app.services import github_oauth_service
+
+    for _name, fn in inspect.getmembers(github_oauth_service, inspect.isfunction):
+        if fn.__module__ == github_oauth_service.__name__:
+            get_type_hints(fn)
