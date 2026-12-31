@@ -25,6 +25,8 @@ def test_a54_complete_user_journey_auth_projects_workspace_sharing_exports_compi
     def _capture_otp_email(*, to_email: str, user_name: str, otp_code: str, **kwargs):
         sent_otps.append(otp_code)
 
+    monkeypatch.setattr(workspace_settings, "smtp_host", "smtp.test.local")
+    monkeypatch.setattr(workspace_settings, "smtp_from_email", "no-reply@codespacce.test")
     monkeypatch.setattr(email_service, "send_registration_otp_email", _capture_otp_email)
     monkeypatch.setattr("app.services.auth_service.send_registration_otp_email", _capture_otp_email)
 
@@ -49,10 +51,15 @@ def test_a54_complete_user_journey_auth_projects_workspace_sharing_exports_compi
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
 
     # Token refresh rotation
-    refresh_res = workspace_client.post("/auth/refresh")
-    assert refresh_res.status_code == 200
+    refresh_res = workspace_client.post(
+        "/auth/refresh",
+        headers={"Origin": workspace_settings.frontend_url},
+    )
+    assert refresh_res.status_code == 200, refresh_res.text
     owner_token = refresh_res.json()["access_token"]
     owner_headers = {"Authorization": f"Bearer {owner_token}"}
+    owner_refresh_cookie = workspace_client.cookies.get(workspace_settings.refresh_cookie_name)
+    assert owner_refresh_cookie is not None
 
     # 2. Project management: Create, List with pagination, Search, Update, Ownership Isolation
     p1 = workspace_client.post(
@@ -171,10 +178,10 @@ def test_a54_complete_user_journey_auth_projects_workspace_sharing_exports_compi
     link_res = workspace_client.post(
         f"/projects/{p1_id}/share-links",
         headers=owner_headers,
-        json={"role": "viewer", "single_use": True, "expires_in_hours": 24},
+        json={"permission": "viewer", "single_use": True, "expires_in_hours": 24},
     )
     assert link_res.status_code in (200, 201)
-    raw_share_token = link_res.json()["token"]
+    raw_share_token = link_res.json()["share_token"]
 
     # Register & verify second user
     sent_otps.clear()
@@ -218,7 +225,7 @@ def test_a54_complete_user_journey_auth_projects_workspace_sharing_exports_compi
         headers=viewer_headers,
         json={"token": raw_share_token},
     )
-    assert replay_res.status_code in (409, 410)
+    assert replay_res.status_code == 403
 
     # Viewer can read files but cannot edit or execute as editor
     viewer_read = workspace_client.get(f"/projects/{p1_id}/files/{file_id}", headers=viewer_headers)
@@ -252,7 +259,20 @@ def test_a54_complete_user_journey_auth_projects_workspace_sharing_exports_compi
     del_proj = workspace_client.delete(f"/projects/{p2_id}", headers=owner_headers)
     assert del_proj.status_code in (200, 204)
 
-    logout_res = workspace_client.post("/auth/logout", headers=owner_headers)
-    assert logout_res.status_code in (200, 204)
+    workspace_client.cookies.set(
+        workspace_settings.refresh_cookie_name,
+        owner_refresh_cookie,
+        path=workspace_settings.resolve_cookie_path("/auth")
+        if hasattr(workspace_settings, "resolve_cookie_path")
+        else "/auth",
+    )
+    logout_res = workspace_client.post(
+        "/auth/logout",
+        headers={
+            **owner_headers,
+            "Origin": workspace_settings.frontend_url,
+        },
+    )
+    assert logout_res.status_code in (200, 204), logout_res.text
     post_logout = workspace_client.get("/projects", headers=owner_headers)
     assert post_logout.status_code == 401
