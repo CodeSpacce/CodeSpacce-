@@ -17,6 +17,7 @@ from app.services.executor import (
     _build_docker_command,
     _docker_invocation_error_result,
     _execution_semaphore,
+    _is_docker_invocation_failure,
     _managed_workspace,
     _readonly_workspace_enabled,
     _remove_workspace_tree,
@@ -178,7 +179,7 @@ def debug_python_trace(
                             cidfile_path=cidfile_path,
                         )
                         elapsed = round(time.perf_counter() - start, 3)
-                        if res.returncode in (125, 126, 127):
+                        if _is_docker_invocation_failure(res):
                             err = _docker_invocation_error_result(res, spec.display_name, stage="debug")
                             TELEMETRY.record_execution(
                                 exec_id=execution_id,
