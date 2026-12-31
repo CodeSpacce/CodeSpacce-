@@ -3100,17 +3100,17 @@ function WorkspaceInner({
           accessToken
         )}
         onClose={() => setIsUploadModalOpen(false)}
-        onUpload={async (items, targetFolderId) => {
+        onUpload={async (items, targetFolderId, onProgress) => {
           const numericFolderId =
             targetFolderId && /^\d+$/.test(targetFolderId) ? Number(targetFolderId) : null;
-          await uploadFiles(
+          return uploadFiles(
             items.map((item) => ({
               ...item,
               languageId: item.languageId ?? selectedLanguageId,
             })),
-            numericFolderId
+            numericFolderId,
+            onProgress
           );
-          return { uploaded: [], failed: [] };
         }}
       />
 
