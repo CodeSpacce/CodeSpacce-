@@ -1349,4 +1349,43 @@ describe('useWorkspaceFiles', () => {
       expect(result.current.saveStatus).toBe('unsaved');
     });
   });
+
+  describe('M. BUG-0028 Monaco model disposal on project switch and unmount', () => {
+    it('disposes tracked project Monaco models when switching projectId and on unmount', async () => {
+      mockWorkspaceService.listFolders.mockResolvedValue([]);
+      mockWorkspaceService.listFiles.mockImplementation(async (pid) => {
+        if (String(pid) === '10') {
+          return [makeSummary(101, 'alpha.py'), makeSummary(102, 'beta.py')];
+        }
+        return [makeSummary(201, 'gamma.py')];
+      });
+      mockWorkspaceService.getFile.mockImplementation(async (_pid, fid) =>
+        makeFullFile(Number(fid), `file-${fid}.py`, `print(${fid})`)
+      );
+
+      const { result, rerender, unmount } = renderHook(
+        ({ pid }: { pid: string }) => useWorkspaceFiles({ projectId: pid }),
+        { initialProps: { pid: '10' } }
+      );
+
+      await waitFor(() => expect(result.current.isWorkspaceLoading).toBe(false));
+      expect(result.current.files.map((f) => f.id)).toEqual(['101', '102']);
+
+      mockDisposeMonacoModel.mockClear();
+
+      rerender({ pid: '20' });
+      await waitFor(() => expect(result.current.files.map((f) => f.id)).toEqual(['201']));
+
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('101');
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('split-101');
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('102');
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('split-102');
+
+      mockDisposeMonacoModel.mockClear();
+      unmount();
+
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('201');
+      expect(mockDisposeMonacoModel).toHaveBeenCalledWith('split-201');
+    });
+  });
 });
