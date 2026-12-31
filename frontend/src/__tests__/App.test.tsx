@@ -1,4 +1,4 @@
-import { lazy, type ReactElement, Suspense, useMemo, useState } from 'react';
+import { lazy, type ReactElement, StrictMode, Suspense, useMemo, useState } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,6 +42,12 @@ vi.mock('../pages/Dashboard', () => {
 vi.mock('../pages/NotFound', () => ({
   default: () => <div data-testid="page-not-found">Not Found Page</div>,
 }));
+vi.mock('../pages/Register', async () => {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return {
+    default: () => <div data-testid="page-register">Register Page</div>,
+  };
+});
 
 describe('App route-level code splitting & RouteErrorBoundary', () => {
   beforeEach(() => {
@@ -162,5 +168,18 @@ describe('App route-level code splitting & RouteErrorBoundary', () => {
     } finally {
       consoleErrorSpy.mockRestore();
     }
+  });
+
+  it('resolves asynchronously loaded App routes cleanly under StrictMode without infinite Suspense loops', async () => {
+    render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/register']}>
+          <App />
+        </MemoryRouter>
+      </StrictMode>
+    );
+
+    expect(screen.getByRole('status', { name: 'Loading page' })).toBeInTheDocument();
+    expect(await screen.findByTestId('page-register')).toBeInTheDocument();
   });
 });
