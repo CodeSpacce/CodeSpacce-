@@ -287,3 +287,56 @@ def test_debug_python_trace_handles_workspace_and_runtime_exceptions(monkeypatch
         for ok in acquired:
             if ok:
                 executor._execution_semaphore.release()
+
+
+def test_debugger_preserves_events_on_large_stderr_and_strips_unclosed_marker(tmp_path):
+    import os as _os
+    import subprocess as _subprocess
+    import sys as _sys
+    import app.services.debugger as debugger
+    from app.services.executor import MAX_OUTPUT_BYTES
+
+    # 1. Partial/unclosed marker must never leak internal JSON into cleaned stderr
+    marker = "__TEST_UNCLOSED_MARKER__"
+    cleaned, events = debugger._extract_debug_events(
+        f"user line\n{marker}[{{\"step\": 1",
+        marker,
+    )
+    assert marker not in cleaned
+    assert cleaned == "user line"
+    assert events == []
+
+    # 2. >1 MiB user sys.stderr must not truncate away trailing trace envelope
+    target = tmp_path / "noisy.py"
+    target.write_text(
+        "import sys\n"
+        "x = 42\n"
+        "sys.stderr.write('E' * 1_200_000)\n",
+        encoding="utf-8",
+    )
+    run_marker = "__TEST_LARGE_STDERR_MARKER__"
+    harness_script = tmp_path / "harness_large.py"
+    harness_script.write_text(
+        debugger._PYTHON_DEBUG_DRIVER.replace(
+            'TARGET = "/workspace/main.py"',
+            f"TARGET = {str(target)!r}",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    proc = _subprocess.run(
+        [_sys.executable, str(harness_script)],
+        capture_output=True,
+        env={
+            **_os.environ,
+            "CS_DBG_MARKER": run_marker,
+            "CS_DBG_BPS": "[]",
+            "CS_DBG_MAX": "20",
+        },
+        timeout=10,
+    )
+    assert proc.returncode == 0
+    bounded_stderr = proc.stderr[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace")
+    user_stderr, extracted = debugger._extract_debug_events(bounded_stderr, run_marker)
+    assert run_marker not in user_stderr
+    assert len(extracted) >= 2
