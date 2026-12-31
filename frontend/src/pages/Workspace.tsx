@@ -1371,7 +1371,7 @@ function WorkspaceInner({
           setIsSwitcherLoading(true);
           setSwitcherError(null);
           void dashboardService
-            .listProjects()
+            .listProjects(accessToken, authUser?.id)
             .then((items) => setSwitcherProjects(items))
             .catch((err) =>
               setSwitcherError(err instanceof Error ? err.message : 'Unable to load projects.')
@@ -1404,7 +1404,7 @@ function WorkspaceInner({
           break;
       }
     },
-    [navigate, sessionUser, activeProject?.id, projectIdParam]
+    [navigate, sessionUser, activeProject?.id, projectIdParam, accessToken, authUser?.id]
   );
 
   // Global keyboard shortcuts
@@ -3158,7 +3158,12 @@ function WorkspaceInner({
         isLoading={isSwitcherLoading}
         error={switcherError}
         onSelectProject={(project) => {
-          dashboardService.touchProjectOpened(project.id, project.name, project.languageId);
+          dashboardService.touchProjectOpened(
+            project.id,
+            project.name,
+            project.languageId,
+            authUser?.id
+          );
           navigate(`/workspace?project=${encodeURIComponent(project.id)}`, {
             state: {
               ...routeState,
