@@ -96,6 +96,8 @@ def create_file(
     )
     db.add(file_obj)
     try:
+        db.flush()
+        db.refresh(file_obj)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -104,7 +106,6 @@ def create_file(
             unique_message="A file already exists at this path in the project.",
             fk_message="Target folder or project not found.",
         )
-    db.refresh(file_obj)
     return file_obj
 
 
@@ -282,7 +283,8 @@ def update_file(
             unique_message="A file already exists at this path in the project.",
             fk_message="Target folder or project not found.",
         )
-    db.refresh(updated)
+    # UPDATE ... RETURNING(File) already populated ``updated`` within the locked
+    # transaction; refreshing post-commit races with concurrent deletes.
     return updated
 
 
@@ -318,6 +320,8 @@ def move_file(
     file_obj.version = (file_obj.version or 1) + 1
 
     try:
+        db.flush()
+        db.refresh(file_obj)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -326,7 +330,6 @@ def move_file(
             unique_message="A file with this name already exists in the destination folder.",
             fk_message="Destination folder or project not found.",
         )
-    db.refresh(file_obj)
     return file_obj
 
 
