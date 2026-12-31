@@ -948,9 +948,15 @@ export function useWorkspaceFiles({
           return true;
         }
 
+        const savedNow = Date.now();
+        const filesToPersist = filesRef.current.map((f) =>
+          f.id === target.id
+            ? { ...f, ...target, savedContent: target.content, updatedAt: savedNow }
+            : f
+        );
         const persist = projectId
-          ? saveScopedProject(projectId, files, activeFileId, openTabIds)
-          : workspaceService.saveLocalProject(files, activeFileId, openTabIds);
+          ? saveScopedProject(projectId, filesToPersist, activeFileId, openTabIds)
+          : workspaceService.saveLocalProject(filesToPersist, activeFileId, openTabIds);
 
         if (persist.error) {
           throw new Error(persist.error);
@@ -960,7 +966,7 @@ export function useWorkspaceFiles({
         setFiles((prev) =>
           prev.map((f) =>
             f.id === target.id
-              ? { ...f, savedContent: f.content, updatedAt: Date.now() }
+              ? { ...f, savedContent: target.content, updatedAt: savedNow }
               : f
           )
         );
