@@ -522,6 +522,30 @@ def _contains_sensitive_docker_details(text):
     return any(marker in lowered for marker in markers)
 
 
+def _is_docker_invocation_failure(result) -> bool:
+    """Distinguish Docker CLI/runtime invocation failures (125/126/127) from user script exits."""
+    if result.returncode == 125:
+        return True
+    if result.returncode not in (126, 127):
+        return False
+    if is_docker_unavailable(result) or is_image_not_found(result):
+        return True
+    lowered = (result.stderr or result.stdout or "").lower()
+    docker_invocation_markers = (
+        "docker:",
+        "docker invocation",
+        "permission denied",
+        "access denied",
+        "executable file not found",
+        "oci runtime",
+        "runc:",
+        "cannot execute",
+        "not found in $path",
+        "daemon",
+    )
+    return any(marker in lowered for marker in docker_invocation_markers)
+
+
 def _docker_invocation_error_result(result, language_label, *, stage="execution"):
     """Classify and sanitize Docker CLI/runtime invocation failures (125/126/127)."""
     if is_docker_unavailable(result):
@@ -654,7 +678,7 @@ def _execute_interpreted_spec(
 
                         elapsed_time = round(time.perf_counter() - start_time, 3)
 
-                        if result.returncode in (125, 126, 127):
+                        if _is_docker_invocation_failure(result):
                             res = _docker_invocation_error_result(
                                 result, spec.display_name, stage="execution"
                             )

@@ -90,3 +90,84 @@ def test_optimistic_concurrency_detects_stale_version_and_timestamp() -> None:
     )
     assert updated2.version == 3
     assert updated2.content == "v = 3\n"
+
+
+def test_file_update_does_not_refresh_after_commit_when_concurrently_deleted() -> None:
+    """Ensure update_file returns RETURNING row without post-commit refresh race."""
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.database.base import Base
+    from app.models.file import File
+    from app.models.project import Project
+    from app.models.user import User
+    from app.schemas.file import FileUpdate
+    from app.services import file_service
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    TestSessionLocal = sessionmaker(
+        bind=engine,
+        autocommit=False,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    with TestSessionLocal() as db:
+        user = User(
+            name="Concurrent Owner",
+            email="conc-owner@example.com",
+            auth_provider="email",
+            email_verified=True,
+        )
+        db.add(user)
+        db.flush()
+        project = Project(name="Conc SQL Proj", owner_id=user.id)
+        db.add(project)
+        db.flush()
+        file_obj = File(
+            name="main.py",
+            file_path="main.py",
+            language="python",
+            content="v1",
+            project_id=project.id,
+        )
+        db.add(file_obj)
+        db.commit()
+        user_id, project_id, file_id = user.id, project.id, file_obj.id
+
+    try:
+        with TestSessionLocal() as db:
+            deleted_post_commit = False
+
+            @event.listens_for(db, "after_commit")
+            def _delete_immediately_after_commit(_session) -> None:
+                nonlocal deleted_post_commit
+                if deleted_post_commit:
+                    return
+                deleted_post_commit = True
+                with TestSessionLocal() as other_db:
+                    row = other_db.get(File, file_id)
+                    if row is not None:
+                        other_db.delete(row)
+                        other_db.commit()
+
+            updated = file_service.update_file(
+                db,
+                project_id=project_id,
+                file_id=file_id,
+                owner_id=user_id,
+                data=FileUpdate(content="v2", expected_version=1),
+                settings=make_test_settings(),
+            )
+            assert deleted_post_commit is True
+            assert updated.version == 2
+            assert updated.content == "v2"
+    finally:
+        engine.dispose()
+
