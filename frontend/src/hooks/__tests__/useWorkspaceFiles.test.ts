@@ -1328,6 +1328,43 @@ describe('useWorkspaceFiles', () => {
     });
   });
 
+  describe('K. BUG-0029 Debounced localStorage persistence', () => {
+    it('batches rapid updateFileContent edits into one debounced saveLocalProject write and flushes on unmount', () => {
+      vi.useFakeTimers();
+      try {
+        const { result, unmount } = renderHook(() => useWorkspaceFiles());
+        mockWorkspaceService.saveLocalProject.mockClear();
+
+        act(() => {
+          result.current.updateFileContent('int x = 1;');
+          result.current.updateFileContent('int x = 12;');
+          result.current.updateFileContent('int x = 123;');
+          result.current.updateFileContent('int x = 1234;');
+          result.current.updateFileContent('int x = 12345;');
+        });
+
+        expect(mockWorkspaceService.saveLocalProject).not.toHaveBeenCalled();
+
+        act(() => {
+          vi.advanceTimersByTime(350);
+        });
+
+        expect(mockWorkspaceService.saveLocalProject).toHaveBeenCalledTimes(1);
+
+        mockWorkspaceService.saveLocalProject.mockClear();
+        act(() => {
+          result.current.updateFileContent('int y = 99;');
+        });
+        expect(mockWorkspaceService.saveLocalProject).not.toHaveBeenCalled();
+
+        unmount();
+        expect(mockWorkspaceService.saveLocalProject).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   describe('L. BUG-0037 Local saveFile stale savedContent snapshot', () => {
     it('sets savedContent to target.content rather than newer f.content when edited before state commit', async () => {
       const { result } = renderHook(() => useWorkspaceFiles());
@@ -1338,12 +1375,21 @@ describe('useWorkspaceFiles', () => {
 
       const snapshotToSave = result.current.activeFile!;
       expect(snapshotToSave.content).toBe('int main() { return 1; }');
+      mockWorkspaceService.saveLocalProject.mockClear();
 
       await act(async () => {
         result.current.updateFileContent('int main() { return 2; }');
         await result.current.saveFile(snapshotToSave);
       });
 
+      expect(mockWorkspaceService.saveLocalProject).toHaveBeenCalledTimes(1);
+      expect(mockWorkspaceService.saveLocalProject.mock.calls[0][0]).toContainEqual(
+        expect.objectContaining({
+          id: snapshotToSave.id,
+          content: snapshotToSave.content,
+          savedContent: snapshotToSave.content,
+        })
+      );
       expect(result.current.activeFile?.content).toBe('int main() { return 2; }');
       expect(result.current.activeFile?.savedContent).toBe('int main() { return 1; }');
       expect(result.current.saveStatus).toBe('unsaved');
