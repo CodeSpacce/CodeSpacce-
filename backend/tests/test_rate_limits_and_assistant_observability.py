@@ -282,3 +282,40 @@ def test_assistant_observability_logs_failures_and_redacts_secrets(
                 assert secret_upstream_body not in full_log_text
     finally:
         app.dependency_overrides.clear()
+
+
+def test_assistant_delimiter_balance_ignores_comments_and_multiline_strings() -> None:
+    from app.routes.assistant import _check_delimiter_balance
+
+    py_source = (
+        "# don't break (\n"
+        '"""\n'
+        "multi-line docstring with isn't and (\n"
+        '"""\n'
+        "def ok():\n"
+        "    return {'k': [1, 2]}\n"
+    )
+    assert _check_delimiter_balance(py_source, "python") == []
+
+    c_source = (
+        "// apostrophe shouldn't matter [\n"
+        "/* multiline block (\n"
+        "   doesn't fail */\n"
+        "int main() { return 0; }\n"
+    )
+    assert _check_delimiter_balance(c_source, "c") == []
+
+    js_source = (
+        "const text = `multiline\n"
+        "template with unclosed (\n"
+        "`;\n"
+        "console.log(text);\n"
+    )
+    assert _check_delimiter_balance(js_source, "javascript") == []
+
+    # Genuine unmatched delimiters still report accurate line numbers
+    broken_py = 's = "ok"\n# comment\nx = [1, 2\n'
+    diags = _check_delimiter_balance(broken_py, "python")
+    assert len(diags) == 1
+    assert diags[0].line == 3
+    assert "Unclosed '['" in diags[0].message
