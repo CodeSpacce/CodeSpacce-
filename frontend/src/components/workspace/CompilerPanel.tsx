@@ -73,6 +73,7 @@ interface CompilerPanelProps {
   activeFile: WorkspaceFile | null;
   activeTab: CompilerTab;
   stdin: string;
+  accessToken?: string | null;
   isRunning: boolean;
   isStopping?: boolean;
   isDebugging?: boolean;
@@ -101,6 +102,7 @@ export default function CompilerPanel({
   activeFile,
   activeTab,
   stdin,
+  accessToken,
   isRunning,
   isStopping = false,
   isDebugging = false,
@@ -153,7 +155,7 @@ export default function CompilerPanel({
     }
     let active = true;
     compilerService
-      .fetchSupportedLanguages()
+      .fetchSupportedLanguages({ accessToken })
       .then((langs) => {
         if (!active) return;
         setRemoteLanguages(langs);
@@ -166,7 +168,7 @@ export default function CompilerPanel({
     return () => {
       active = false;
     };
-  }, [isCompilerConfigured]);
+  }, [isCompilerConfigured, accessToken]);
 
   const renderExecutionMetaStrip = (runResult: CompilerRunResult) => {
     const primaryMemoryKb = runResult.memoryKb ?? runResult.peakMemoryKb ?? null;

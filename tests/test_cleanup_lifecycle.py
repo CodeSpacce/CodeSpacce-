@@ -8,6 +8,11 @@ import pytest
 import app.services.executor as executor
 
 
+def _patch_killpg(monkeypatch, fn):
+    if hasattr(executor.os, "killpg"):
+        monkeypatch.setattr(executor.os, "killpg", fn)
+
+
 def test_cli_exits_naturally_after_docker_kill_no_escalation(monkeypatch):
     calls = []
     killpg_calls = []
@@ -35,7 +40,7 @@ def test_cli_exits_naturally_after_docker_kill_no_escalation(monkeypatch):
         return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(executor.subprocess, "run", fake_run)
-    monkeypatch.setattr(executor.os, "killpg", lambda pid, sig: killpg_calls.append((pid, sig)))
+    _patch_killpg(monkeypatch, lambda pid, sig: killpg_calls.append((pid, sig)))
 
     executor._kill_process_and_container(proc, "compiler-graceful-1")
 
@@ -74,13 +79,16 @@ def test_cli_remains_alive_and_requires_escalation(monkeypatch):
         return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(executor.subprocess, "run", fake_run)
-    monkeypatch.setattr(executor.os, "killpg", lambda pid, sig: killpg_calls.append((pid, sig)))
+    _patch_killpg(monkeypatch, lambda pid, sig: killpg_calls.append((pid, sig)))
 
     executor._kill_process_and_container(proc, "compiler-stubborn-2")
 
     assert proc.wait_calls == 2
-    assert len(killpg_calls) == 1
-    assert killpg_calls[0][0] == 888002
+    if hasattr(executor.os, "killpg"):
+        assert len(killpg_calls) == 1
+        assert killpg_calls[0][0] == 888002
+    else:
+        assert proc.kill_called is True
 
 
 def test_container_already_removed_skips_docker_rm(monkeypatch):
@@ -174,7 +182,7 @@ def test_docker_cleanup_command_failure_preserves_timeout(monkeypatch):
     monkeypatch.setattr(executor.tempfile, "mkdtemp", track_mkdtemp)
     monkeypatch.setattr(executor.subprocess, "Popen", TimeoutPopen)
     monkeypatch.setattr(executor.subprocess, "run", failing_docker_cmd)
-    monkeypatch.setattr(executor.os, "killpg", lambda *_args: None)
+    _patch_killpg(monkeypatch, lambda *_args: None)
 
     try:
         resp = executor.execute_python("while True: pass")
@@ -227,7 +235,7 @@ def test_process_exits_before_escalation_handles_process_lookup_error(monkeypatc
     def raise_plookup(_pid, _sig):
         raise ProcessLookupError("no such process group")
 
-    monkeypatch.setattr(executor.os, "killpg", raise_plookup)
+    _patch_killpg(monkeypatch, raise_plookup)
     monkeypatch.setattr(
         executor.subprocess,
         "run",
@@ -262,7 +270,7 @@ def test_reader_writer_threads_terminate_cleanly_after_timeout_cleanup(monkeypat
         "run",
         lambda cmd, **_kwargs: subprocess.CompletedProcess(cmd, 1, "", "No such object"),
     )
-    monkeypatch.setattr(executor.os, "killpg", lambda *_a: None)
+    _patch_killpg(monkeypatch, lambda *_a: None)
 
     resp = executor.execute_python("while True: pass", stdin="data\n")
     assert resp["status"] == "time_limit_exceeded"
@@ -283,7 +291,7 @@ def test_semaphore_released_exactly_once_on_cleanup_failure(monkeypatch):
             orig_sem.release()
 
     monkeypatch.setattr(executor, "_execution_semaphore", CountingSemaphore())
-    monkeypatch.setattr(executor.os, "killpg", lambda *_a: None)
+    _patch_killpg(monkeypatch, lambda *_a: None)
 
     class TimeoutPopen:
         pid = 888009
@@ -332,7 +340,7 @@ def test_concurrent_executions_clean_only_exact_owned_containers(monkeypatch):
     lock = threading.Lock()
 
     monkeypatch.setattr(executor.uuid, "uuid4", lambda: next(uuids))
-    monkeypatch.setattr(executor.os, "killpg", lambda *_a: None)
+    _patch_killpg(monkeypatch, lambda *_a: None)
 
     class NamedTimeoutPopen:
         pid = 888010

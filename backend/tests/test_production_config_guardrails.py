@@ -51,7 +51,18 @@ def test_valid_production_and_staging_configuration(env_name: str) -> None:
 
 
 @pytest.mark.parametrize("env_name", ["development", "test"])
-def test_development_and_test_modes_preserve_local_conveniences(env_name: str) -> None:
+def test_development_and_test_modes_preserve_local_conveniences(
+    env_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in (
+        "JWT_SECRET_KEY",
+        "COMPILER_INTERNAL_TOKEN",
+        "CORS_ALLOWED_ORIGINS",
+        "COOKIE_SECURE",
+        "FRONTEND_URL",
+    ):
+        monkeypatch.delenv(var, raising=False)
     dev_cfg = Settings(
         _env_file=None,
         environment=env_name,
