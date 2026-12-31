@@ -1271,4 +1271,29 @@ describe('useWorkspaceFiles', () => {
       );
     });
   });
+
+  describe('I. BUG-0036 Unique local file IDs', () => {
+    it('generates distinct local file IDs when created within the same millisecond', async () => {
+      const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(1700000000100);
+      try {
+        const { result } = renderHook(() => useWorkspaceFiles());
+
+        let first: { id: string } | null = null;
+        let second: { id: string } | null = null;
+        let imported: { id: string } | null = null;
+        await act(async () => {
+          first = await result.current.createFile('dupA.py', 'python');
+          second = await result.current.createFile('dupB.py', 'python');
+          imported = await result.current.openLocalFile('dupC.py', 'print(3)');
+        });
+
+        expect(first).not.toBeNull();
+        expect(second).not.toBeNull();
+        expect(imported).not.toBeNull();
+        expect(new Set([first!.id, second!.id, imported!.id]).size).toBe(3);
+      } finally {
+        dateNowSpy.mockRestore();
+      }
+    });
+  });
 });
