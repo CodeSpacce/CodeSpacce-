@@ -193,3 +193,150 @@ def test_async_and_batch_execution_real_docker():
     assert b["total"] == 3
     assert b["succeeded"] == 3
     assert [r["result"]["stdout"].strip() for r in b["results"]] == ["py", "js", "php"]
+
+
+def test_python_debug_driver_calls_set_quit_at_max_events(tmp_path):
+    import json as _json
+    import os as _os
+    import subprocess as _subprocess
+    import sys as _sys
+    import app.services.debugger as debugger
+
+    target = tmp_path / "loop.py"
+    target.write_text(
+        "total = 0\n"
+        "for i in range(50):\n"
+        "    total += i\n",
+        encoding="utf-8",
+    )
+
+    marker = "__TEST_DBG_MARKER__"
+    harness_script = tmp_path / "harness.py"
+    instrumented = debugger._PYTHON_DEBUG_DRIVER.replace(
+        'TARGET = "/workspace/main.py"',
+        f"TARGET = {str(target)!r}",
+        1,
+    ).replace(
+        "tracer.run(code_obj, g, g)",
+        (
+            "orig_dispatch = tracer.trace_dispatch\n"
+            "    dispatch_count = 0\n"
+            "    def counting_dispatch(frame, event, arg):\n"
+            "        global dispatch_count\n"
+            "        dispatch_count += 1\n"
+            "        return orig_dispatch(frame, event, arg)\n"
+            "    tracer.trace_dispatch = counting_dispatch\n"
+            "    tracer.run(code_obj, g, g)\n"
+            "    sys.stdout.write(json.dumps({'dispatches': dispatch_count, 'quitting': tracer.quitting}))"
+        ),
+    )
+    harness_script.write_text(instrumented, encoding="utf-8")
+
+    env = {
+        **_os.environ,
+        "CS_DBG_MARKER": marker,
+        "CS_DBG_BPS": "[]",
+        "CS_DBG_MAX": "3",
+    }
+    proc = _subprocess.run(
+        [_sys.executable, str(harness_script)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    info = _json.loads(proc.stdout.strip())
+    assert info["quitting"] is True
+    assert info["dispatches"] <= 5
+    _, events = debugger._extract_debug_events(proc.stderr, marker)
+    assert len(events) == 3
+
+
+def test_debug_python_trace_handles_workspace_and_runtime_exceptions(monkeypatch):
+    import app.services.debugger as debugger
+    import app.services.executor as executor
+
+    def failing_workspace():
+        raise OSError("/tmp/secret_host_path disk full")
+
+    monkeypatch.setattr(debugger, "_managed_workspace", failing_workspace)
+    res_ws = debugger.debug_python_trace("print(1)", breakpoints=[])
+    assert res_ws["status"] == "internal_error"
+    assert res_ws["events"] == []
+    assert "/tmp/secret_host_path" not in res_ws["stderr"]
+
+    monkeypatch.undo()
+
+    def failing_docker(*_args, **_kwargs):
+        raise RuntimeError("/var/run/secret_socket unexpected crash")
+
+    monkeypatch.setattr(debugger, "_run_bounded_docker", failing_docker)
+    res_run = debugger.debug_python_trace("print(1)", breakpoints=[])
+    assert res_run["status"] == "internal_error"
+    assert res_run["events"] == []
+    assert "/var/run/secret_socket" not in res_run["stderr"]
+
+    acquired = [
+        executor._execution_semaphore.acquire(blocking=False)
+        for _ in range(executor.MAX_CONCURRENT_EXECUTIONS)
+    ]
+    try:
+        assert all(acquired)
+    finally:
+        for ok in acquired:
+            if ok:
+                executor._execution_semaphore.release()
+
+
+def test_debugger_preserves_events_on_large_stderr_and_strips_unclosed_marker(tmp_path):
+    import os as _os
+    import subprocess as _subprocess
+    import sys as _sys
+    import app.services.debugger as debugger
+    from app.services.executor import MAX_OUTPUT_BYTES
+
+    # 1. Partial/unclosed marker must never leak internal JSON into cleaned stderr
+    marker = "__TEST_UNCLOSED_MARKER__"
+    cleaned, events = debugger._extract_debug_events(
+        f"user line\n{marker}[{{\"step\": 1",
+        marker,
+    )
+    assert marker not in cleaned
+    assert cleaned == "user line"
+    assert events == []
+
+    # 2. >1 MiB user sys.stderr must not truncate away trailing trace envelope
+    target = tmp_path / "noisy.py"
+    target.write_text(
+        "import sys\n"
+        "x = 42\n"
+        "sys.stderr.write('E' * 1_200_000)\n",
+        encoding="utf-8",
+    )
+    run_marker = "__TEST_LARGE_STDERR_MARKER__"
+    harness_script = tmp_path / "harness_large.py"
+    harness_script.write_text(
+        debugger._PYTHON_DEBUG_DRIVER.replace(
+            'TARGET = "/workspace/main.py"',
+            f"TARGET = {str(target)!r}",
+            1,
+        ),
+        encoding="utf-8",
+    )
+    proc = _subprocess.run(
+        [_sys.executable, str(harness_script)],
+        capture_output=True,
+        env={
+            **_os.environ,
+            "CS_DBG_MARKER": run_marker,
+            "CS_DBG_BPS": "[]",
+            "CS_DBG_MAX": "20",
+        },
+        timeout=10,
+    )
+    assert proc.returncode == 0
+    bounded_stderr = proc.stderr[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace")
+    user_stderr, extracted = debugger._extract_debug_events(bounded_stderr, run_marker)
+    assert run_marker not in user_stderr
+    assert len(extracted) >= 2

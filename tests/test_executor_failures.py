@@ -476,3 +476,56 @@ def test_output_truncation(monkeypatch):
     assert response["status"] == "accepted"
     assert response["stdout"].endswith("...[output truncated]")
     assert len(response["stdout"]) < len(huge)
+
+
+@pytest.mark.parametrize("returncode", [126, 127])
+@pytest.mark.parametrize("user_stderr", [b"", b"custom failure message\n"])
+def test_interpreted_user_exit_126_127_returns_runtime_error(returncode, user_stderr, monkeypatch):
+    monkeypatch.setattr(
+        executor.subprocess,
+        "Popen",
+        _make_fake_popen_cls(returncode=returncode, stdout=b"before exit\n", stderr=user_stderr),
+    )
+
+    response = executor.execute_python(f"import sys; print('before exit'); sys.exit({returncode})")
+    assert response["status"] == "runtime_error"
+    assert response["stdout"] == "before exit\n"
+    assert response["stderr"] == user_stderr.decode()
+    assert response["time"] is not None
+
+
+@pytest.mark.parametrize("returncode", [126, 127])
+def test_debugger_user_exit_126_127_returns_runtime_error_with_events(returncode, monkeypatch):
+    import app.services.debugger as debugger
+
+    def fake_popen(command, **_kwargs):
+        marker = next(
+            arg.split("=", 1)[1]
+            for arg in command
+            if isinstance(arg, str) and arg.startswith("CS_DBG_MARKER=")
+        )
+        trace_payload = f"\n{marker}[{{\"step\": 1, \"event\": \"line\", \"line\": 1, \"function\": \"<module>\", \"locals\": {{}}}}]{marker}\n".encode()
+
+        class DebugExitPopen:
+            pid = 999998
+            def __init__(self):
+                self.stdin = io.BytesIO()
+                self.stdout = io.BytesIO(b"dbg out\n")
+                self.stderr = io.BytesIO(b"user dbg err\n" + trace_payload)
+
+            def wait(self, timeout=None):
+                return returncode
+
+            def kill(self):
+                pass
+
+        return DebugExitPopen()
+
+    monkeypatch.setattr(executor.subprocess, "Popen", fake_popen)
+
+    response = debugger.debug_python_trace(f"import sys; sys.exit({returncode})", breakpoints=[])
+    assert response["status"] == "runtime_error"
+    assert response["stdout"] == "dbg out\n"
+    assert response["stderr"] == "user dbg err"
+    assert len(response["events"]) == 1
+    assert response["time"] is not None

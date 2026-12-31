@@ -391,7 +391,8 @@ def test_new_languages_timeout_and_cleanup_release_semaphore(fn, expected_timeou
 
     monkeypatch.setattr(executor.subprocess, "Popen", TimeoutPopen)
     monkeypatch.setattr(executor.subprocess, "run", fake_run)
-    monkeypatch.setattr(executor.os, "killpg", lambda *_a: None)
+    if hasattr(executor.os, "killpg"):
+        monkeypatch.setattr(executor.os, "killpg", lambda *_a: None)
 
     res = fn("while (true) {}")
     assert res["status"] == "time_limit_exceeded"

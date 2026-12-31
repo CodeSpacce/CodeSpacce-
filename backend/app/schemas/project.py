@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -55,5 +55,23 @@ class ProjectResponse(BaseModel):
     name: str
     description: str | None = None
     owner_id: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class SharedProjectResponse(BaseModel):
+    """Serialized project shared with the current user via membership."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    description: str | None = None
+    language: str | None = None
+    file_count: int = 0
+    owner_id: int
+    owner_name: str | None = None
+    owner_email: str | None = None
+    role: Literal["viewer", "editor"]
     created_at: datetime
     updated_at: datetime
